@@ -29,24 +29,29 @@ class WhisperTranscriber:
             return self._model
 
         from faster_whisper import WhisperModel
+        import numpy as np
 
         target_device = self.device
-        if target_device == "auto":
+        if target_device in ("auto", "cuda"):
             try:
                 logger.info(
                     "Intentando inicializar Faster-Whisper en GPU (CUDA) con modelo '%s'...",
                     self.model_name,
                 )
-                self._model = WhisperModel(
+                cuda_model = WhisperModel(
                     self.model_name,
                     device="cuda",
                     compute_type=self.compute_type,
                 )
-                logger.info("Faster-Whisper cargado exitosamente en GPU (CUDA).")
+                # Verificación activa: comprobar enlace dinámico con libcublas/cuDNN
+                dummy = np.zeros(1600, dtype=np.float32)
+                list(cuda_model.transcribe(dummy)[0])
+                self._model = cuda_model
+                logger.info("Faster-Whisper verificado y cargado exitosamente en GPU (CUDA).")
                 return self._model
             except Exception as e:
                 logger.warning(
-                    "No fue posible inicializar Faster-Whisper en GPU (%s). Pasando a CPU.",
+                    "No fue posible ejecutar Faster-Whisper en GPU (%s). Fallback automático a CPU.",
                     e,
                 )
                 target_device = "cpu"
@@ -59,7 +64,7 @@ class WhisperTranscriber:
         self._model = WhisperModel(
             self.model_name,
             device="cpu",
-            compute_type=self.compute_type,
+            compute_type="int8",
         )
         logger.info("Faster-Whisper cargado exitosamente en CPU.")
         return self._model
@@ -80,22 +85,48 @@ class WhisperTranscriber:
             logger.info("Modelo de Faster-Whisper descargado de la memoria.")
 
     def _sync_transcribe(self, audio_path: str, language: str = "es") -> str:
-        """Función síncrona interna ejecutada en hilo dedicado."""
+        """Función síncrona interna ejecutada en hilo dedicado con fallback garantizado a CPU."""
         model = self._init_model()
-        segments, info = model.transcribe(
-            audio_path,
-            language=language,
-            beam_size=5,
-            vad_filter=True,
-        )
-        transcribed_text = " ".join(seg.text for seg in segments).strip()
-        logger.info(
-            "Audio transcrito (%s, prob=%.2f): '%s'",
-            info.language,
-            info.language_probability,
-            transcribed_text,
-        )
-        return transcribed_text
+        try:
+            segments, info = model.transcribe(
+                audio_path,
+                language=language,
+                beam_size=5,
+                vad_filter=True,
+            )
+            transcribed_text = " ".join(seg.text for seg in segments).strip()
+            logger.info(
+                "Audio transcrito (%s, prob=%.2f): '%s'",
+                info.language,
+                info.language_probability,
+                transcribed_text,
+            )
+            return transcribed_text
+        except Exception as e:
+            logger.warning(
+                "Error en transcripción con modelo activo (%s). Reintentando en CPU de respaldo...",
+                e,
+            )
+            from faster_whisper import WhisperModel
+            self._model = WhisperModel(
+                self.model_name,
+                device="cpu",
+                compute_type="int8",
+            )
+            segments, info = self._model.transcribe(
+                audio_path,
+                language=language,
+                beam_size=5,
+                vad_filter=True,
+            )
+            transcribed_text = " ".join(seg.text for seg in segments).strip()
+            logger.info(
+                "Audio transcrito en CPU de respaldo (%s, prob=%.2f): '%s'",
+                info.language,
+                info.language_probability,
+                transcribed_text,
+            )
+            return transcribed_text
 
     async def transcribe(
         self,
