@@ -162,7 +162,10 @@ Norberto 🎩🤖 | Asistente personal proactivo 24/7. Integrado con Obsidian, H
 start - Saludo inicial y bienvenida
 ping - Comprobar latencia y conectividad
 status - Diagnóstico del daemon, memoria y Obsidian
+sleep - Entrar en modo hibernación (standby de bajo consumo)
+wake - Despertar del modo hibernación
 clear - Reiniciar sesión y archivar contexto activo
+shutdown - Apagar completamente el proceso en el PC
 briefing - Forzar envío inmediato del Morning Briefing
 hevy - Resumen del último entrenamiento y marcas
 finance - Estado patrimonial consolidado
