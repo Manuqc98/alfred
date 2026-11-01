@@ -51,3 +51,16 @@ tools:
     filtered = gate.filter_tools_for_llm(tools)
     assert len(filtered) == 1
     assert filtered[0].name == "vault_search"
+
+
+def test_default_permissions_file():
+    """Verifica la configuración real en config/permissions.yaml."""
+    from pathlib import Path
+    default_config = Path("config/permissions.yaml")
+    if default_config.exists():
+        gate = PermissionGate(config_path=default_config)
+        assert gate.get_level("hevy_check_new_workouts") == PermissionLevel.AUTO
+        assert gate.get_level("hevy_sync_incremental") == PermissionLevel.CONFIRM
+        assert gate.get_level("hevy_regenerate_dashboards") == PermissionLevel.CONFIRM
+        assert gate.get_level("vault_write_note") == PermissionLevel.CONFIRM
+        assert gate.get_level("broker_live_login") == PermissionLevel.DENY

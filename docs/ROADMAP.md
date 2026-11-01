@@ -77,12 +77,12 @@ flowchart LR
 ---
 
 ### Fase 3b: Métodos Aditivos en Segundo-Cerebro (Hevy)
-- [ ] Realizar copia de seguridad local con timestamp en `~/.gemini/config/backups/`.
-- [ ] Implementar en `hevy_db.py` y exponer en `segundo_cerebro_mcp.py` **exclusivamente métodos nuevos**:
+- [x] Realizar copia de seguridad local con timestamp en `~/.gemini/config/backups/`.
+- [x] Implementar en `hevy_db.py` y exponer en `segundo_cerebro_mcp.py` **exclusivamente métodos nuevos**:
   - `hevy_check_new_workouts()`: comprobación ligera de nuevos entrenos sin mutar base de datos ni Vault.
   - `hevy_sync_incremental(limit=15)`: sincroniza entrenos y gestiona el contador `pending_dashboards_count` en la tabla `sync_metadata` de `hevy_workouts.sqlite` (regenerando dashboards cada 10 entrenos).
   - `hevy_regenerate_dashboards()`: regeneración manual y puesta a cero del contador.
-- [ ] Actualizar la documentación técnica en [`~/SegundoCerebro/AGENTS.md`](AGENTS.md) (Sección 5).
+- [x] Actualizar la documentación técnica en [`~/SegundoCerebro/AGENTS.md`](AGENTS.md) (Sección 5).
 - **Criterio de éxito:** Los métodos nuevos funcionan de forma aislada sin afectar las funciones originales que utiliza Antigravity.
 
 ---
