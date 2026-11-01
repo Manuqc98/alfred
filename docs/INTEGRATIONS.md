@@ -1,0 +1,153 @@
+# Integraciones y Conexión con MCPs
+
+Norberto no reinventa la rueda. Reutiliza al 100% las herramientas, APIs y bases de datos que ya tienes configuradas y validadas en tu entorno de trabajo mediante el **Model Context Protocol (MCP)**.
+
+---
+
+## 1. Servidores MCP Integrados
+
+Norberto se conecta como cliente MCP mediante el protocolo oficial sobre transporte `stdio` a tres servidores locales:
+
+```mermaid
+graph LR
+    Norberto[🧠 Norberto Core Client]
+    
+    subgraph MCPServers ["Servidores MCP Locales (stdio)"]
+        SC["segundo-cerebro MCP (35 tools)"]
+        OB["mcp-obsidian MCP (15 tools)"]
+        MD["markitdown MCP (1 tool)"]
+    end
+    
+    subgraph DataSources ["Bases de Datos & Servicios"]
+        Hevy[(Hevy Fitness SQLite)]
+        GCal[(Google Calendar API)]
+        Finance[(Finance SQLite / TR / IBKR)]
+        Books[(Goodreads / Amazon Wishlist)]
+        VaultDirect[(Vault Markdown Files: Disco)]
+        VaultREST[(Obsidian Local REST API)]
+    end
+    
+    Norberto <-->|stdio JSON-RPC| SC
+    Norberto <-->|stdio JSON-RPC| OB
+    Norberto <-->|stdio JSON-RPC| MD
+    
+    SC --> VaultDirect
+    SC --> Hevy
+    SC --> GCal
+    SC --> Finance
+    SC --> Books
+    OB --> VaultREST
+```
+
+---
+
+## 2. Configuración Real de Servidores (`config/mcp_servers.json`)
+
+A diferencia de plantillas teóricas, la configuración operativa de Norberto utiliza los binarios, entornos virtuales y scripts ya existentes en tu sistema:
+
+```json
+{
+  "mcpServers": {
+    "segundo-cerebro": {
+      "command": "~/.gemini/config/mcp-venv/bin/python",
+      "args": ["~/.gemini/config/segundo_cerebro_mcp.py"],
+      "env": {
+        "VAULT_PATH": "~/SegundoCerebro",
+        "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}",
+        "OBSIDIAN_HOST": "127.0.0.1",
+        "OBSIDIAN_PORT": "27124",
+        "OBSIDIAN_PROTOCOL": "http"
+      }
+    },
+    "mcp-obsidian": {
+      "command": "~/.gemini/config/mcp-venv/bin/mcp-obsidian",
+      "args": [],
+      "env": {
+        "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}",
+        "OBSIDIAN_HOST": "127.0.0.1",
+        "OBSIDIAN_PORT": "27124",
+        "OBSIDIAN_PROTOCOL": "http"
+      }
+    },
+    "markitdown": {
+      "command": "~/.local/bin/uvx",
+      "args": ["markitdown-mcp"],
+      "env": {}
+    }
+  }
+}
+```
+
+> **Nota de Seguridad:** Las variables de entorno con secretos (`OBSIDIAN_API_KEY`, tokens) se inyectan en tiempo de ejecución desde el archivo `.env` de Norberto, manteniendo `mcp_servers.json` libre de secretos estáticos.
+
+---
+
+## 3. Acceso al Vault: `vault_*` (Directo) frente a `mcp-obsidian` (REST API)
+
+Norberto dispone de dos vías complementarias para interactuar con tu Segundo Cerebro:
+
+| Característica | `vault_*` (`segundo-cerebro`) | `mcp-obsidian` |
+|---|---|---|
+| **Mecanismo** | Lectura/Escritura directa en disco (`Path(VAULT_PATH)`) | Llamadas HTTP al plugin Local REST API (`127.0.0.1:27124`) |
+| **Dependencia** | Ninguna. Funciona 100% con Obsidian cerrado | Requiere que la aplicación Obsidian esté abierta |
+| **Capacidades** | Búsqueda global de archivos, lectura completa, guardado de notas, indexación | Modificación quirúrgica bajo encabezados (`patch`), inserción al final (`append`), frontmatter estructurado, notas periódicas |
+| **Estrategia Norberto** | **Ruta primaria por defecto** para lecturas y tareas desatendidas (Morning Briefing) | **Ruta avanzada habilitada dinámicamente** cuando Obsidian está abierto o tras auto-levantarlo con `ensure_obsidian_running()` |
+
+---
+
+## 4. Catálogo Detallado de Herramientas y Niveles de Permiso
+
+### 4.1. Obsidian y Segundo Cerebro
+- `vault_status_and_index()`: 🟢 Consulta la estructura completa de carpetas e índice.
+- `vault_search(query, tag, folder)`: 🟢 Búsqueda de texto y etiquetas en el Vault.
+- `vault_read_note(relative_path)`: 🟢 Lectura íntegra de un documento Markdown.
+- `vault_write_note(relative_path, content)`: 🟡 Crea o sobrescribe una nota (requiere confirmación).
+- `vault_convert_to_markdown(source_path, target_relative_path)`: 🟡 Convierte documentos externos e inserta en el Vault.
+- `obsidian_get_file_contents(filepath)`: 🟢 Lectura vía REST API.
+- `obsidian_batch_get_file_contents(filepaths)`: 🟢 Lectura en lote de múltiples notas.
+- `obsidian_list_files_in_vault()` / `obsidian_list_files_in_dir(dirpath)`: 🟢 Exploración de ficheros.
+- `obsidian_simple_search(query)` / `obsidian_complex_search(query_json)`: 🟢 Búsquedas semánticas y complejas.
+- `obsidian_search_by_tag(tag)`: 🟢 Búsqueda por etiquetas Obsidian.
+- `obsidian_get_frontmatter(filepath)`: 🟢 Lectura de metadatos YAML.
+- `obsidian_get_periodic_note(period)` / `obsidian_get_recent_periodic_notes(period, limit)`: 🟢 Lectura de notas diarias/semanales.
+- `obsidian_get_recent_changes(limit)`: 🟢 Registro de notas editadas recientemente.
+- `obsidian_append_content(filepath, content)`: 🟡 Inserta contenido al final de una nota existente.
+- `obsidian_patch_content(filepath, operation, target_type, target, content)`: 🟡 Edición precisa relativa a un encabezado o bloque.
+- `obsidian_put_content(filepath, content)`: 🟡 Sobrescribe el fichero vía REST.
+- `obsidian_delete_file(filepath)`: 🟠 **Borrado destructivo** (confirmación en 2 pasos destacada).
+- `obsidian_open_in_ui(filename, new_leaf)`: 🟡 Abre una nota en la interfaz visual de Obsidian.
+- `obsidian_get_active_note()` / `obsidian_list_commands()`: 🟢 Consulta de contexto UI activo.
+- `obsidian_execute_command(command_id)`: 🔴 **Bloqueado** (ejecución de comandos arbitrarios en UI).
+
+### 4.2. Entrenamiento y Salud (`hevy_*`)
+- `hevy_query_sql(sql_query)`: 🟢 Consultas analíticas SQL en modo solo lectura (`mode=ro`) sobre `hevy_workouts.sqlite`.
+- `hevy_exercise_progression(exercise_query, limit)`: 🟢 Historial de cargas y repeticiones de un ejercicio.
+- `hevy_get_folders()` / `hevy_list_routines()` / `hevy_search_exercises(query)`: 🟢 Catálogo de rutinas y ejercicios.
+- `hevy_check_new_workouts()` *(Nueva)*: 🟢 Comprueba en la API de Hevy si existen entrenos posteriores al último registrado en SQLite sin realizar escrituras.
+- `hevy_sync_incremental(limit=15)` *(Nueva)*: 🟡 Sincroniza entrenamientos e incrementa el contador `pending_dashboards_count` en la tabla `sync_metadata`. Solo regenera dashboards Markdown si el contador alcanza 10.
+- `hevy_regenerate_dashboards()` *(Nueva)*: 🟡 Regeneración manual inmediata de dashboards Markdown en Obsidian y puesta a cero del contador.
+- `hevy_sync(limit)` / `hevy_sync_csv(csv_path)`: 🟡 Sincronizaciones completas directas.
+- `hevy_create_routine(...)`: 🟡 Crea una nueva plantilla de entrenamiento.
+- `hevy_delete_routine(routine_id)`: 🟠 **Borrado destructivo** (requiere doble confirmación con nombre de rutina y ejercicios).
+
+### 4.3. Agenda y Planificación (`gcal_*`)
+- `gcal_status()`: 🟢 Comprueba la validez del token OAuth2 de Google Calendar.
+- `gcal_list_events(days_ahead=7, days_behind=1, query=None)`: 🟢 Obtiene eventos del calendario en formato estructurado.
+- `gcal_create_event(summary, start_time, end_time, description=None, location=None)`: 🟡 Crea un evento en el calendario (requiere confirmación con fecha, hora y título exactos).
+
+### 4.4. Finanzas e Inversiones
+- `finance_get_summary()`: 🟢 Resumen patrimonial consolidado (brokers, IBKR, bancos, efectivo).
+- `finance_list_positions()`: 🟢 Desglose de posiciones actuales con ticker, ISIN, títulos y valor de mercado.
+- `finance_sync(force=False)`: 🟡 Procesa PDFs y CSVs en `99_Attachments/Finanzas/Extractos/` y actualiza `finance.sqlite`.
+- `broker_live_sync()`: 🟡 Descarga cartera en directo y efectivo del broker.
+- `ibkr_sync()`: 🟡 Descarga el último Flex Statement oficial de Interactive Brokers.
+- `openbanking_sync()`: 🟡 Sincroniza cuentas bancarias corrientes mediante PSD2 Enable Banking.
+- `broker_live_login(code, phone_no, pin)`: 🔴 **Bloqueado** (flujo de autenticación 2FA fuera de prompts).
+- `ibkr_configure(token, query_id)`: 🔴 **Bloqueado** (gestión de credenciales Flex).
+
+### 4.5. Lectura, Cine y Conversión
+- `books_search(query, limit)` / `books_get_summary()`: 🟢 Consulta de biblioteca personal (Goodreads y Amazon Wishlist).
+- `books_sync()`: 🟡 Sincronización de lecturas y regeneración de `Biblioteca.md`.
+- `letterboxd_search(query)` / `letterboxd_get_summary()`: 🟢 Consulta de películas vistas y valoraciones.
+- `letterboxd_sync()`: 🟡 Sincronización de historial de Letterboxd.
+- `markitdown.convert_to_markdown(source)`: 🟡 Conversión de documentos (PDF, DOCX, XLSX, audio) a Markdown limpio.

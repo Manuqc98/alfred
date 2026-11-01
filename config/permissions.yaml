@@ -1,0 +1,88 @@
+# ========================================================
+# Norberto - Reglas de Permisos y Clasificación de Tools
+# ========================================================
+# Niveles:
+#   auto: Ejecución inmediata (solo lectura, sin mutación)
+#   confirm: Requiere confirmación por Telegram (1 toque)
+#   confirm_destructive: Requiere confirmación en dos pasos destacada
+#   deny: Oculto y bloqueado para el LLM
+# ========================================================
+
+tools:
+  # ----------------------------------------
+  # 🟢 Lectura Libre (auto)
+  # ----------------------------------------
+  vault_status_and_index: auto
+  vault_search: auto
+  vault_read_note: auto
+  obsidian_get_file_contents: auto
+  obsidian_batch_get_file_contents: auto
+  obsidian_list_files_in_vault: auto
+  obsidian_list_files_in_dir: auto
+  obsidian_simple_search: auto
+  obsidian_complex_search: auto
+  obsidian_search_by_tag: auto
+  obsidian_get_frontmatter: auto
+  obsidian_get_periodic_note: auto
+  obsidian_get_recent_periodic_notes: auto
+  obsidian_get_recent_changes: auto
+  obsidian_get_active_note: auto
+  obsidian_list_commands: auto
+
+  hevy_query_sql: auto
+  hevy_exercise_progression: auto
+  hevy_get_folders: auto
+  hevy_list_routines: auto
+  hevy_search_exercises: auto
+  hevy_check_new_workouts: auto
+
+  gcal_status: auto
+  gcal_list_events: auto
+
+  finance_get_summary: auto
+  finance_list_positions: auto
+
+  books_search: auto
+  books_get_summary: auto
+  letterboxd_search: auto
+  letterboxd_get_summary: auto
+
+  # ----------------------------------------
+  # 🟡 Mutaciones y Sincronizaciones (confirm)
+  # ----------------------------------------
+  vault_write_note: confirm
+  vault_convert_to_markdown: confirm
+  obsidian_append_content: confirm
+  obsidian_patch_content: confirm
+  obsidian_put_content: confirm
+  obsidian_open_in_ui: confirm
+
+  gcal_create_event: confirm
+
+  hevy_create_routine: confirm
+  hevy_sync: confirm
+  hevy_sync_csv: confirm
+  hevy_sync_incremental: confirm
+  hevy_regenerate_dashboards: confirm
+
+  finance_sync: confirm
+  broker_live_sync: confirm
+  ibkr_sync: confirm
+  openbanking_sync: confirm
+  books_sync: confirm
+  letterboxd_sync: confirm
+
+  convert_to_markdown: confirm
+
+  # ----------------------------------------
+  # 🟠 Acciones Destructivas (confirm_destructive)
+  # ----------------------------------------
+  obsidian_delete_file: confirm_destructive
+  hevy_delete_routine: confirm_destructive
+
+  # ----------------------------------------
+  # 🔴 Bloqueadas para el LLM (deny)
+  # ----------------------------------------
+  obsidian_execute_command: deny
+  broker_live_login: deny
+  ibkr_configure: deny

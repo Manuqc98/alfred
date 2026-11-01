@@ -1,0 +1,34 @@
+{
+  "mcpServers": {
+    "segundo-cerebro": {
+      "command": "~/.gemini/config/mcp-venv/bin/python",
+      "args": [
+        "~/.gemini/config/segundo_cerebro_mcp.py"
+      ],
+      "env": {
+        "VAULT_PATH": "~/SegundoCerebro",
+        "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}",
+        "OBSIDIAN_HOST": "127.0.0.1",
+        "OBSIDIAN_PORT": "27124",
+        "OBSIDIAN_PROTOCOL": "http"
+      }
+    },
+    "mcp-obsidian": {
+      "command": "~/.gemini/config/mcp-venv/bin/mcp-obsidian",
+      "args": [],
+      "env": {
+        "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}",
+        "OBSIDIAN_HOST": "127.0.0.1",
+        "OBSIDIAN_PORT": "27124",
+        "OBSIDIAN_PROTOCOL": "http"
+      }
+    },
+    "markitdown": {
+      "command": "~/.local/bin/uvx",
+      "args": [
+        "markitdown-mcp"
+      ],
+      "env": {}
+    }
+  }
+}

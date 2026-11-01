@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual Environment
+.venv/
+env/
+venv/
+ENV/
+
+# Configuration & Secrets
+.env
+*.local.env
+
+# Database & Runtime
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+norberto.db*
+*.log
+
+# Audio temp files
+*.oga
+*.ogg
+*.wav
+*.mp3
+
+# Testing & Cache
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
