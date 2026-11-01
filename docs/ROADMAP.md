@@ -42,18 +42,18 @@ flowchart LR
 ---
 
 ### Fase 2: Capa LLM Agnóstica, Memoria Amplia y Voz
-- [ ] Implementar el paquete `norberto/llm/`:
-  - Tipos neutros (`Message`, `ToolSpec`, `ToolCall`, `ToolResult`, `LLMResponse`).
-  - Interfaz abstracta `LLMProvider`.
-  - Adaptador `GeminiProvider` (`google-genai` Flash / Pro).
-  - Registry / Factory con selección por `.env` (`LLM_PROVIDER`, `LLM_MODEL`).
-  - Batería de tests de contrato comunes para proveedores.
-- [ ] Diseñar el System Prompt con la identidad de Norberto, directrices ejecutivas, zona horaria (`Europe/Madrid`) y fecha/hora dinámica.
-- [ ] Implementar memoria conversacional persistente en SQLite (`norberto.db`) con ventana activa de **50 a 100 mensajes**.
-- [ ] Añadir soporte para notas de voz de Telegram:
-  - Descarga de audio `.oga`.
-  - Transcripción local con `faster-whisper`.
-  - Inyección del texto en el bucle del agente.
+- [x] Implementar el paquete `norberto/llm/`:
+  - [x] Tipos neutros (`Message`, `ToolSpec`, `ToolCall`, `ToolResult`, `LLMResponse`).
+  - [x] Interfaz abstracta `LLMProvider`.
+  - [x] Adaptador `GeminiProvider` (`google-genai` Flash / Pro).
+  - [x] Registry / Factory con selección por `.env` (`LLM_PROVIDER`, `LLM_MODEL`).
+  - [x] Batería de tests de contrato comunes para proveedores.
+- [x] Diseñar el System Prompt con la identidad de Norberto, directrices ejecutivas, zona horaria (`Europe/Madrid`) y fecha/hora dinámica.
+- [x] Implementar memoria conversacional persistente en SQLite (`norberto.db`) con ventana activa de **50 a 100 mensajes**.
+- [x] Añadir soporte para notas de voz de Telegram:
+  - [x] Descarga de audio `.oga`.
+  - [x] Transcripción local con `faster-whisper`.
+  - [x] Inyección del texto en el bucle del agente.
 - **Criterio de éxito:** Puedes conversar por texto o notas de voz con amplio contexto, y el motor de LLM puede cambiarse desde la configuración sin romper la lógica.
 
 ---
