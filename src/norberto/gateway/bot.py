@@ -6,6 +6,7 @@ from typing import Optional
 from telegram import Update
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     MessageHandler,
     TypeHandler,
@@ -16,6 +17,7 @@ from norberto.agent.loop import AgentOrchestrator
 from norberto.config import Settings
 from norberto.gateway.auth import auth_guard
 from norberto.gateway.handlers import (
+    callback_query_handler,
     clear_command,
     ping_command,
     start_command,
@@ -23,6 +25,8 @@ from norberto.gateway.handlers import (
     text_message_handler,
     voice_message_handler,
 )
+from norberto.mcp.client import MCPManager
+from norberto.memory.db import init_db
 from norberto.voice.transcriber import WhisperTranscriber
 
 logger = logging.getLogger("norberto.gateway.bot")
@@ -32,10 +36,34 @@ def create_bot_application(
     settings: Settings,
     orchestrator: Optional[AgentOrchestrator] = None,
     transcriber: Optional[WhisperTranscriber] = None,
+    mcp_manager: Optional[MCPManager] = None,
 ) -> Application:
     """Construye y configura la instancia de Application de python-telegram-bot."""
     token = settings.telegram_bot_token.get_secret_value()
-    application = Application.builder().token(token).build()
+
+    async def on_post_init(app: Application) -> None:
+        """Inicialización asíncrona dentro del bucle de eventos activo."""
+        logger.info("Ejecutando post_init: inicializando base de datos SQLite...")
+        await init_db(settings.database_path)
+
+        if mcp_manager:
+            logger.info("Iniciando conexiones con servidores MCP...")
+            await mcp_manager.start()
+            logger.info("MCP Manager activo con %d herramientas.", len(mcp_manager.get_tools()))
+
+    async def on_post_shutdown(app: Application) -> None:
+        """Cierre ordenado de subprocesos y sesiones MCP."""
+        if mcp_manager:
+            logger.info("Cerrando sesiones y subprocesos MCP...")
+            await mcp_manager.close()
+
+    application = (
+        Application.builder()
+        .token(token)
+        .post_init(on_post_init)
+        .post_shutdown(on_post_shutdown)
+        .build()
+    )
 
     # Inyección de metadatos y servicios en bot_data
     application.bot_data["allowed_user_id"] = settings.telegram_allowed_user_id
@@ -45,6 +73,7 @@ def create_bot_application(
     application.bot_data["llm_model"] = f"{settings.llm_provider}:{settings.llm_model}"
     application.bot_data["orchestrator"] = orchestrator
     application.bot_data["transcriber"] = transcriber
+    application.bot_data["mcp_manager"] = mcp_manager
 
     # 1. Zero-Trust Auth Guard (group=-100)
     application.add_handler(TypeHandler(Update, auth_guard), group=-100)
@@ -55,12 +84,15 @@ def create_bot_application(
     application.add_handler(CommandHandler("status", status_command))
     application.add_handler(CommandHandler("clear", clear_command))
 
-    # 3. Mensajes de Voz y Audio
+    # 3. Callbacks interactivos (Permission Gate y control de Obsidian)
+    application.add_handler(CallbackQueryHandler(callback_query_handler))
+
+    # 4. Mensajes de Voz y Audio
     application.add_handler(
         MessageHandler(filters.VOICE | filters.AUDIO, voice_message_handler)
     )
 
-    # 4. Mensajes de Texto Libre
+    # 5. Mensajes de Texto Libre
     application.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, text_message_handler)
     )

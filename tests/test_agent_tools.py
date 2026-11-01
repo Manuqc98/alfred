@@ -1,0 +1,137 @@
+"""Tests de integración para el orquestador con ejecución de herramientas y Permission Gate."""
+
+from unittest.mock import AsyncMock, MagicMock
+import pytest
+
+from norberto.agent.loop import AgentOrchestrator
+from norberto.config import Settings
+from norberto.llm.base import LLMProvider
+from norberto.llm.types import LLMResponse, Message, ToolCall, ToolSpec
+from norberto.memory.db import init_db
+from norberto.security.approval import ActionRegistry
+from norberto.security.permissions import PermissionGate, PermissionLevel
+
+
+class ToolMockProvider(LLMProvider):
+    """Proveedor mock que propone una herramienta en el turno 1 y responde en el turno 2."""
+
+    def __init__(self, tool_to_call: str, tool_args: dict) -> None:
+        self.tool_to_call = tool_to_call
+        self.tool_args = tool_args
+        self.call_count = 0
+
+    @property
+    def provider_name(self) -> str:
+        return "mock-tools"
+
+    @property
+    def model_name(self) -> str:
+        return "mock-model"
+
+    async def generate(self, messages, tools=None, options=None):
+        self.call_count += 1
+        # Si el último mensaje es de herramienta o ya se ejecutó:
+        if any(m.tool_results for m in messages):
+            return LLMResponse(content="Acción completada con éxito.")
+
+        # Primer turno: proponer la llamada a la herramienta
+        return LLMResponse(
+            content="Voy a consultar la herramienta.",
+            tool_calls=[ToolCall(id="c1", name=self.tool_to_call, arguments=self.tool_args)],
+        )
+
+
+@pytest.mark.asyncio
+async def test_agent_auto_tool_execution(tmp_path):
+    """Herramienta con nivel AUTO se ejecuta de forma autónoma y concluye el turno."""
+    db_file = tmp_path / "agent_auto.db"
+    await init_db(db_file)
+
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+
+    # Permission Gate que clasifica 'vault_search' como AUTO
+    gate = MagicMock(spec=PermissionGate)
+    gate.filter_tools_for_llm.side_effect = lambda tools: tools
+    gate.get_level.return_value = PermissionLevel.AUTO
+
+    # Mock de MCPManager
+    mcp_mock = MagicMock()
+    mcp_mock.get_tools.return_value = [
+        ToolSpec(name="vault_search", description="Buscar", parameters={})
+    ]
+    mcp_mock.call_tool = AsyncMock(return_value="nota1.md, nota2.md")
+
+    provider = ToolMockProvider(tool_to_call="vault_search", tool_args={"query": "test"})
+    orchestrator = AgentOrchestrator(
+        settings=settings,
+        provider=provider,
+        mcp_manager=mcp_mock,
+        permission_gate=gate,
+        db_path=db_file,
+    )
+
+    result = await orchestrator.process_user_message("Busca mis notas", session_id="user_1")
+
+    assert not result.requires_approval
+    assert result.text == "Acción completada con éxito."
+    mcp_mock.call_tool.assert_called_once_with("vault_search", {"query": "test"})
+
+
+@pytest.mark.asyncio
+async def test_agent_confirm_tool_interception(tmp_path):
+    """Herramienta con nivel CONFIRM se intercepta y requiere aprobación del usuario."""
+    db_file = tmp_path / "agent_confirm.db"
+    await init_db(db_file)
+
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+
+    gate = MagicMock(spec=PermissionGate)
+    gate.filter_tools_for_llm.side_effect = lambda tools: tools
+    gate.get_level.return_value = PermissionLevel.CONFIRM
+
+    mcp_mock = MagicMock()
+    mcp_mock.get_tools.return_value = [
+        ToolSpec(name="vault_write_note", description="Escribir", parameters={})
+    ]
+    mcp_mock.call_tool = AsyncMock(return_value="Nota guardada.")
+
+    action_registry = ActionRegistry()
+    provider = ToolMockProvider(
+        tool_to_call="vault_write_note",
+        tool_args={"relative_path": "00_Inbox/test.md", "content": "Hola"},
+    )
+
+    orchestrator = AgentOrchestrator(
+        settings=settings,
+        provider=provider,
+        mcp_manager=mcp_mock,
+        permission_gate=gate,
+        action_registry=action_registry,
+        db_path=db_file,
+    )
+
+    result = await orchestrator.process_user_message("Crea una nota", session_id="user_1")
+
+    # Debe requerir confirmación interactiva
+    assert result.requires_approval
+    assert result.pending_action is not None
+    assert result.pending_action.tool_call.name == "vault_write_note"
+    # La herramienta NO debe haberse ejecutado todavía
+    mcp_mock.call_tool.assert_not_called()
+
+    # Ahora simulamos que el usuario pulsa [Aprobar]
+    action = result.pending_action
+    final_text = await orchestrator.execute_approved_action(action)
+    assert "Acción completada" in final_text or "ejecutada" in final_text
+    mcp_mock.call_tool.assert_called_once_with(
+        "vault_write_note",
+        {"relative_path": "00_Inbox/test.md", "content": "Hola"},
+    )

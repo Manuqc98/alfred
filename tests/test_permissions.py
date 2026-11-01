@@ -1,0 +1,53 @@
+"""Tests para el motor de permisos y Permission Gate."""
+
+import pytest
+from norberto.llm.types import ToolSpec
+from norberto.security.permissions import PermissionGate, PermissionLevel
+
+
+def test_permission_gate_classification(tmp_path):
+    """Verifica que el Permission Gate clasifique correctamente cada herramienta."""
+    yaml_file = tmp_path / "permissions.yaml"
+    yaml_file.write_text(
+        """
+tools:
+  vault_read_note: auto
+  vault_write_note: confirm
+  obsidian_delete_file: confirm_destructive
+  broker_live_login: deny
+"""
+    )
+
+    gate = PermissionGate(config_path=yaml_file)
+
+    assert gate.get_level("vault_read_note") == PermissionLevel.AUTO
+    assert gate.get_level("vault_write_note") == PermissionLevel.CONFIRM
+    assert gate.get_level("obsidian_delete_file") == PermissionLevel.CONFIRM_DESTRUCTIVE
+    assert gate.get_level("broker_live_login") == PermissionLevel.DENY
+
+    # Herramienta no registrada en yaml -> fail-safe CONFIRM por defecto
+    assert gate.get_level("herramienta_desconocida") == PermissionLevel.CONFIRM
+
+
+def test_permission_gate_filter_deny(tmp_path):
+    """Verifica que las herramientas DENY sean excluidas de las enviadas al LLM."""
+    yaml_file = tmp_path / "permissions.yaml"
+    yaml_file.write_text(
+        """
+tools:
+  vault_search: auto
+  broker_live_login: deny
+  obsidian_execute_command: deny
+"""
+    )
+    gate = PermissionGate(config_path=yaml_file)
+
+    tools = [
+        ToolSpec(name="vault_search", description="Buscar", parameters={}),
+        ToolSpec(name="broker_live_login", description="2FA", parameters={}),
+        ToolSpec(name="obsidian_execute_command", description="Exec", parameters={}),
+    ]
+
+    filtered = gate.filter_tools_for_llm(tools)
+    assert len(filtered) == 1
+    assert filtered[0].name == "vault_search"

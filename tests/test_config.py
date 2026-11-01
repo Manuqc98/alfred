@@ -11,7 +11,7 @@ def test_settings_valid(monkeypatch):
     monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "987654321")
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
 
-    settings = Settings()
+    settings = Settings(_env_file=None)
     assert settings.telegram_bot_token.get_secret_value() == "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
     assert settings.telegram_allowed_user_id == 987654321
     assert settings.log_level == "DEBUG"
@@ -25,7 +25,7 @@ def test_settings_missing_token(monkeypatch):
     monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "987654321")
 
     with pytest.raises(ValidationError) as exc_info:
-        Settings()
+        Settings(_env_file=None)
     assert "telegram_bot_token" in str(exc_info.value)
 
 
@@ -35,5 +35,6 @@ def test_settings_missing_user_id(monkeypatch):
     monkeypatch.delenv("TELEGRAM_ALLOWED_USER_ID", raising=False)
 
     with pytest.raises(ValidationError) as exc_info:
-        Settings()
+        Settings(_env_file=None)
     assert "telegram_allowed_user_id" in str(exc_info.value)
+

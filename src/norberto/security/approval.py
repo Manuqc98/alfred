@@ -1,0 +1,68 @@
+"""Registro y gestión de acciones pendientes de autorización por el usuario."""
+
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Dict, Optional
+
+from norberto.llm.types import ToolCall
+from norberto.security.permissions import PermissionLevel
+
+
+@dataclass
+class PendingAction:
+    """Acción que ha sido interceptada por el Permission Gate a la espera de confirmación."""
+
+    id: str
+    tool_call: ToolCall
+    permission: PermissionLevel
+    session_id: str
+    created_at: float = field(default_factory=time.time)
+    step: int = 1  # 1: inicial, 2: confirmación destructiva final
+
+
+class ActionRegistry:
+    """Almacén en memoria de acciones pendientes con expiración automática (10 min)."""
+
+    def __init__(self, expiration_seconds: float = 600.0) -> None:
+        self.expiration_seconds = expiration_seconds
+        self._actions: Dict[str, PendingAction] = {}
+
+    def _cleanup_expired(self) -> None:
+        """Elimina acciones que hayan superado el tiempo de expiración."""
+        now = time.time()
+        expired = [
+            action_id
+            for action_id, act in self._actions.items()
+            if (now - act.created_at) > self.expiration_seconds
+        ]
+        for aid in expired:
+            self._actions.pop(aid, None)
+
+    def register(
+        self,
+        tool_call: ToolCall,
+        permission: PermissionLevel,
+        session_id: str,
+    ) -> PendingAction:
+        """Registra una nueva acción y devuelve su objeto con ID único."""
+        self._cleanup_expired()
+        action_id = f"act_{uuid.uuid4().hex[:8]}"
+        action = PendingAction(
+            id=action_id,
+            tool_call=tool_call,
+            permission=permission,
+            session_id=session_id,
+        )
+        self._actions[action_id] = action
+        return action
+
+    def get(self, action_id: str) -> Optional[PendingAction]:
+        """Recupera una acción pendiente si no ha expirado."""
+        self._cleanup_expired()
+        return self._actions.get(action_id)
+
+    def pop(self, action_id: str) -> Optional[PendingAction]:
+        """Extrae y elimina una acción una vez procesada."""
+        self._cleanup_expired()
+        return self._actions.pop(action_id, None)

@@ -46,8 +46,8 @@ async def test_agent_orchestrator_turn(tmp_path):
     orchestrator = AgentOrchestrator(settings=settings, provider=provider, db_path=db_file)
 
     # 1. Primer turno
-    reply1 = await orchestrator.process_user_message("Hola Norberto", session_id="user_1")
-    assert reply1 == "Respuesta a: Hola Norberto"
+    res1 = await orchestrator.process_user_message("Hola Norberto", session_id="user_1")
+    assert res1.text == "Respuesta a: Hola Norberto"
 
     # Verificar persistencia en base de datos
     messages = await get_recent_messages(db_file, session_id="user_1")
@@ -58,8 +58,9 @@ async def test_agent_orchestrator_turn(tmp_path):
     assert messages[1].content == "Respuesta a: Hola Norberto"
 
     # 2. Segundo turno (debe incluir el turno anterior en contexto)
-    reply2 = await orchestrator.process_user_message("¿Cómo estás?", session_id="user_1")
-    assert reply2 == "Respuesta a: ¿Cómo estás?"
+    res2 = await orchestrator.process_user_message("¿Cómo estás?", session_id="user_1")
+    assert res2.text == "Respuesta a: ¿Cómo estás?"
+
 
     messages_after = await get_recent_messages(db_file, session_id="user_1")
     assert len(messages_after) == 4

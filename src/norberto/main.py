@@ -1,6 +1,5 @@
 """Punto de entrada principal para la ejecución de Norberto como daemon."""
 
-import asyncio
 import logging
 import sys
 from pydantic import ValidationError
@@ -9,7 +8,8 @@ from norberto.agent.loop import AgentOrchestrator
 from norberto.config import get_settings
 from norberto.gateway.bot import create_bot_application
 from norberto.llm.factory import get_llm_provider
-from norberto.memory.db import init_db
+from norberto.mcp.client import MCPManager
+from norberto.security.permissions import PermissionGate
 from norberto.voice.transcriber import WhisperTranscriber
 
 
@@ -21,10 +21,11 @@ def setup_logging(log_level: str = "INFO") -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
         level=numeric_level,
     )
-    # Reducir verbosidad de librerías de red
+    # Reducir verbosidad de librerías de red y servidores
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("telegram").setLevel(logging.INFO)
+    logging.getLogger("mcp").setLevel(logging.WARNING)
 
 
 def main() -> None:
@@ -41,21 +42,22 @@ def main() -> None:
 
     setup_logging(settings.log_level)
     logger = logging.getLogger("norberto.main")
-    logger.info("Iniciando Norberto 🎩🤖 (Fase 2: LLM, Memoria y Voz)...")
+    logger.info("Iniciando Norberto 🎩🤖 (Fase 3: MCP & Permission Gate)...")
 
-    # 1. Inicializar base de datos SQLite de memoria
-    try:
-        asyncio.run(init_db(settings.database_path))
-        logger.info("Base de datos SQLite inicializada en: %s", settings.database_path)
-    except Exception as e:
-        logger.error("Error al inicializar SQLite: %s", e)
-        sys.exit(1)
+    # 1. Componentes de seguridad y MCP
+    permission_gate = PermissionGate()
+    mcp_manager = MCPManager(settings=settings)
 
-    # 2. Inicializar Proveedor LLM Agnóstico
+    # 2. Inicializar Proveedor LLM Agnóstico y Orquestador
     orchestrator = None
     try:
         provider = get_llm_provider(settings)
-        orchestrator = AgentOrchestrator(settings=settings, provider=provider)
+        orchestrator = AgentOrchestrator(
+            settings=settings,
+            provider=provider,
+            mcp_manager=mcp_manager,
+            permission_gate=permission_gate,
+        )
         logger.info(
             "Orquestador LLM listo: %s (%s)",
             provider.provider_name,
@@ -74,11 +76,12 @@ def main() -> None:
         compute_type=settings.whisper_compute_type,
     )
 
-    # 4. Construir y arrancar aplicación de Telegram
+    # 4. Construir y arrancar aplicación de Telegram (gestiona lifecycle de DB y MCP en post_init)
     application = create_bot_application(
         settings=settings,
         orchestrator=orchestrator,
         transcriber=transcriber,
+        mcp_manager=mcp_manager,
     )
 
     logger.info("Bot en escucha activa por Long Polling. Esperando mensajes...")
