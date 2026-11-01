@@ -29,7 +29,17 @@ ENV/
 
 # Configuration & Secrets
 .env
+.env.*
+!.env.example
+*.env
 *.local.env
+*.pem
+*.key
+*.crt
+*.pfx
+*credentials*.json
+*token*.json
+
 
 # Database & Runtime
 *.db
