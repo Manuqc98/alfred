@@ -120,3 +120,51 @@ Norberto monitoriza en segundo plano y te contacta de forma autónoma en momento
 
 - **Renderizado limpio:** Mensajes estructurados con HTML seguro, iconos moderados y listas claras legibles en pantalla móvil.
 - **División inteligente de mensajes:** Los textos que superen el límite técnico de Telegram (4096 caracteres) son troceados automáticamente respetando los saltos de bloque o párrafo para garantizar una lectura fluida.
+
+---
+
+## 5. Metadatos y Perfil del Bot (Configuración en @BotFather)
+
+Para configurar la apariencia oficial de Norberto en Telegram a través de `@BotFather`:
+
+### 5.1. Nombre del Bot (`/setname`)
+```text
+Norberto 🎩🤖
+```
+
+### 5.2. Descripción del Chat (`/setdescription`)
+*Texto que visualiza el usuario en la pantalla inicial antes de pulsar "Iniciar" (máx. 512 caracteres):*
+```text
+¡A sus órdenes! Soy Norberto 🎩🤖, tu asistente personal autónomo y proactivo en Linux.
+
+• 🌅 Morning Briefing diario con agenda y notas pendientes.
+• 🏋️ Seguimiento de entrenamientos y marcas en Hevy.
+• 📈 Control patrimonial y resúmenes semanales de inversión.
+• 🧠 Gestión de notas y capturas directas en tu Obsidian Vault.
+• 🎙️ Procesamiento local y privado de notas de voz.
+
+Seguridad Zero-Trust y ejecución 100% local.
+```
+
+### 5.3. Texto de Información / Bio (`/setabouttext`)
+*Texto breve mostrado en la ficha de perfil del bot (máx. 120 caracteres):*
+```text
+Norberto 🎩🤖 | Asistente personal proactivo 24/7. Integrado con Obsidian, Hevy, Finanzas y Google Calendar.
+```
+
+### 5.4. Foto de Perfil / Avatar (`/setuserpic`)
+- Archivo generado en el proyecto: `assets/norberto_avatar.png`.
+- Diseño centrado con el busto de Norberto (mayordomo robótico elegante con esmoquin, pajarita y sombrero de copa con toques cian/ámbar).
+
+### 5.5. Menú de Comandos (`/setcommands`)
+*Comandos a registrar en BotFather para el autocompletado en la interfaz:*
+```text
+start - Saludo inicial y bienvenida
+ping - Comprobar latencia y conectividad
+status - Diagnóstico del daemon, memoria y Obsidian
+clear - Reiniciar sesión y archivar contexto activo
+briefing - Forzar envío inmediato del Morning Briefing
+hevy - Resumen del último entrenamiento y marcas
+finance - Estado patrimonial consolidado
+```
+
