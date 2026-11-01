@@ -75,3 +75,61 @@ async def test_status_command():
     assert "Memoria del daemon" in args[0]
     assert "Obsidian" in args[0]
     assert kwargs.get("parse_mode") == ParseMode.HTML
+
+
+@pytest.mark.asyncio
+async def test_sleep_and_wake_commands():
+    """Verifica la activación y desactivación del modo hibernación."""
+    from norberto.gateway.handlers import sleep_command, wake_command
+
+    update = MagicMock()
+    update.message.reply_text = AsyncMock()
+    context = MagicMock()
+    context.bot_data = {}
+
+    # 1. Poner a dormir
+    await sleep_command(update, context)
+    assert context.bot_data.get("is_sleeping") is True
+    args, _ = update.message.reply_text.call_args
+    assert "Modo Hibernación activado" in args[0]
+
+    # 2. Re-dormir informa que ya está en reposo
+    update.message.reply_text.reset_mock()
+    await sleep_command(update, context)
+    args, _ = update.message.reply_text.call_args
+    assert "ya se encuentra en modo hibernación" in args[0]
+
+    # 3. Despertar con /wake
+    update.message.reply_text.reset_mock()
+    await wake_command(update, context)
+    assert context.bot_data.get("is_sleeping") is False
+    args, _ = update.message.reply_text.call_args
+    assert "¡A sus órdenes!" in args[0]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_command_and_cancel():
+    """Verifica que /shutdown pida confirmación y que el botón cancelar funcione."""
+    from norberto.gateway.handlers import callback_query_handler, shutdown_command
+
+    # 1. Comando /shutdown
+    update = MagicMock()
+    update.message.reply_text = AsyncMock()
+    context = MagicMock()
+
+    await shutdown_command(update, context)
+    update.message.reply_text.assert_called_once()
+    args, kwargs = update.message.reply_text.call_args
+    assert "Confirmación de Apagado Total" in args[0]
+    assert kwargs.get("reply_markup") is not None
+
+    # 2. Callback de cancelar
+    cb_update = MagicMock()
+    cb_update.callback_query.data = "sys_shutdown:cancel"
+    cb_update.callback_query.answer = AsyncMock()
+    cb_update.callback_query.edit_message_text = AsyncMock()
+
+    await callback_query_handler(cb_update, context)
+    cb_update.callback_query.edit_message_text.assert_called_once()
+    args, _ = cb_update.callback_query.edit_message_text.call_args
+    assert "Apagado cancelado" in args[0]

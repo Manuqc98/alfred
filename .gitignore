@@ -48,6 +48,7 @@ ENV/
 *.sqlite
 norberto.db*
 *.log
+*.pid
 
 # Audio temp files
 *.oga

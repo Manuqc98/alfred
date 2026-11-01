@@ -64,6 +64,21 @@ class WhisperTranscriber:
         logger.info("Faster-Whisper cargado exitosamente en CPU.")
         return self._model
 
+    def unload_model(self) -> None:
+        """Libera el modelo de Faster-Whisper de la memoria RAM y VRAM."""
+        import gc
+        if self._model is not None:
+            del self._model
+            self._model = None
+            gc.collect()
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except ImportError:
+                pass
+            logger.info("Modelo de Faster-Whisper descargado de la memoria.")
+
     def _sync_transcribe(self, audio_path: str, language: str = "es") -> str:
         """Función síncrona interna ejecutada en hilo dedicado."""
         model = self._init_model()

@@ -20,10 +20,13 @@ from norberto.gateway.handlers import (
     callback_query_handler,
     clear_command,
     ping_command,
+    shutdown_command,
+    sleep_command,
     start_command,
     status_command,
     text_message_handler,
     voice_message_handler,
+    wake_command,
 )
 from norberto.mcp.client import MCPManager
 from norberto.memory.db import init_db
@@ -82,7 +85,10 @@ def create_bot_application(
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CommandHandler("ping", ping_command))
     application.add_handler(CommandHandler("status", status_command))
+    application.add_handler(CommandHandler("sleep", sleep_command))
+    application.add_handler(CommandHandler("wake", wake_command))
     application.add_handler(CommandHandler("clear", clear_command))
+    application.add_handler(CommandHandler("shutdown", shutdown_command))
 
     # 3. Callbacks interactivos (Permission Gate y control de Obsidian)
     application.add_handler(CallbackQueryHandler(callback_query_handler))

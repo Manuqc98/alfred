@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PID_FILE="$DIR/norberto.pid"
+
+STOPPED=0
+
+if [ -f "$PID_FILE" ]; then
+    PID=$(cat "$PID_FILE")
+    if kill -0 "$PID" 2>/dev/null; then
+        echo "🛑 Deteniendo Norberto (PID: $PID)..."
+        kill -TERM "$PID" 2>/dev/null || true
+        for i in {1..10}; do
+            if ! kill -0 "$PID" 2>/dev/null; then
+                STOPPED=1
+                break
+            fi
+            sleep 0.5
+        done
+        if [ $STOPPED -eq 0 ]; then
+            echo "⚠️ Forzando detención inmediata (SIGKILL)..."
+            kill -9 "$PID" 2>/dev/null || true
+        fi
+    fi
+    rm -f "$PID_FILE"
+fi
+
+pkill -TERM -f "norberto.main" 2>/dev/null || true
+
+echo "✅ Norberto detenido completamente."

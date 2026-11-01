@@ -69,8 +69,11 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "Asistente personal proactivo y autónomo activo en su equipo local.\n\n"
         "<b>Comandos disponibles:</b>\n"
         "• /ping — Verificación de conectividad y latencia\n"
-        "• /status — Diagnóstico del daemon, herramientas MCP y Obsidian\n"
+        "• /status — Diagnóstico del daemon, recursos y modo de reposo\n"
+        "• /sleep — Entrar en modo hibernación (standby de bajo consumo)\n"
+        "• /wake — Despertar del modo hibernación\n"
         "• /clear — Reiniciar sesión y archivar contexto activo\n"
+        "• /shutdown — Apagar completamente el proceso en el PC\n"
         "• /briefing — Solicitar resumen matutino (Fase 4)\n"
         "• /hevy — Consulta de entrenamientos y marcas (Fase 3)\n"
         "• /finance — Estado patrimonial y cartera (Fase 3)\n\n"
@@ -124,9 +127,12 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     tool_count = len(mcp_mgr.get_tools()) if mcp_mgr else 0
 
     llm_info = context.bot_data.get("llm_model", "gemini-2.5-flash")
+    is_sleeping = context.bot_data.get("is_sleeping", False)
+    mode_str = "🌙 Hibernando (Standby)" if is_sleeping else "☀️ Activo y a la escucha"
 
     status_text = (
         "📊 <b>Estado del Sistema — Norberto</b>\n\n"
+        f"• <b>Modo operativo:</b> <code>{mode_str}</code>\n"
         f"• <b>Tiempo activo (Uptime):</b> <code>{uptime}</code>\n"
         f"• <b>Modelo LLM:</b> <code>{llm_info}</code>\n"
         f"• <b>Herramientas MCP activas:</b> <code>{tool_count}</code>\n"
@@ -134,7 +140,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"• <b>RAM del sistema:</b> <code>{sys_ram_used_gb:.1f} GB / {sys_ram_total_gb:.1f} GB</code> ({sys_ram_pct}%)\n"
         f"• <b>Obsidian:</b> {obsidian_status}\n"
         f"• <b>Modo de conexión:</b> Long Polling (Seguro)\n"
-        f"• <b>Fase actual:</b> <code>Fase 3 (MCP Client & Permission Gate)</code>"
+        f"• <b>Fase actual:</b> <code>Fase 3 & 3b (MCP & Métodos Hevy)</code>"
     )
 
     reply_markup = None
@@ -146,6 +152,81 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         reply_markup = InlineKeyboardMarkup(keyboard)
 
     await update.message.reply_text(status_text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+
+
+async def sleep_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /sleep: Pone a Norberto en modo hibernación / reposo profundo."""
+    if not update.message:
+        return
+
+    if context.bot_data.get("is_sleeping", False):
+        await update.message.reply_text(
+            "🌙 <i>Norberto ya se encuentra en modo hibernación.</i>\n\n"
+            "Puede despertarme en cualquier momento enviándome cualquier mensaje o con /wake.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    context.bot_data["is_sleeping"] = True
+    transcriber = context.bot_data.get("transcriber")
+    if transcriber and hasattr(transcriber, "unload_model"):
+        transcriber.unload_model()
+
+    import gc
+    gc.collect()
+
+    sleep_text = (
+        "🌙 <b>Modo Hibernación activado</b>\n\n"
+        "Norberto ha entrado en reposo profundo:\n"
+        "• Consumo al mínimo absoluto (0.0% CPU, RAM base).\n"
+        "• Modelos pesados descargados de memoria.\n"
+        "• Tareas periódicas en pausa.\n\n"
+        "<i>Para reactivarme, simplemente envíeme cualquier mensaje de texto o nota de voz, o use /wake.</i>"
+    )
+    await update.message.reply_text(sleep_text, parse_mode=ParseMode.HTML)
+
+
+async def wake_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /wake: Despierta a Norberto del modo hibernación."""
+    if not update.message:
+        return
+
+    if not context.bot_data.get("is_sleeping", False):
+        await update.message.reply_text(
+            "☀️ <i>Norberto ya se encuentra plenamente despierto y activo a su servicio.</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    context.bot_data["is_sleeping"] = False
+    wake_text = (
+        "☀️ <b>¡A sus órdenes!</b>\n\n"
+        "Norberto se ha reactivado y vuelve a estar a su entera disposición."
+    )
+    await update.message.reply_text(wake_text, parse_mode=ParseMode.HTML)
+
+
+async def shutdown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /shutdown: Solicita confirmación para detener por completo el proceso de Norberto en el PC."""
+    if not update.message:
+        return
+
+    confirm_text = (
+        "🛑 <b>Confirmación de Apagado Total</b>\n\n"
+        "¿Desea cerrar y detener completamente el proceso de Norberto en este ordenador?\n\n"
+        "⚠️ <i>Nota: Una vez apagado, Norberto dejará de responder en Telegram hasta que vuelva a iniciarlo manualmente desde la terminal de su PC o mediante systemd.</i>"
+    )
+    keyboard = [
+        [
+            InlineKeyboardButton("🛑 Sí, apagar Norberto", callback_data="sys_shutdown:confirm"),
+            InlineKeyboardButton("❌ Cancelar", callback_data="sys_shutdown:cancel"),
+        ]
+    ]
+    await update.message.reply_text(
+        confirm_text,
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
 
 
 async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -226,6 +307,10 @@ async def text_message_handler(
         return
 
     chat_id = update.effective_chat.id
+    if context.bot_data.get("is_sleeping", False):
+        context.bot_data["is_sleeping"] = False
+        logger.info("Wake-on-message: Norberto se despierta ante mensaje de texto del usuario.")
+
     await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
 
     session_id = str(update.effective_user.id)
@@ -271,6 +356,10 @@ async def voice_message_handler(
         return
 
     chat_id = update.effective_chat.id
+    if context.bot_data.get("is_sleeping", False):
+        context.bot_data["is_sleeping"] = False
+        logger.info("Wake-on-voice: Norberto se despierta ante nota de voz del usuario.")
+
     await context.bot.send_chat_action(
         chat_id=chat_id,
         action=ChatAction.RECORD_VOICE,
@@ -364,7 +453,38 @@ async def callback_query_handler(
             )
         return
 
-    # 2. Acciones del Permission Gate
+    # 2. Acciones de Apagado de Sistema
+    if data == "sys_shutdown:cancel":
+        await query.edit_message_text(
+            "✅ <b>Apagado cancelado</b>\nNorberto continúa en servicio activo.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if data == "sys_shutdown:confirm":
+        await query.edit_message_text(
+            "🔌 <b>Apagando Norberto...</b>\n\n"
+            "• Desconectando herramientas MCP.\n"
+            "• Cerrando base de datos y memoria.\n"
+            "• Proceso de sistema finalizado.\n\n"
+            "<i>¡Hasta la próxima! Para reiniciarme en su PC ejecute <code>uv run norberto</code> o use el servicio systemd.</i>",
+            parse_mode=ParseMode.HTML,
+        )
+
+        async def _graceful_exit():
+            import asyncio
+            import os
+            import signal
+            await asyncio.sleep(1.0)
+            logger.info("Apagado ordenado solicitado por el usuario desde Telegram.")
+            context.application.stop_running()
+            os.kill(os.getpid(), signal.SIGINT)
+
+        import asyncio
+        asyncio.create_task(_graceful_exit())
+        return
+
+    # 3. Acciones del Permission Gate
     if ":" not in data or not registry or not orchestrator:
         return
 

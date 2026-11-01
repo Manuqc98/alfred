@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+RUNNING_PID=$(pgrep -f "norberto.main" | head -n 1 || true)
+
+if [ -n "$RUNNING_PID" ]; then
+    MEM=$(ps -o rss= -p "$RUNNING_PID" 2>/dev/null | awk '{print int($1/1024) " MB"}' || echo "N/A")
+    CPU=$(ps -o %cpu= -p "$RUNNING_PID" 2>/dev/null | awk '{print $1 "%"}' || echo "N/A")
+    echo "🟢 Norberto está en ejecución:"
+    echo "   • PID:    $RUNNING_PID"
+    echo "   • RAM:    $MEM"
+    echo "   • CPU:    $CPU"
+else
+    echo "⚪ Norberto está detenido (inactivo)."
+fi
