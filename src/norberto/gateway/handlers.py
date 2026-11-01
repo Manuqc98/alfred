@@ -16,7 +16,11 @@ from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
-from norberto.gateway.formatting import split_long_message
+from norberto.gateway.formatting import (
+    markdown_to_telegram_html,
+    split_long_message,
+    strip_html_tags,
+)
 from norberto.memory.db import clear_history
 from norberto.security.permissions import PermissionLevel
 from norberto.system.obsidian import is_obsidian_running, start_obsidian
@@ -43,20 +47,25 @@ def format_uptime(seconds: float) -> str:
 
 
 async def send_safe_reply(update: Update, text: str) -> None:
-    """Envía un texto dividiéndolo en fragmentos si excede 4000 caracteres con fallback seguro."""
+    """Envía un texto dividiéndolo en fragmentos si excede 4000 caracteres con formateo HTML nativo y fallback seguro."""
     msg = update.message or (update.callback_query.message if update.callback_query else None)
     if not msg:
         return
 
-    chunks = split_long_message(text, max_length=4000)
+    # Convertir Markdown a HTML enriquecido nativo de Telegram
+    formatted = markdown_to_telegram_html(text)
+    chunks = split_long_message(formatted, max_length=4000)
+
     for chunk in chunks:
         try:
-            await msg.reply_text(chunk, parse_mode=ParseMode.MARKDOWN)
-        except BadRequest:
+            await msg.reply_text(chunk, parse_mode=ParseMode.HTML)
+        except BadRequest as e:
+            logger.warning("Error al enviar con ParseMode.HTML (%s). Fallback a texto limpio.", e)
             try:
-                await msg.reply_text(chunk, parse_mode=ParseMode.HTML)
-            except BadRequest:
-                await msg.reply_text(chunk, parse_mode=None)
+                clean_text = strip_html_tags(chunk)
+                await msg.reply_text(clean_text, parse_mode=None)
+            except Exception as ex:
+                logger.error("Error crítico enviando mensaje: %s", ex)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
