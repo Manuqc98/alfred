@@ -107,10 +107,11 @@ class MCPManager:
                 # Descubrir herramientas
                 tools_res = await session.list_tools()
                 for tool in tools_res.tools:
+                    schema = getattr(tool, "input_schema", getattr(tool, "inputSchema", {})) or {}
                     spec = ToolSpec(
                         name=tool.name,
                         description=tool.description or "",
-                        parameters=tool.inputSchema or {},
+                        parameters=schema,
                     )
                     self._tools[tool.name] = spec
                     self._tool_to_server[tool.name] = s_name
