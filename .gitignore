@@ -50,6 +50,9 @@ norberto.db*
 *.log
 *.pid
 
+# Local scripts and helpers
+bin/
+
 # Audio temp files
 *.oga
 *.ogg
