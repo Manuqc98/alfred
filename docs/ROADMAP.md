@@ -30,13 +30,13 @@ flowchart LR
 ---
 
 ### Fase 1: Esqueleto del Proyecto y Gateway de Telegram
-- [ ] Inicializar el proyecto con `uv init` en `~/alfred`.
-- [ ] Configurar variables de entorno mediante `pydantic-settings` (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`, etc.).
-- [ ] Configurar `python-telegram-bot` en modo asíncrono con **Long Polling**.
-- [ ] Implementar middleware global de autorización Zero-Trust (rechazar en silencio cualquier ID no autorizado).
-- [ ] Implementar comandos base: `/start`, `/ping`, `/status`.
-- [ ] Implementar utilidades de formateo HTML seguro y fragmentación de mensajes largos (>4096 caracteres).
-- [ ] Pruebas unitarias con `pytest` y `pytest-asyncio`.
+- [x] Inicializar el proyecto con `uv init` en `~/alfred`.
+- [x] Configurar variables de entorno mediante `pydantic-settings` (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`, etc.).
+- [x] Configurar `python-telegram-bot` en modo asíncrono con **Long Polling**.
+- [x] Implementar middleware global de autorización Zero-Trust (rechazar en silencio cualquier ID no autorizado).
+- [x] Implementar comandos base: `/start`, `/ping`, `/status`.
+- [x] Implementar utilidades de formateo HTML seguro y fragmentación de mensajes largos (>4096 caracteres).
+- [x] Pruebas unitarias con `pytest` y `pytest-asyncio`.
 - **Criterio de éxito:** El bot responde a tus mensajes en Telegram, ignora silenciosamente a cualquier otro usuario y pasa todos los tests.
 
 ---
