@@ -15,7 +15,7 @@ if [ -f "$PID_FILE" ]; then
     fi
 fi
 
-RUNNING_PID=$(pgrep -f "norberto.main" | head -n 1 || true)
+RUNNING_PID=$(pgrep -f "bin/norberto" | head -n 1 || true)
 if [ -n "$RUNNING_PID" ]; then
     echo "🎩 Norberto ya está corriendo (PID: $RUNNING_PID)."
     echo "$RUNNING_PID" > "$PID_FILE"

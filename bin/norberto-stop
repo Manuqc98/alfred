@@ -24,6 +24,6 @@ if [ -f "$PID_FILE" ]; then
     rm -f "$PID_FILE"
 fi
 
-pkill -TERM -f "norberto.main" 2>/dev/null || true
+pkill -TERM -f "bin/norberto" 2>/dev/null || true
 
 echo "✅ Norberto detenido completamente."
