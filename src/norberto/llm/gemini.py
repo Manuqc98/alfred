@@ -1,0 +1,210 @@
+"""Adaptador oficial para Google Gemini utilizando google-genai SDK."""
+
+import copy
+import logging
+import uuid
+from typing import Any, Dict, List, Optional
+
+from google import genai
+from google.genai import types
+
+from norberto.llm.base import LLMProvider
+from norberto.llm.types import (
+    GenerateOptions,
+    LLMResponse,
+    Message,
+    Role,
+    ToolCall,
+    ToolSpec,
+    Usage,
+)
+
+logger = logging.getLogger("norberto.llm.gemini")
+
+
+def clean_schema_for_gemini(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """Limpia y normaliza un JSON Schema para la compatibilidad con Gemini."""
+    if not isinstance(schema, dict):
+        return {}
+
+    cleaned = copy.deepcopy(schema)
+    # Eliminar metacampos incompatibles de JSON Schema estándar
+    for bad_key in ("$schema", "$id", "$defs", "definitions"):
+        cleaned.pop(bad_key, None)
+
+    if "properties" in cleaned and "type" not in cleaned:
+        cleaned["type"] = "object"
+
+    if "properties" in cleaned and isinstance(cleaned["properties"], dict):
+        for prop_name, prop_schema in list(cleaned["properties"].items()):
+            if isinstance(prop_schema, dict):
+                cleaned["properties"][prop_name] = clean_schema_for_gemini(prop_schema)
+
+    if "items" in cleaned and isinstance(cleaned["items"], dict):
+        cleaned["items"] = clean_schema_for_gemini(cleaned["items"])
+
+    return cleaned
+
+
+class GeminiProvider(LLMProvider):
+    """Adaptador de Gemini para la interfaz agnóstica LLMProvider."""
+
+    def __init__(self, api_key: str, model_name: str = "gemini-2.5-flash") -> None:
+        self._api_key = api_key
+        self._model_name = model_name
+        self._client = genai.Client(api_key=api_key)
+
+    @property
+    def provider_name(self) -> str:
+        return "gemini"
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    def _convert_messages(self, messages: List[Message]) -> List[types.Content]:
+        """Convierte los mensajes neutros de Norberto a Content de Gemini."""
+        contents: List[types.Content] = []
+
+        for msg in messages:
+            if msg.role == Role.SYSTEM:
+                # Las instrucciones de sistema se envían en GenerateContentConfig
+                continue
+
+            parts: List[types.Part] = []
+
+            if msg.role == Role.USER:
+                if msg.content:
+                    parts.append(types.Part.from_text(text=msg.content))
+                contents.append(types.Content(role="user", parts=parts))
+
+            elif msg.role == Role.ASSISTANT:
+                if msg.content:
+                    parts.append(types.Part.from_text(text=msg.content))
+                if msg.tool_calls:
+                    for call in msg.tool_calls:
+                        parts.append(
+                            types.Part.from_function_call(
+                                name=call.name,
+                                args=call.arguments,
+                            )
+                        )
+                contents.append(types.Content(role="model", parts=parts))
+
+            elif msg.role == Role.TOOL:
+                if msg.tool_results:
+                    for result in msg.tool_results:
+                        parts.append(
+                            types.Part.from_function_response(
+                                name=result.name,
+                                response={
+                                    "result": result.content,
+                                    "is_error": result.is_error,
+                                },
+                            )
+                        )
+                # En Gemini las respuestas a herramientas se envían con role='user'
+                contents.append(types.Content(role="user", parts=parts))
+
+        return contents
+
+    def _convert_tools(self, tools: List[ToolSpec]) -> List[types.Tool]:
+        """Convierte especificaciones neutras de herramientas a Tools de Gemini."""
+        declarations: List[types.FunctionDeclaration] = []
+        for tool in tools:
+            params = clean_schema_for_gemini(tool.parameters)
+            declarations.append(
+                types.FunctionDeclaration(
+                    name=tool.name,
+                    description=tool.description,
+                    parameters=params if params else None,
+                )
+            )
+        return [types.Tool(function_declarations=declarations)]
+
+    async def generate(
+        self,
+        messages: List[Message],
+        tools: Optional[List[ToolSpec]] = None,
+        options: Optional[GenerateOptions] = None,
+    ) -> LLMResponse:
+        """Invoca a Gemini asíncronamente y devuelve un LLMResponse normalizado."""
+        opts = options or GenerateOptions()
+        contents = self._convert_messages(messages)
+
+        config_kwargs: Dict[str, Any] = {
+            "temperature": opts.temperature,
+        }
+
+        # Extraer instrucciones del sistema (de options o del primer mensaje SYSTEM)
+        system_inst = opts.system_instruction
+        if not system_inst:
+            for m in messages:
+                if m.role == Role.SYSTEM and m.content:
+                    system_inst = m.content
+                    break
+
+        if system_inst:
+            config_kwargs["system_instruction"] = system_inst
+
+        if opts.max_tokens:
+            config_kwargs["max_output_tokens"] = opts.max_tokens
+
+        if tools:
+            config_kwargs["tools"] = self._convert_tools(tools)
+
+        config = types.GenerateContentConfig(**config_kwargs)
+
+        try:
+            raw_response = await self._client.aio.models.generate_content(
+                model=self._model_name,
+                contents=contents,
+                config=config,
+            )
+        except Exception as e:
+            logger.error("Error al invocar API de Gemini (%s): %s", self._model_name, e)
+            raise
+
+        # Procesar respuesta
+        text_content: Optional[str] = None
+        tool_calls: List[ToolCall] = []
+
+        if raw_response.candidates:
+            candidate = raw_response.candidates[0]
+            if candidate.content and candidate.content.parts:
+                text_parts = []
+                for part in candidate.content.parts:
+                    if part.text:
+                        text_parts.append(part.text)
+                    if part.function_call:
+                        call_name = part.function_call.name
+                        call_args = dict(part.function_call.args or {})
+                        call_id = f"call_{uuid.uuid4().hex[:8]}"
+                        tool_calls.append(
+                            ToolCall(
+                                id=call_id,
+                                name=call_name,
+                                arguments=call_args,
+                            )
+                        )
+                if text_parts:
+                    text_content = "".join(text_parts)
+
+        # Extraer métricas de uso
+        usage = Usage()
+        if raw_response.usage_metadata:
+            meta = raw_response.usage_metadata
+            usage.prompt_tokens = meta.prompt_token_count or 0
+            usage.completion_tokens = meta.candidates_token_count or 0
+            usage.total_tokens = meta.total_token_count or 0
+
+        provider_meta: Dict[str, Any] = {
+            "model_version": getattr(raw_response, "model_version", self._model_name),
+        }
+
+        return LLMResponse(
+            content=text_content,
+            tool_calls=tool_calls,
+            usage=usage,
+            provider_meta=provider_meta,
+        )

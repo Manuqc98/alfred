@@ -1,11 +1,16 @@
 """Punto de entrada principal para la ejecución de Norberto como daemon."""
 
-import sys
+import asyncio
 import logging
+import sys
 from pydantic import ValidationError
 
+from norberto.agent.loop import AgentOrchestrator
 from norberto.config import get_settings
 from norberto.gateway.bot import create_bot_application
+from norberto.llm.factory import get_llm_provider
+from norberto.memory.db import init_db
+from norberto.voice.transcriber import WhisperTranscriber
 
 
 def setup_logging(log_level: str = "INFO") -> None:
@@ -36,12 +41,47 @@ def main() -> None:
 
     setup_logging(settings.log_level)
     logger = logging.getLogger("norberto.main")
-    logger.info("Iniciando Norberto 🎩🤖 (Modo: Long Polling)...")
+    logger.info("Iniciando Norberto 🎩🤖 (Fase 2: LLM, Memoria y Voz)...")
 
-    application = create_bot_application(settings)
+    # 1. Inicializar base de datos SQLite de memoria
+    try:
+        asyncio.run(init_db(settings.database_path))
+        logger.info("Base de datos SQLite inicializada en: %s", settings.database_path)
+    except Exception as e:
+        logger.error("Error al inicializar SQLite: %s", e)
+        sys.exit(1)
 
-    # Iniciar Long Polling (bloqueante hasta SIGINT / SIGTERM)
-    logger.info("Bot en escucha activa. Esperando mensajes...")
+    # 2. Inicializar Proveedor LLM Agnóstico
+    orchestrator = None
+    try:
+        provider = get_llm_provider(settings)
+        orchestrator = AgentOrchestrator(settings=settings, provider=provider)
+        logger.info(
+            "Orquestador LLM listo: %s (%s)",
+            provider.provider_name,
+            provider.model_name,
+        )
+    except Exception as e:
+        logger.warning(
+            "No fue posible inicializar el LLM (%s). El bot responderá a comandos base pero no a conversación libre hasta configurar las API keys.",
+            e,
+        )
+
+    # 3. Inicializar Transcriptor de Voz Faster-Whisper
+    transcriber = WhisperTranscriber(
+        model_name=settings.whisper_model,
+        device=settings.whisper_device,
+        compute_type=settings.whisper_compute_type,
+    )
+
+    # 4. Construir y arrancar aplicación de Telegram
+    application = create_bot_application(
+        settings=settings,
+        orchestrator=orchestrator,
+        transcriber=transcriber,
+    )
+
+    logger.info("Bot en escucha activa por Long Polling. Esperando mensajes...")
     application.run_polling(drop_pending_updates=True)
 
 

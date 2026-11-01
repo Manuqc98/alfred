@@ -1,0 +1,65 @@
+"""Tests para el orquestador conversacional del agente."""
+
+from unittest.mock import AsyncMock
+import pytest
+
+from norberto.agent.loop import AgentOrchestrator
+from norberto.config import Settings
+from norberto.llm.base import LLMProvider
+from norberto.llm.types import LLMResponse, Message, Role, Usage
+from norberto.memory.db import get_recent_messages, init_db
+
+
+class FakeProvider(LLMProvider):
+    """Proveedor mock para pruebas de integración del orquestador."""
+
+    @property
+    def provider_name(self) -> str:
+        return "fake"
+
+    @property
+    def model_name(self) -> str:
+        return "fake-model"
+
+    async def generate(self, messages, tools=None, options=None):
+        last_msg = messages[-1].content
+        return LLMResponse(
+            content=f"Respuesta a: {last_msg}",
+            usage=Usage(total_tokens=42),
+        )
+
+
+@pytest.mark.asyncio
+async def test_agent_orchestrator_turn(tmp_path):
+    """Verifica que el orquestador persista la conversación y devuelva la respuesta del modelo."""
+    db_file = tmp_path / "agent_test.db"
+    await init_db(db_file)
+
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+        memory_window_size=10,
+    )
+
+    provider = FakeProvider()
+    orchestrator = AgentOrchestrator(settings=settings, provider=provider, db_path=db_file)
+
+    # 1. Primer turno
+    reply1 = await orchestrator.process_user_message("Hola Norberto", session_id="user_1")
+    assert reply1 == "Respuesta a: Hola Norberto"
+
+    # Verificar persistencia en base de datos
+    messages = await get_recent_messages(db_file, session_id="user_1")
+    assert len(messages) == 2
+    assert messages[0].role == Role.USER
+    assert messages[0].content == "Hola Norberto"
+    assert messages[1].role == Role.ASSISTANT
+    assert messages[1].content == "Respuesta a: Hola Norberto"
+
+    # 2. Segundo turno (debe incluir el turno anterior en contexto)
+    reply2 = await orchestrator.process_user_message("¿Cómo estás?", session_id="user_1")
+    assert reply2 == "Respuesta a: ¿Cómo estás?"
+
+    messages_after = await get_recent_messages(db_file, session_id="user_1")
+    assert len(messages_after) == 4

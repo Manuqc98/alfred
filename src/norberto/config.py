@@ -53,14 +53,32 @@ class Settings(BaseSettings):
     obsidian_port: int = Field(default=27124)
     obsidian_protocol: str = Field(default="http")
 
-    # Persistencia & Logging
+    # Persistencia & Memoria Conversacional
     database_path: Path = Field(
         default=Path("norberto.db"),
         description="Ruta a la base de datos local SQLite",
     )
+    memory_window_size: int = Field(
+        default=50,
+        description="Número de mensajes recientes recuperados para el contexto activo (50-100)",
+    )
     log_level: str = Field(
         default="INFO",
         description="Nivel de logging (DEBUG, INFO, WARNING, ERROR)",
+    )
+
+    # Audio & Whisper
+    whisper_model: str = Field(
+        default="base",
+        description="Modelo de Faster-Whisper ('tiny', 'base', 'small', 'medium')",
+    )
+    whisper_device: str = Field(
+        default="auto",
+        description="Dispositivo de cómputo para Whisper ('auto', 'cuda', 'cpu')",
+    )
+    whisper_compute_type: str = Field(
+        default="int8",
+        description="Tipo de cuantización ('int8', 'float16', 'float32')",
     )
 
 
