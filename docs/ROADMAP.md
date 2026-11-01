@@ -59,19 +59,20 @@ flowchart LR
 ---
 
 ### Fase 3: Integración MCP, Gestor de Obsidian y Permission Gate
-- [ ] Crear el cliente MCP en Python para interactuar con los servidores locales por `stdio`:
-  - `segundo-cerebro` (Vault, Hevy, Finanzas, Google Calendar, Cultura).
-  - `mcp-obsidian` (REST API).
-  - `markitdown` (Conversión documental).
-- [ ] Implementar gestor de vida de Obsidian (`norberto/system/obsidian.py`):
-  - Detección de disponibilidad del puerto REST.
-  - Capacidad de levantar Obsidian en la sesión gráfica (`DISPLAY=:0 flatpak run md.obsidian.Obsidian &`).
-- [ ] Implementar el **Permission Gate**:
-  - Clasificación estricta (🟢 `auto`, 🟡 `confirm`, 🟠 `confirm_destructive`, 🔴 `deny`).
-  - Interceptación y renderizado de teclados inline en Telegram con los argumentos reales.
-  - Flujo de doble confirmación destacada para acciones destructivas (`obsidian_delete_file`, `hevy_delete_routine`).
-- [ ] Defensas contra Prompt Injection (encapsulación XML `<untrusted_external_content>`, validación canónica de rutas en Vault y tests de red-team).
+- [x] Crear el cliente MCP en Python para interactuar con los servidores locales por `stdio`:
+  - [x] `segundo-cerebro` (Vault, Hevy, Finanzas, Google Calendar, Cultura).
+  - [x] `mcp-obsidian` (REST API).
+  - [x] `markitdown` (Conversión documental).
+- [x] Implementar gestor de vida de Obsidian (`norberto/system/obsidian.py`):
+  - [x] Detección de disponibilidad del puerto REST.
+  - [x] Capacidad de levantar Obsidian en la sesión gráfica (`DISPLAY=:0 flatpak run md.obsidian.Obsidian &`).
+- [x] Implementar el **Permission Gate**:
+  - [x] Clasificación estricta (🟢 `auto`, 🟡 `confirm`, 🟠 `confirm_destructive`, 🔴 `deny`).
+  - [x] Interceptación y renderizado de teclados inline en Telegram con los argumentos reales.
+  - [x] Flujo de doble confirmación destacada para acciones destructivas (`obsidian_delete_file`, `hevy_delete_routine`).
+- [x] Defensas contra Prompt Injection (encapsulación XML `<untrusted_external_content>`, validación canónica de rutas en Vault y tests de red-team).
 - **Criterio de éxito:** Norberto consulta datos reales de tus herramientas y exige confirmación explícita con botón antes de escribir o borrar cualquier archivo o evento.
+
 
 ---
 
