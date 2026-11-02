@@ -38,6 +38,11 @@ tools:
 
   gcal_status: auto
   gcal_list_events: auto
+  gcal_create_event: auto
+  gcal_update_event: auto
+  gtasks_list_tasks: auto
+  gtasks_create_task: auto
+  gtasks_update_task: auto
 
   finance_get_summary: auto
   finance_list_positions: auto
@@ -59,8 +64,6 @@ tools:
   obsidian_patch_content: confirm
   obsidian_put_content: confirm
   obsidian_open_in_ui: confirm
-
-  gcal_create_event: confirm
 
   hevy_create_routine: confirm
   hevy_sync: confirm

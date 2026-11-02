@@ -212,3 +212,14 @@ async def test_voice_message_handler_no_transcription_reply():
     sent_texts = [call.args[0] for call in update.message.reply_text.call_args_list]
     assert any("Respuesta directa del bot" in t for t in sent_texts)
     assert not any('🗣️ <i>"Texto de prueba transcrito"</i>' in t for t in sent_texts)
+
+
+def test_default_commands_include_tone():
+    """Verifica que el catálogo de comandos sincronizados en Telegram incluye /tone."""
+    from norberto.gateway.bot import DEFAULT_COMMANDS
+
+    command_names = [cmd.command for cmd in DEFAULT_COMMANDS]
+    assert "tone" in command_names
+    assert "start" in command_names
+    assert "status" in command_names
+    assert "shutdown" in command_names

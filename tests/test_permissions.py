@@ -62,6 +62,9 @@ def test_default_permissions_file():
         assert gate.get_level("hevy_check_new_workouts") == PermissionLevel.AUTO
         assert gate.get_level("web_search") == PermissionLevel.AUTO
         assert gate.get_level("web_browse") == PermissionLevel.AUTO
+        assert gate.get_level("gcal_create_event") == PermissionLevel.AUTO
+        assert gate.get_level("gcal_update_event") == PermissionLevel.AUTO
+        assert gate.get_level("gtasks_create_task") == PermissionLevel.AUTO
         assert gate.get_level("hevy_sync_incremental") == PermissionLevel.CONFIRM
         assert gate.get_level("hevy_regenerate_dashboards") == PermissionLevel.CONFIRM
         assert gate.get_level("vault_write_note") == PermissionLevel.CONFIRM

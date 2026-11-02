@@ -130,10 +130,14 @@ Norberto dispone de dos vías complementarias para interactuar con tu Segundo Ce
 - `hevy_create_routine(...)`: 🟡 Crea una nueva plantilla de entrenamiento.
 - `hevy_delete_routine(routine_id)`: 🟠 **Borrado destructivo** (requiere doble confirmación con nombre de rutina y ejercicios).
 
-### 4.3. Agenda y Planificación (`gcal_*`)
-- `gcal_status()`: 🟢 Comprueba la validez del token OAuth2 de Google Calendar.
+### 4.3. Agenda y Tareas (`gcal_*`, `gtasks_*`)
+- `gcal_status()`: 🟢 Comprueba la validez del token OAuth2 de Google Calendar y Tasks.
 - `gcal_list_events(days_ahead=7, days_behind=1, query=None)`: 🟢 Obtiene eventos del calendario en formato estructurado.
-- `gcal_create_event(summary, start_time, end_time, description=None, location=None)`: 🟡 Crea un evento en el calendario (requiere confirmación con fecha, hora y título exactos).
+- `gcal_create_event(summary, start_time, end_time, description=None, location=None)`: 🟢 Crea un evento en el calendario de forma autónoma.
+- `gcal_update_event(event_id, summary=None, start_time=None, end_time=None, description=None, location=None)`: 🟢 Modifica o edita un evento existente en el calendario de forma autónoma.
+- `gtasks_list_tasks(tasklist_id='@default', show_completed=False, max_results=20)`: 🟢 Lista tareas activas o completadas en Google Tasks (visibles en Google Calendar).
+- `gtasks_create_task(title, notes=None, due=None, tasklist_id='@default')`: 🟢 Crea una nueva tarea en Google Tasks con fecha límite opcional.
+- `gtasks_update_task(task_id, title=None, notes=None, status=None, due=None, tasklist_id='@default')`: 🟢 Actualiza o completa una tarea en Google Tasks.
 
 ### 4.4. Finanzas e Inversiones
 - `finance_get_summary()`: 🟢 Resumen patrimonial consolidado (posiciones de inversión, cuentas bancarias y efectivo).

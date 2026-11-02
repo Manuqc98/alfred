@@ -3,7 +3,7 @@
 import logging
 from typing import Optional
 
-from telegram import Update
+from telegram import BotCommand, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -35,6 +35,17 @@ from norberto.voice.transcriber import GeminiTranscriber, WhisperTranscriber
 
 logger = logging.getLogger("norberto.gateway.bot")
 
+DEFAULT_COMMANDS = [
+    BotCommand("start", "Saludo inicial y bienvenida"),
+    BotCommand("ping", "Comprobar latencia y conectividad"),
+    BotCommand("status", "Diagnóstico del daemon, memoria y Obsidian"),
+    BotCommand("tone", "Consultar o cambiar el tono de Norberto"),
+    BotCommand("sleep", "Entrar en modo hibernación"),
+    BotCommand("wake", "Despertar del modo hibernación"),
+    BotCommand("clear", "Reiniciar sesión y archivar contexto activo"),
+    BotCommand("shutdown", "Apagar completamente el daemon en el PC"),
+]
+
 
 def create_bot_application(
     settings: Settings,
@@ -54,6 +65,15 @@ def create_bot_application(
             logger.info("Iniciando conexiones con servidores MCP...")
             await mcp_manager.start()
             logger.info("MCP Manager activo con %d herramientas.", len(mcp_manager.get_tools()))
+
+        try:
+            await app.bot.set_my_commands(DEFAULT_COMMANDS)
+            logger.info(
+                "Comandos de Telegram sincronizados exitosamente (%d comandos).",
+                len(DEFAULT_COMMANDS),
+            )
+        except Exception as exc:
+            logger.warning("No se pudieron registrar los comandos en Telegram: %s", exc)
 
     async def on_post_shutdown(app: Application) -> None:
         """Cierre ordenado de subprocesos y sesiones MCP."""

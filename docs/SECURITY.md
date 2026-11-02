@@ -36,14 +36,14 @@ flowchart TD
 Herramientas de consulta de estado o lectura sin efectos secundarios. El agente las invoca de forma autónoma:
 - **Obsidian / Vault:** `vault_status_and_index`, `vault_search`, `vault_read_note`, y herramientas de lectura de `mcp-obsidian` (`obsidian_get_file_contents`, `obsidian_batch_get_file_contents`, `obsidian_list_files_in_vault`, `obsidian_list_files_in_dir`, `obsidian_simple_search`, `obsidian_complex_search`, `obsidian_search_by_tag`, `obsidian_get_frontmatter`, `obsidian_get_periodic_note`, `obsidian_get_recent_periodic_notes`, `obsidian_get_recent_changes`, `obsidian_get_active_note`, `obsidian_list_commands`).
 - **Gimnasio (Hevy):** `hevy_query_sql` (modo lectura `mode=ro`), `hevy_exercise_progression`, `hevy_get_folders`, `hevy_list_routines`, `hevy_search_exercises`, `hevy_check_new_workouts` (consulta API/SQLite sin mutación).
-- **Agenda (Google Calendar):** `gcal_status`, `gcal_list_events`.
+- **Agenda y Tareas (Google Calendar & Tasks):** `gcal_status`, `gcal_list_events`, `gcal_create_event`, `gcal_update_event`, `gtasks_list_tasks`, `gtasks_create_task`, `gtasks_update_task`.
 - **Finanzas:** `finance_get_summary`, `finance_list_positions`.
 - **Lectura y Cine:** `books_search`, `books_get_summary`, `letterboxd_search`, `letterboxd_get_summary`.
+- **Búsqueda e Investigación Web:** `web_search`, `web_browse`.
 
 ### 🟡 Nivel 2: `confirm` (Mutaciones y Sincronizaciones)
-Herramientas que crean o modifican notas, crean eventos o realizan sincronizaciones contra bases de datos locales:
+Herramientas que crean o modifican notas o realizan sincronizaciones contra bases de datos locales:
 - **Obsidian / Vault:** `vault_write_note`, `vault_convert_to_markdown`, `obsidian_append_content`, `obsidian_patch_content`, `obsidian_put_content`, `obsidian_open_in_ui`.
-- **Agenda:** `gcal_create_event`.
 - **Gimnasio:** `hevy_create_routine`, `hevy_sync`, `hevy_sync_incremental`, `hevy_regenerate_dashboards`.
 - **Finanzas y Sincronizaciones:** `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync`, `books_sync`, `letterboxd_sync`.
 - **Conversión:** `markitdown.convert_to_markdown`.
