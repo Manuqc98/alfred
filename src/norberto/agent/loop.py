@@ -8,7 +8,7 @@ from typing import List, Optional
 from norberto.agent.prompt import build_system_prompt
 from norberto.config import Settings
 from norberto.llm.base import LLMProvider
-from norberto.llm.types import Message, ToolResult
+from norberto.llm.types import Message, Role, ToolResult
 from norberto.mcp.client import MCPManager
 from norberto.memory.db import get_recent_messages, save_message
 from norberto.security.approval import ActionRegistry, PendingAction
@@ -74,6 +74,27 @@ class AgentOrchestrator:
             limit=self.settings.memory_window_size,
             session_id=session_id,
         )
+
+        # Invariante de Tool Calling: Sanear posibles llamadas a herramientas huérfanas
+        # (ej. si el usuario ignoró un botón de confirmación anterior y envió un nuevo mensaje)
+        if history and history[-1].role == Role.ASSISTANT and history[-1].tool_calls:
+            orphan_calls = history[-1].tool_calls
+            logger.info(
+                "Detectadas %d llamadas a herramientas sin resolver en el turno previo; cerrando con resultado de cancelación.",
+                len(orphan_calls),
+            )
+            cancellation_results = [
+                ToolResult(
+                    call_id=c.id,
+                    name=c.name,
+                    content="Acción cancelada o ignorada por el usuario al enviar una nueva solicitud.",
+                    is_error=True,
+                )
+                for c in orphan_calls
+            ]
+            close_tool_msg = Message.tool(cancellation_results)
+            await save_message(self.db_path, close_tool_msg, session_id=session_id)
+            history.append(close_tool_msg)
 
         # 2. Guardar el nuevo mensaje del usuario en memoria
         user_msg = Message.user(text)
@@ -158,6 +179,7 @@ class AgentOrchestrator:
                         tool_call=call,
                         permission=level,
                         session_id=session_id,
+                        tone=active_tone,
                         completed_results=tool_results,
                         remaining_calls=remaining,
                     )
@@ -284,7 +306,8 @@ class AgentOrchestrator:
             limit=self.settings.memory_window_size,
             session_id=session_id,
         )
-        system_instruction = build_system_prompt()
+        active_tone = action.tone or getattr(self.settings, "norberto_tone", "jarvis") or "jarvis"
+        system_instruction = build_system_prompt(tone=active_tone)
         prompt_messages = [Message.system(system_instruction)] + history
 
         response = await self.provider.generate(messages=prompt_messages, tools=None)

@@ -8,6 +8,7 @@ from norberto.agent.loop import AgentOrchestrator
 from norberto.config import Settings
 from norberto.llm.base import LLMProvider
 from norberto.llm.types import LLMResponse, ToolCall, ToolSpec
+from norberto.mcp.client import MCPManager
 from norberto.memory.db import init_db
 from norberto.security.approval import ActionRegistry
 from norberto.security.permissions import PermissionGate, PermissionLevel
@@ -264,3 +265,113 @@ def test_truncate_tool_output():
     truncated = _truncate_output(long_text, max_chars=4000)
     assert len(truncated) < 5000
     assert "Truncado: 1000 caracteres omitidos" in truncated
+
+
+@pytest.mark.asyncio
+async def test_orphan_tool_calls_cleanup_on_new_message(tmp_path):
+    """Ponytail Must-Fix: Si el usuario ignora una confirmación y envía otro mensaje, los tool_calls huérfanos se cancelan automáticamente en la BD."""
+    from norberto.llm.types import Message, Role
+    from norberto.memory.db import get_recent_messages, save_message
+
+    db_file = tmp_path / "orphan_test.db"
+    await init_db(db_file)
+
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+    gate = MagicMock(spec=PermissionGate)
+    gate.filter_tools_for_llm.side_effect = lambda tools: tools
+    gate.get_level.return_value = PermissionLevel.CONFIRM
+
+    provider = MagicMock(spec=LLMProvider)
+    provider.provider_name = "mock"
+    provider.model_name = "mock"
+    provider.generate = AsyncMock(
+        return_value=LLMResponse(content="Nueva respuesta tras ignorar confirmación.")
+    )
+
+    orchestrator = AgentOrchestrator(
+        settings=settings,
+        provider=provider,
+        permission_gate=gate,
+        db_path=db_file,
+    )
+
+    # Simular turno 1: usuario envía mensaje y el LLM propone una llamada a herramienta que queda pendiente
+    msg1 = Message.user("Escribe nota")
+    await save_message(db_file, msg1, session_id="user_1")
+    asst_msg = Message.assistant(
+        text="Propongo escribir",
+        tool_calls=[
+            ToolCall(id="call_orphan_1", name="vault_write_note", arguments={"path": "test.md"})
+        ],
+    )
+    await save_message(db_file, asst_msg, session_id="user_1")
+
+    # Turno 2: El usuario no aprueba ni rechaza; manda un mensaje nuevo
+    result = await orchestrator.process_user_message(
+        "Cambio de tema, dime qué hora es", session_id="user_1"
+    )
+
+    assert result.text == "Nueva respuesta tras ignorar confirmación."
+
+    # Verificar que en la base de datos se insertó el mensaje TOOL intermedio cerrando call_orphan_1
+    history = await get_recent_messages(db_file, limit=10, session_id="user_1")
+    roles = [m.role for m in history]
+    assert Role.TOOL in roles
+
+    tool_msg = next(m for m in history if m.role == Role.TOOL)
+    assert tool_msg.tool_results is not None
+    assert tool_msg.tool_results[0].call_id == "call_orphan_1"
+    assert tool_msg.tool_results[0].is_error is True
+    assert "cancelada o ignorada" in tool_msg.tool_results[0].content
+
+
+@pytest.mark.asyncio
+async def test_execute_approved_action_preserves_tone(tmp_path):
+    """Ponytail Should-Fix: execute_approved_action preserva el tono activo configurado en action.tone."""
+    db_file = tmp_path / "tone_approval_test.db"
+    await init_db(db_file)
+
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+    gate = MagicMock(spec=PermissionGate)
+    gate.get_level.return_value = PermissionLevel.CONFIRM
+
+    mcp_mock = AsyncMock(spec=MCPManager)
+    mcp_mock.call_tool = AsyncMock(return_value="OK")
+
+    provider = MagicMock(spec=LLMProvider)
+    provider.provider_name = "mock"
+    provider.model_name = "mock"
+    provider.generate = AsyncMock(
+        return_value=LLMResponse(content="Acción completada concisamente.")
+    )
+
+    orchestrator = AgentOrchestrator(
+        settings=settings,
+        provider=provider,
+        mcp_manager=mcp_mock,
+        permission_gate=gate,
+        db_path=db_file,
+    )
+
+    action = orchestrator.action_registry.register(
+        tool_call=ToolCall(id="c_tone", name="vault_write_note", arguments={"path": "a.md"}),
+        permission=PermissionLevel.CONFIRM,
+        session_id="user_1",
+        tone="ejecutivo",
+    )
+
+    await orchestrator.execute_approved_action(action)
+
+    # Verificar que el LLM recibió el system prompt con tono 'ejecutivo'
+    call_args = provider.generate.call_args[1]
+    messages_sent = call_args["messages"]
+    system_msg = messages_sent[0]
+    assert "ejecutivo" in system_msg.content.lower()

@@ -82,13 +82,11 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "<b>Comandos disponibles:</b>\n"
         "• /ping — Verificación de conectividad y latencia\n"
         "• /status — Diagnóstico del daemon, recursos y modo de reposo\n"
+        "• /tone — Consultar o cambiar el tono (jarvis, cercano, ejecutivo, mentor)\n"
         "• /sleep — Entrar en modo hibernación (standby de bajo consumo)\n"
         "• /wake — Despertar del modo hibernación\n"
         "• /clear — Reiniciar sesión y archivar contexto activo\n"
-        "• /shutdown — Apagar completamente el proceso en el PC\n"
-        "• /briefing — Solicitar resumen matutino (Fase 4)\n"
-        "• /hevy — Consulta de entrenamientos y marcas (Fase 3)\n"
-        "• /finance — Estado patrimonial y cartera (Fase 3)\n\n"
+        "• /shutdown — Apagar completamente el proceso en el PC\n\n"
         "<i>Puede escribirme en lenguaje natural o enviarme notas de voz.</i>"
     )
     await update.message.reply_text(welcome_text, parse_mode=ParseMode.HTML)

@@ -17,6 +17,7 @@ class PendingAction:
     tool_call: ToolCall
     permission: PermissionLevel
     session_id: str
+    tone: Optional[str] = None
     created_at: float = field(default_factory=time.time)
     step: int = 1  # 1: inicial, 2: confirmación destructiva final
     completed_results: List[ToolResult] = field(default_factory=list)
@@ -46,6 +47,7 @@ class ActionRegistry:
         tool_call: ToolCall,
         permission: PermissionLevel,
         session_id: str,
+        tone: Optional[str] = None,
         completed_results: Optional[List[ToolResult]] = None,
         remaining_calls: Optional[List[ToolCall]] = None,
     ) -> PendingAction:
@@ -57,6 +59,7 @@ class ActionRegistry:
             tool_call=tool_call,
             permission=permission,
             session_id=session_id,
+            tone=tone,
             completed_results=completed_results or [],
             remaining_calls=remaining_calls or [],
         )

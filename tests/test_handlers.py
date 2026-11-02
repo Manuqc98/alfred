@@ -40,6 +40,8 @@ async def test_start_command():
     update.message.reply_text.assert_called_once()
     args, kwargs = update.message.reply_text.call_args
     assert "Norberto" in args[0]
+    assert "/tone" in args[0]
+    assert "/briefing" not in args[0]
     assert kwargs.get("parse_mode") == ParseMode.HTML
 
 

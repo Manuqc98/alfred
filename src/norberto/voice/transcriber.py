@@ -33,15 +33,15 @@ class WhisperTranscriber:
         self._model = None
         self._lock = asyncio.Lock()
 
-    def _init_model(self):
+    def _init_model(self, force_cpu: bool = False):
         """Carga el modelo en memoria con fallback inteligente de GPU a CPU."""
-        if self._model is not None:
+        if self._model is not None and not force_cpu:
             return self._model
 
         import numpy as np
         from faster_whisper import WhisperModel
 
-        target_device = self.device
+        target_device = "cpu" if force_cpu else self.device
         if target_device in ("auto", "cuda"):
             try:
                 logger.info(
@@ -120,15 +120,8 @@ class WhisperTranscriber:
                 "Error en transcripción con modelo activo (%s). Reintentando en CPU de respaldo...",
                 e,
             )
-            from faster_whisper import WhisperModel
-
-            self._model = WhisperModel(
-                self.model_name,
-                device="cpu",
-                compute_type="int8",
-            )
-            assert self._model is not None
-            segments, info = self._model.transcribe(
+            fallback_model = self._init_model(force_cpu=True)
+            segments, info = fallback_model.transcribe(
                 audio_path,
                 language=language,
                 beam_size=5,
