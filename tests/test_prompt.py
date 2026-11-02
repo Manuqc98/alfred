@@ -19,3 +19,19 @@ def test_build_system_prompt_content():
     assert "Obsidian Vault" in prompt
     assert "vault_search" in prompt
     assert "REGLA DE ORO: Consulta Proactiva Obligatoria" in prompt
+    assert "REGLA DE DETERMINISMO Y HONESTIDAD RADICAL" in prompt
+    assert "CERO PROMESAS EN DIFERIDO" in prompt
+    assert "RECONOCIMIENTO INMEDIATO DE LIMITACIONES" in prompt
+
+
+def test_build_system_prompt_tones():
+    """Verifica la configuración de diferentes tonos conversacionales."""
+    from norberto.agent.prompt import TONOS_DISPONIBLES
+
+    for tone_name in TONOS_DISPONIBLES:
+        p = build_system_prompt(tone=tone_name)
+        assert f"Tono activo: {TONOS_DISPONIBLES[tone_name]}" in p
+
+    # Tono personalizado
+    p_custom = build_system_prompt(tone="Irónico y extremadamente sarcástico")
+    assert "Tono activo: Irónico y extremadamente sarcástico" in p_custom

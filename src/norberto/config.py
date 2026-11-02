@@ -63,6 +63,10 @@ class Settings(BaseSettings):
         default=None,
         description="Clave de API para el SDK de Google Gemini",
     )
+    norberto_tone: str = Field(
+        default="jarvis",
+        description="Tono conversacional: 'jarvis', 'cercano', 'ejecutivo', 'mentor'",
+    )
 
     # Obsidian & Vault
     vault_path: Path = Field(

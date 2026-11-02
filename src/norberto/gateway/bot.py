@@ -25,6 +25,7 @@ from norberto.gateway.handlers import (
     start_command,
     status_command,
     text_message_handler,
+    tone_command,
     voice_message_handler,
     wake_command,
 )
@@ -74,6 +75,7 @@ def create_bot_application(
     application.bot_data["obsidian_port"] = settings.obsidian_port
     application.bot_data["db_path"] = settings.database_path
     application.bot_data["llm_model"] = f"{settings.llm_provider}:{settings.llm_model}"
+    application.bot_data["norberto_tone"] = getattr(settings, "norberto_tone", "jarvis")
     application.bot_data["orchestrator"] = orchestrator
     application.bot_data["transcriber"] = transcriber
     application.bot_data["mcp_manager"] = mcp_manager
@@ -85,6 +87,7 @@ def create_bot_application(
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CommandHandler("ping", ping_command))
     application.add_handler(CommandHandler("status", status_command))
+    application.add_handler(CommandHandler("tone", tone_command))
     application.add_handler(CommandHandler("sleep", sleep_command))
     application.add_handler(CommandHandler("wake", wake_command))
     application.add_handler(CommandHandler("clear", clear_command))

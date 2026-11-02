@@ -65,6 +65,7 @@ class AgentOrchestrator:
         self,
         text: str,
         session_id: str = "default",
+        tone: Optional[str] = None,
     ) -> ProcessResult:
         """Procesa un mensaje de usuario recuperando contexto, evaluando herramientas y permisos."""
         # 1. Recuperar ventana activa de mensajes anteriores
@@ -84,8 +85,11 @@ class AgentOrchestrator:
             all_tools = self.mcp_manager.get_tools()
             available_tools = self.permission_gate.filter_tools_for_llm(all_tools)
 
-        # 4. Construir lista de mensajes con system instruction
-        system_instruction = build_system_prompt()
+        # 4. Construir lista de mensajes con system instruction y tono activo
+        active_tone: str = str(
+            tone or getattr(self.settings, "norberto_tone", "jarvis") or "jarvis"
+        )
+        system_instruction = build_system_prompt(tone=active_tone)
         messages_to_send = [Message.system(system_instruction)] + history + [user_msg]
 
         # 5. Bucle de razonamiento y ejecución de herramientas

@@ -262,6 +262,48 @@ async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
+async def tone_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /tone: Consulta o cambia el tono conversacional de Norberto."""
+    if not update.message:
+        return
+
+    from norberto.agent.prompt import TONOS_DISPONIBLES
+
+    current_tone = context.bot_data.get("norberto_tone", "jarvis")
+    args = context.args or []
+
+    if not args:
+        tonos_list = "\n".join(
+            f"• <b>{nombre}</b>: {desc.split('.')[0]}."
+            for nombre, desc in TONOS_DISPONIBLES.items()
+        )
+        msg_text = (
+            f"🎭 <b>Tono actual:</b> <code>{current_tone}</code>\n\n"
+            "<b>Tonos disponibles:</b>\n"
+            f"{tonos_list}\n\n"
+            "<i>Para cambiarlo, usa:</i> <code>/tone &lt;nombre&gt;</code>\n"
+            "<i>Ejemplo:</i> <code>/tone cercano</code> o <code>/tone ejecutivo</code>"
+        )
+        await update.message.reply_text(msg_text, parse_mode=ParseMode.HTML)
+        return
+
+    nuevo_tono = args[0].lower()
+    if nuevo_tono not in TONOS_DISPONIBLES:
+        opciones = ", ".join(f"<code>{t}</code>" for t in TONOS_DISPONIBLES)
+        await update.message.reply_text(
+            f"⚠️ Tono no reconocido: <code>{nuevo_tono}</code>.\nOpciones válidas: {opciones}",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    context.bot_data["norberto_tone"] = nuevo_tono
+    await update.message.reply_text(
+        f"🎭 <b>Tono actualizado:</b> <code>{nuevo_tono}</code>\n"
+        f"<i>{TONOS_DISPONIBLES[nuevo_tono]}</i>",
+        parse_mode=ParseMode.HTML,
+    )
+
+
 async def dispatch_approval_request(update: Update, action) -> None:
     """Genera el mensaje interactivo con inline keyboard para solicitar confirmación."""
     msg = update.effective_message
@@ -338,10 +380,12 @@ async def text_message_handler(
     await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
 
     session_id = str(update.effective_user.id)
+    tone = context.bot_data.get("norberto_tone")
     try:
         result = await orchestrator.process_user_message(
             text=update.message.text,
             session_id=session_id,
+            tone=tone,
         )
 
         if result.requires_approval:
@@ -403,10 +447,12 @@ async def voice_message_handler(
 
         if orchestrator:
             session_id = str(update.effective_user.id)
+            tone = context.bot_data.get("norberto_tone")
             user_text_with_tag = f"🎤 [Nota de voz transcrita]: {transcription}"
             result = await orchestrator.process_user_message(
                 text=user_text_with_tag,
                 session_id=session_id,
+                tone=tone,
             )
 
             if result.requires_approval:

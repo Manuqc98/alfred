@@ -56,6 +56,7 @@ Para consultas recurrentes de alta frecuencia se habilitan comandos directos:
 | `/wake` | Despierta a Norberto del modo hibernación. | 🟢 Local |
 | `/shutdown` | Solicita confirmación en dos pasos para apagar el proceso por completo. | 🟡 Control |
 | `/clear` | Archiva la sesión activa y limpia el buffer conversacional en memoria. | 🟢 Local |
+| `/tone` | Consulta o cambia en caliente el tono conversacional (`jarvis`, `cercano`, `ejecutivo`, `mentor`). | 🟢 Local |
 | `/briefing` | Fuerza el envío inmediato del *Morning Briefing* con agenda y notas pendientes. | 🟢 Lectura |
 | `/hevy` | Muestra el estado del último entreno registrado, volumen y récords alcanzados. | 🟢 Lectura |
 | `/finance` | Resumen rápido de valor total del portfolio, desglose por plataformas y liquidez. | 🟢 Lectura |

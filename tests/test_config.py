@@ -22,6 +22,7 @@ def test_settings_valid(monkeypatch):
     assert str(settings.vault_path) == "~/SegundoCerebro"
     assert settings.voice_transcriber == "whisper"
     assert settings.whisper_model == "small"
+    assert settings.norberto_tone == "jarvis"
 
 
 def test_settings_missing_token(monkeypatch):

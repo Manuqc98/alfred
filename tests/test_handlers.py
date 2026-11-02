@@ -108,6 +108,42 @@ async def test_sleep_and_wake_commands():
 
 
 @pytest.mark.asyncio
+async def test_tone_command():
+    """Verifica la consulta y cambio dinámico de tono con el comando /tone."""
+    from norberto.gateway.handlers import tone_command
+
+    update = MagicMock()
+    update.message.reply_text = AsyncMock()
+    context = MagicMock()
+    context.bot_data = {"norberto_tone": "jarvis"}
+
+    # 1. Consulta sin argumentos
+    context.args = []
+    await tone_command(update, context)
+    args, _ = update.message.reply_text.call_args
+    assert "Tono actual:" in args[0]
+    assert "jarvis" in args[0]
+    assert "cercano" in args[0]
+
+    # 2. Cambio a tono válido
+    update.message.reply_text.reset_mock()
+    context.args = ["cercano"]
+    await tone_command(update, context)
+    assert context.bot_data["norberto_tone"] == "cercano"
+    args, _ = update.message.reply_text.call_args
+    assert "Tono actualizado:" in args[0]
+    assert "cercano" in args[0]
+
+    # 3. Intento con tono inválido
+    update.message.reply_text.reset_mock()
+    context.args = ["inventado"]
+    await tone_command(update, context)
+    assert context.bot_data["norberto_tone"] == "cercano"  # No cambia
+    args, _ = update.message.reply_text.call_args
+    assert "Tono no reconocido" in args[0]
+
+
+@pytest.mark.asyncio
 async def test_shutdown_command_and_cancel():
     """Verifica que /shutdown pida confirmación y que el botón cancelar funcione."""
     from norberto.gateway.handlers import callback_query_handler, shutdown_command
@@ -170,6 +206,7 @@ async def test_voice_message_handler_no_transcription_reply():
     orchestrator.process_user_message.assert_called_once_with(
         text="🎤 [Nota de voz transcrita]: Texto de prueba transcrito",
         session_id="12345",
+        tone=None,
     )
     # Debe enviar la respuesta y NUNCA el mensaje previo con la transcripción
     sent_texts = [call.args[0] for call in update.message.reply_text.call_args_list]
