@@ -24,8 +24,7 @@ dependencies = [
 ]
 
 [project.scripts]
-alfred = "norberto.main:main"
-norberto = "norberto.main:main"
+alfred = "alfred.main:main"
 
 [build-system]
 requires = ["uv_build>=0.13.5,<0.14.0"]

@@ -1,4 +1,4 @@
-# 📚 Índice de Documentación de Alfred (antes Norberto) (Context Catalog)
+# 📚 Índice de Documentación de Alfred (Context Catalog)
 
 Este documento es el catálogo maestro de lectura progresiva (*Progressive Disclosure*) para agentes de IA y desarrolladores. Consulta la descripción de cada documento y abre únicamente aquel que corresponda a tu tarea.
 
@@ -11,7 +11,7 @@ Este documento es el catálogo maestro de lectura progresiva (*Progressive Discl
 | [`AGENTS.md`](../AGENTS.md) | **Instrucciones para agentes de IA**: Stack técnico, comandos canónicos de verificación (`pytest`, `ruff`, `mypy`), reglas críticas e invariantes. |
 | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | **Arquitectura del sistema**: Capas de la aplicación, orquestador, gateway Telegram, adaptador LLM agnóstico, cliente MCP y motor de memoria SQLite. |
 | [`docs/SECURITY.md`](SECURITY.md) | **Modelo de seguridad y privacidad**: Zero-Trust Whitelist, niveles de permiso (`auto`, `confirm`, `confirm_destructive`, `deny`), mitigación de inyección de prompts, frontera de confianza de Gemini y módulo de enmascaramiento (*data redaction*). |
-| [`docs/OPERATIONS.md`](OPERATIONS.md) | **Guía de operaciones**: Gestión del daemon con systemd (`norberto.service`), inspección de logs con `journalctl`, comandos de control (`/sleep`, `/wake`, `/shutdown`) y scripts auxiliares. |
+| [`docs/OPERATIONS.md`](OPERATIONS.md) | **Guía de operaciones**: Gestión del daemon con systemd (`alfred.service`), inspección de logs con `journalctl`, comandos de control (`/sleep`, `/wake`, `/shutdown`) y scripts auxiliares. |
 | [`docs/DECISIONS.md`](DECISIONS.md) | **Registro de Decisiones Arquitecturales (ADR)**: Justificación de Gemini 2.5 Flash, fijado de `av==14.2.0`, Faster-Whisper en CPU, parseo HTML nativo, fail-closed de permisos y transcripción dual con consulta proactiva del vault. |
 | [`docs/LIMITATIONS.md`](LIMITATIONS.md) | **"A lo que no se llega" & Gotchas**: Limitaciones conocidas, dependencias de entorno de escritorio (Flatpak Obsidian en `:0`), cuotas de APIs y restricciones de plataforma. |
 | [`docs/INTEGRATIONS.md`](INTEGRATIONS.md) | **Catálogo de integraciones MCP**: Las 54 herramientas activas sobre Obsidian, Hevy, Google Calendar, Libros y Finanzas personales. |

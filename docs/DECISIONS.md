@@ -1,6 +1,6 @@
 # 🏛️ Registro de Decisiones de Arquitectura (ADRs)
 
-Este documento recopila las decisiones de diseño fundamentales tomadas durante el desarrollo de Norberto, su contexto, alternativas evaluadas y consecuencias.
+Este documento recopila las decisiones de diseño fundamentales tomadas durante el desarrollo de Alfred, su contexto, alternativas evaluadas y consecuencias.
 
 ---
 
@@ -71,7 +71,7 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
 
 - **Estado**: Aceptado.
 - **Contexto**: Al invocar `/shutdown` desde Telegram, el bot emite una señal `SIGINT` para detener el bucle de eventos. Por defecto, las salidas por interrupción retornan códigos `1` o `130`, lo cual provocaba que systemd (con `Restart=on-failure`) relanzara el servicio creyendo que era una caída inesperada.
-- **Decisión**: Declarar `SuccessExitStatus=1 130 143` en `norberto.service`.
+- **Decisión**: Declarar `SuccessExitStatus=1 130 143` en `alfred.service`.
 - **Consecuencias**: El bot se apaga limpiamente al pedirlo desde Telegram y permanece detenido hasta que el usuario decida iniciarlo nuevamente.
 
 ---

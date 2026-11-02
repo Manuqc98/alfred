@@ -5,11 +5,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import SecretStr
 
-from norberto.config import Settings
-from norberto.llm.base import LLMProvider
-from norberto.llm.factory import get_llm_provider
-from norberto.llm.gemini import GeminiProvider, clean_schema_for_gemini
-from norberto.llm.types import (
+from alfred.config import Settings
+from alfred.llm.base import LLMProvider
+from alfred.llm.factory import get_llm_provider
+from alfred.llm.gemini import GeminiProvider, clean_schema_for_gemini
+from alfred.llm.types import (
     GenerateOptions,
     LLMResponse,
     Message,
@@ -22,9 +22,9 @@ from norberto.llm.types import (
 
 def test_neutral_types():
     """Verifica la creación y comportamiento de los tipos neutros."""
-    u = Message.user("Hola Norberto")
+    u = Message.user("Hola Alfred")
     assert u.role == Role.USER
-    assert u.content == "Hola Norberto"
+    assert u.content == "Hola Alfred"
 
     tc = ToolCall(id="call_1", name="search", arguments={"q": "test"})
     a = Message.assistant(text="Buscando...", tool_calls=[tc])
@@ -136,7 +136,7 @@ async def test_gemini_generate_mocked():
     response = await provider.generate(
         messages=[Message.user("¿Qué tengo hoy?")],
         tools=[tool],
-        options=GenerateOptions(temperature=0.5, system_instruction="Eres Norberto"),
+        options=GenerateOptions(temperature=0.5, system_instruction="Eres Alfred"),
     )
 
     assert response.content == "Respuesta del modelo"

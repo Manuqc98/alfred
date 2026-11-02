@@ -1,6 +1,6 @@
 # Plan de Implementación (Roadmap)
 
-Este roadmap desglosa la construcción de Norberto en fases incrementales y verificables. Cada fase produce un entregable funcional y testeado antes de pasar a la siguiente.
+Este roadmap desglosa la construcción de Alfred en fases incrementales y verificables. Cada fase produce un entregable funcional y testeado antes de pasar a la siguiente.
 
 ---
 
@@ -42,14 +42,14 @@ flowchart LR
 ---
 
 ### Fase 2: Capa LLM Agnóstica, Memoria Amplia y Voz
-- [x] Implementar el paquete `norberto/llm/`:
+- [x] Implementar el paquete `alfred/llm/`:
   - [x] Tipos neutros (`Message`, `ToolSpec`, `ToolCall`, `ToolResult`, `LLMResponse`).
   - [x] Interfaz abstracta `LLMProvider`.
   - [x] Adaptador `GeminiProvider` (`google-genai` Flash / Pro).
   - [x] Registry / Factory con selección por `.env` (`LLM_PROVIDER`, `LLM_MODEL`).
   - [x] Batería de tests de contrato comunes para proveedores.
-- [x] Diseñar el System Prompt con la identidad de Norberto, directrices ejecutivas, zona horaria (`Europe/Madrid`) y fecha/hora dinámica.
-- [x] Implementar memoria conversacional persistente en SQLite (`norberto.db`) con ventana activa de **50 a 100 mensajes**.
+- [x] Diseñar el System Prompt con la identidad de Alfred, directrices ejecutivas, zona horaria (`Europe/Madrid`) y fecha/hora dinámica.
+- [x] Implementar memoria conversacional persistente en SQLite (`alfred.db`) con ventana activa de **50 a 100 mensajes**.
 - [x] Añadir soporte para notas de voz de Telegram:
   - [x] Descarga de audio `.oga`.
   - [x] Transcripción local con `faster-whisper`.
@@ -63,7 +63,7 @@ flowchart LR
   - [x] `segundo-cerebro` (Vault, Hevy, Finanzas, Google Calendar, Cultura).
   - [x] `mcp-obsidian` (REST API).
   - [x] `markitdown` (Conversión documental).
-- [x] Implementar gestor de vida de Obsidian (`norberto/system/obsidian.py`):
+- [x] Implementar gestor de vida de Obsidian (`alfred/system/obsidian.py`):
   - [x] Detección de disponibilidad del puerto REST.
   - [x] Capacidad de levantar Obsidian en la sesión gráfica (`DISPLAY=:0 flatpak run md.obsidian.Obsidian &`).
 - [x] Implementar el **Permission Gate**:
@@ -71,7 +71,7 @@ flowchart LR
   - [x] Interceptación y renderizado de teclados inline en Telegram con los argumentos reales.
   - [x] Flujo de doble confirmación destacada para acciones destructivas (`obsidian_delete_file`, `hevy_delete_routine`).
 - [x] Defensas contra Prompt Injection (encapsulación XML `<untrusted_external_content>`, validación canónica de rutas en Vault y tests de red-team).
-- **Criterio de éxito:** Norberto consulta datos reales de tus herramientas y exige confirmación explícita con botón antes de escribir o borrar cualquier archivo o evento.
+- **Criterio de éxito:** Alfred consulta datos reales de tus herramientas y exige confirmación explícita con botón antes de escribir o borrar cualquier archivo o evento.
 
 
 ---
@@ -100,16 +100,16 @@ flowchart LR
   - Comparativa semanal contra el snapshot del sábado previo.
   - Desglose por posición contra precio medio de compra real.
 - [ ] Implementar la *Evening Review* (21:30).
-- **Criterio de éxito:** Norberto te envía automáticamente el resumen matutino y el resumen financiero semanal completo sin intervención manual.
+- **Criterio de éxito:** Alfred te envía automáticamente el resumen matutino y el resumen financiero semanal completo sin intervención manual.
 
 ---
 
 ### Fase 5: Empaquetado como Servicio Daemon (`systemd`) y Control de Ciclo de Vida
-- [x] Crear el fichero unitario de servicio de usuario (`~/.config/systemd/user/norberto.service`).
+- [x] Crear el fichero unitario de servicio de usuario (`~/.config/systemd/user/alfred.service`).
 - [x] Endurecimiento con `UMask=0077`, `NoNewPrivileges=yes` y `PrivateTmp=yes`.
-- [x] Configurar inicio automático con sesión (`systemctl --user enable norberto`).
+- [x] Configurar inicio automático con sesión (`systemctl --user enable alfred`).
 - [x] Configurar `SuccessExitStatus=1 130 143` para evitar reinicios cíclicos de systemd tras `/shutdown`.
 - [x] Control remoto de ciclo de vida en Telegram: modo hibernación (`/sleep`), despertar (`/wake`), wake-on-message y apagado confirmado (`/shutdown`).
-- [x] Scripts rápidos locales `bin/norberto-start`, `bin/norberto-stop`, `bin/norberto-status`.
-- **Criterio de éxito:** Norberto opera de forma fiable como servicio de usuario de systemd y permite control remoto desde Telegram.
+- [x] Scripts rápidos locales `bin/alfred-start`, `bin/alfred-stop`, `bin/alfred-status`.
+- **Criterio de éxito:** Alfred opera de forma fiable como servicio de usuario de systemd y permite control remoto desde Telegram.
 

@@ -2,11 +2,11 @@
 
 import pytest
 
-from norberto.agent.loop import AgentOrchestrator
-from norberto.config import Settings
-from norberto.llm.base import LLMProvider
-from norberto.llm.types import LLMResponse, Role, Usage
-from norberto.memory.db import get_recent_messages, init_db
+from alfred.agent.loop import AgentOrchestrator
+from alfred.config import Settings
+from alfred.llm.base import LLMProvider
+from alfred.llm.types import LLMResponse, Role, Usage
+from alfred.memory.db import get_recent_messages, init_db
 
 
 class FakeProvider(LLMProvider):
@@ -45,16 +45,16 @@ async def test_agent_orchestrator_turn(tmp_path):
     orchestrator = AgentOrchestrator(settings=settings, provider=provider, db_path=db_file)
 
     # 1. Primer turno
-    res1 = await orchestrator.process_user_message("Hola Norberto", session_id="user_1")
-    assert res1.text == "Respuesta a: Hola Norberto"
+    res1 = await orchestrator.process_user_message("Hola Alfred", session_id="user_1")
+    assert res1.text == "Respuesta a: Hola Alfred"
 
     # Verificar persistencia en base de datos
     messages = await get_recent_messages(db_file, session_id="user_1")
     assert len(messages) == 2
     assert messages[0].role == Role.USER
-    assert messages[0].content == "Hola Norberto"
+    assert messages[0].content == "Hola Alfred"
     assert messages[1].role == Role.ASSISTANT
-    assert messages[1].content == "Respuesta a: Hola Norberto"
+    assert messages[1].content == "Respuesta a: Hola Alfred"
 
     # 2. Segundo turno (debe incluir el turno anterior en contexto)
     res2 = await orchestrator.process_user_message("¿Cómo estás?", session_id="user_1")

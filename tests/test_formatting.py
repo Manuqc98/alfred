@@ -1,6 +1,6 @@
 """Tests para utilidades de formato y partición de mensajes."""
 
-from norberto.gateway.formatting import escape_html, split_long_message
+from alfred.gateway.formatting import escape_html, split_long_message
 
 
 def test_escape_html():
@@ -19,7 +19,7 @@ def test_split_long_message_empty():
 
 def test_split_long_message_short():
     """Mensajes dentro del límite no se fragmentan."""
-    text = "Hola Norberto, ¿qué tal?"
+    text = "Hola Alfred, ¿qué tal?"
     assert split_long_message(text, max_length=100) == [text]
 
 
@@ -68,7 +68,7 @@ def test_split_long_message_forced_cut():
 
 def test_markdown_to_telegram_html_conversion():
     """Verifica que el markdown del LLM se convierta a HTML nativo y limpio de Telegram."""
-    from norberto.gateway.formatting import markdown_to_telegram_html
+    from alfred.gateway.formatting import markdown_to_telegram_html
 
     sample_md = (
         "### 🏋️ Rutinas en Hevy\n"
@@ -106,7 +106,7 @@ def test_markdown_to_telegram_html_conversion():
 
 def test_strip_html_tags():
     """Verifica el fallback de eliminación de etiquetas HTML."""
-    from norberto.gateway.formatting import strip_html_tags
+    from alfred.gateway.formatting import strip_html_tags
 
     html_text = "<b>Texto en negrita</b> y <code>código</code> con &amp; y &lt;tag&gt;"
     stripped = strip_html_tags(html_text)

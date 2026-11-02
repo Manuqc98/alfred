@@ -1,7 +1,7 @@
 """Tests para el motor de permisos y Permission Gate."""
 
-from norberto.llm.types import ToolSpec
-from norberto.security.permissions import PermissionGate, PermissionLevel
+from alfred.llm.types import ToolSpec
+from alfred.security.permissions import PermissionGate, PermissionLevel
 
 
 def test_permission_gate_classification(tmp_path):

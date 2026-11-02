@@ -2,9 +2,9 @@
 
 import time
 
-from norberto.llm.types import ToolCall
-from norberto.security.approval import ActionRegistry
-from norberto.security.permissions import PermissionLevel
+from alfred.llm.types import ToolCall
+from alfred.security.approval import ActionRegistry
+from alfred.security.permissions import PermissionLevel
 
 
 def test_action_registry_register_and_pop():

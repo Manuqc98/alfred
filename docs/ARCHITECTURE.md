@@ -1,6 +1,6 @@
-# Arquitectura de Norberto
+# Arquitectura de Alfred
 
-Este documento describe la arquitectura modular y desacoplada del sistema Norberto, diseñado para operar de forma continua y desatendida como un servicio daemon en tu PC local con Linux.
+Este documento describe la arquitectura modular y desacoplada del sistema Alfred, diseñado para operar de forma continua y desatendida como un servicio daemon en tu PC local con Linux.
 
 ---
 
@@ -8,7 +8,7 @@ Este documento describe la arquitectura modular y desacoplada del sistema Norber
 
 1. **Desacoplamiento Canales-Lógica:** El bot de Telegram es exclusivamente una interfaz de transporte e interacción (I/O). El núcleo del agente no depende de Telegram; interactúa mediante interfaces abstractas.
 2. **Capa LLM Agnóstica del Proveedor:** El núcleo del agente, la memoria y el gestor de herramientas operan sobre tipos de datos neutros (`Message`, `ToolSpec`, `ToolCall`, `LLMResponse`). Los modelos de lenguaje se conectan mediante adaptadores (`LLMProvider`). Cambiar de Gemini a Claude o incorporar LiteLLM no modifica la lógica del agente.
-3. **MCP-First y Control Dual de Obsidian:** Norberto no implementa APIs directas de Hevy, Google Calendar o plataformas financieras; actúa como un cliente MCP estándar por `stdio`. Para Obsidian soporta acceso dual: acceso directo a disco (`vault_*`) y API REST avanzada (`mcp-obsidian`), con capacidad de auto-arrancar Obsidian si está cerrado.
+3. **MCP-First y Control Dual de Obsidian:** Alfred no implementa APIs directas de Hevy, Google Calendar o plataformas financieras; actúa como un cliente MCP estándar por `stdio`. Para Obsidian soporta acceso dual: acceso directo a disco (`vault_*`) y API REST avanzada (`mcp-obsidian`), con capacidad de auto-arrancar Obsidian si está cerrado.
 4. **Permission Gate Estricto:** Toda llamada a herramientas es auditada. Las lecturas son libres, pero cualquier mutación o sincronización (🟡) o borrado (🟠) es interceptada por código antes de ejecutarse y requiere autorización interactiva vía Telegram.
 5. **Seguridad Zero-Trust:** Solo interactúa con el ID único configurado en `TELEGRAM_ALLOWED_USER_ID`. Los mensajes de cualquier otro remitente se descartan silenciosamente en el gateway.
 6. **Long Polling Nativo:** Se utiliza Long Polling bidireccional contra los servidores de Telegram, eliminando la necesidad de abrir puertos entrantes, configurar dominios o certificados SSL en el router doméstico.
@@ -98,7 +98,7 @@ graph TD
 
 ## 3. Componentes Clave
 
-### 3.1. Telegram Gateway (`src/norberto/gateway/`)
+### 3.1. Telegram Gateway (`src/alfred/gateway/`)
 - Implementado con `python-telegram-bot` en modo asíncrono con **Long Polling**.
 - Responsabilidades:
   - **Recepción segura:** Valida el `update.effective_user.id` contra `TELEGRAM_ALLOWED_USER_ID`. Si no coincide, aborta inmediatamente sin respuesta.
@@ -106,8 +106,8 @@ graph TD
   - **Formateo y fragmentación:** Trocea respuestas que superen los 4096 caracteres respetando saltos de párrafo y escapando caracteres especiales de HTML/Markdown.
   - **Callbacks de confirmación:** Procesa los toques en botones inline para aprobar o rechazar ejecuciones interceptadas por el Permission Gate.
 
-### 3.2. Capa LLM Agnóstica (`src/norberto/llm/`)
-Para garantizar que Norberto no quede acoplado a un único proveedor ni SDK:
+### 3.2. Capa LLM Agnóstica (`src/alfred/llm/`)
+Para garantizar que Alfred no quede acoplado a un único proveedor ni SDK:
 - **Tipos Neutros:**
   - `Message`: Rol (`user`, `assistant`, `system`, `tool`), contenido textual, llamadas a herramientas asociadas y metadatos opacos del proveedor (`provider_meta`).
   - `ToolSpec`: Definición neutra de nombre, descripción y parámetros en formato JSON Schema estándar.
@@ -118,16 +118,16 @@ Para garantizar que Norberto no quede acoplado a un único proveedor ni SDK:
 - **Adaptadores:**
   - `GeminiProvider`: Implementa la conexión mediante el SDK oficial `google-genai`, traduciendo los tipos neutros al formato nativo de Gemini y limpiando los esquemas JSON de herramientas a la sintaxis soportada.
   - Futuros adaptadores (`AnthropicProvider`, `LiteLLMProvider`) implementarán la misma interfaz sin alterar el bucle del agente.
-- **Configuración:** Selección en tiempo de arranque mediante `LLM_PROVIDER` (ej. `gemini`) y `LLM_MODEL` (ej. `gemini-2.5-flash` o `gemini-2.5-pro`).
+- **Configuración:** Selección en tiempo de arranque mediante `LLM_PROVIDER` (ej. `gemini`) y `LLM_MODEL` (ej. `gemini-flash-latest` o `gemini-2.5-pro`).
 
-### 3.3. Gestor de Memoria Persistente (`src/norberto/memory/`)
-- Base de datos local SQLite (`norberto.db`).
+### 3.3. Gestor de Memoria Persistente (`src/alfred/memory/`)
+- Base de datos local SQLite (`alfred.db`).
 - **Historial conversacional:**
-  - Almacena el historial íntegro estructurado en los tipos neutros de Norberto.
+  - Almacena el historial íntegro estructurado en los tipos neutros de Alfred.
   - Al generar un nuevo turno, recupera una **ventana activa configurable de 50 a 100 mensajes** (o presupuesto equivalente a ~64.000 tokens), garantizando contexto amplio y continuidad conversacional.
 - **Comando `/clear`:** Permite archivar la sesión activa y comenzar una conversación limpia sin borrar el histórico de auditoría.
 
-### 3.4. Permission Gate y Seguridad (`src/norberto/security/`)
+### 3.4. Permission Gate y Seguridad (`src/alfred/security/`)
 - Intercepta toda llamada a herramientas devuelta por el LLM antes de enviarla al cliente MCP.
 - Consulta las reglas definidas en `config/permissions.yaml`:
   - 🟢 **auto**: Se ejecuta al instante.
@@ -135,13 +135,13 @@ Para garantizar que Norberto no quede acoplado a un único proveedor ni SDK:
   - 🟠 **confirm_destructive**: Flujo de confirmación reforzado en dos toques con alerta visual de borrado (`obsidian_delete_file`, `hevy_delete_routine`).
   - 🔴 **deny**: La herramienta jamás es registrada en los esquemas enviados al modelo.
 
-### 3.5. Gestor de Ciclo de Vida de Obsidian (`src/norberto/system/obsidian.py`)
+### 3.5. Gestor de Ciclo de Vida de Obsidian (`src/alfred/system/obsidian.py`)
 - Monitorea periódicamente la disponibilidad del plugin Local REST API en `http://127.0.0.1:27124`.
 - Si Obsidian no está en ejecución:
   - Las herramientas `vault_*` (acceso directo a disco) permanecen siempre operativas.
-  - Norberto puede arrancar Obsidian en la sesión gráfica del usuario (`DISPLAY=:0 flatpak run md.obsidian.Obsidian &`), esperar a la apertura del socket y habilitar dinámicamente las herramientas de `mcp-obsidian`.
+  - Alfred puede arrancar Obsidian en la sesión gráfica del usuario (`DISPLAY=:0 flatpak run md.obsidian.Obsidian &`), esperar a la apertura del socket y habilitar dinámicamente las herramientas de `mcp-obsidian`.
 
-### 3.6. Motor Proactivo (`src/norberto/proactivity/`)
+### 3.6. Motor Proactivo (`src/alfred/proactivity/`)
 - Bucle autónomo mediante `APScheduler` (`AsyncIOScheduler`) acoplado al loop de `asyncio`.
 - Tareas programadas principales:
   - **08:00 (Diario):** *Morning Briefing* (Google Calendar, pendientes de Obsidian).
@@ -150,7 +150,7 @@ Para garantizar que Norberto no quede acoplado a un único proveedor ni SDK:
   - **21:30 (Diario):** *Evening Review*.
 - **Restricción de seguridad:** Las tareas autónomas solo tienen acceso a herramientas de nivel 🟢. Cualquier propuesta de modificación requiere confirmación del usuario.
 
-### 3.7. Capa de Integración MCP (`src/norberto/mcp/`)
+### 3.7. Capa de Integración MCP (`src/alfred/mcp/`)
 - Conexión cliente mediante el SDK oficial de Python `mcp` vía subprocesos `stdio`.
 - Servidores integrados:
   - `segundo-cerebro`: 35 herramientas que cubren Vault, Hevy, Google Calendar, Finanzas y Cultura.
@@ -161,12 +161,12 @@ Para garantizar que Norberto no quede acoplado a un único proveedor ni SDK:
 
 ## 4. Despliegue y Ciclo de Vida (`systemd`)
 
-Norberto opera como un servicio de usuario en Linux:
-- **Unidad de servicio:** `~/.config/systemd/user/norberto.service`.
+Alfred opera como un servicio de usuario en Linux:
+- **Unidad de servicio:** `~/.config/systemd/user/alfred.service`.
 - **Persistencia sin sesión activa:** Se habilita la persistencia del gestor de usuario mediante:
   ```bash
   loginctl enable-linger $USER
   ```
   Esto permite que el servicio arranque con el sistema operativo y continúe ejecutándose en segundo plano aunque no haya una sesión gráfica iniciada.
 - **Reinicio ante fallos:** `Restart=on-failure`, `RestartSec=5s`.
-- **Logs unificados:** Consulta centralizada mediante `journalctl --user -u norberto -f`.
+- **Logs unificados:** Consulta centralizada mediante `journalctl --user -u alfred -f`.

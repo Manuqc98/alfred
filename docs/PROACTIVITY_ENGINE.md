@@ -1,6 +1,6 @@
 # Motor Proactivo y Tareas Autónomas
 
-El verdadero diferencial de Norberto respecto a un simple bot de chat es su **capacidad proactiva**. No duerme esperando comandos: evalúa periódicamente el estado de tus sistemas y se comunica contigo cuando hay valor real que aportar.
+El verdadero diferencial de Alfred respecto a un simple bot de chat es su **capacidad proactiva**. No duerme esperando comandos: evalúa periódicamente el estado de tus sistemas y se comunica contigo cuando hay valor real que aportar.
 
 ---
 
@@ -75,7 +75,7 @@ sequenceDiagram
 
 ## 3. Comportamiento ante Suspensión y Recuperación de Sesión
 
-Dado que Norberto corre en tu PC local, el equipo puede suspenderse o hibernar durante la noche o fuera de casa:
+Dado que Alfred corre en tu PC local, el equipo puede suspenderse o hibernar durante la noche o fuera de casa:
 
 1. **Configuración de Disparo en APScheduler:**
    - Se configuran parámetros de tolerancia: `misfire_grace_time=3600` (1 hora) y `coalesce=True`.
@@ -88,6 +88,6 @@ Dado que Norberto corre en tu PC local, el equipo puede suspenderse o hibernar d
 
 ## 4. Prevención de Ruido y Modo No Molestar
 
-1. **Cooldowns:** Si ya se ha enviado una notificación sobre un tema en las últimas 4 horas, Norberto no insistirá salvo urgencia crítica.
+1. **Cooldowns:** Si ya se ha enviado una notificación sobre un tema en las últimas 4 horas, Alfred no insistirá salvo urgencia crítica.
 2. **Horario de Silencio:** Bloqueo automático de alertas proactivas entre las 23:00 y las 07:30.
-3. **Control de Fallos Silencioso:** Si un servidor MCP o API externa no responde durante una comprobación de fondo, se registra en los logs locales de Norberto pero **no** se envía ningún mensaje de error a Telegram para no saturar al usuario con problemas de red transitorios.
+3. **Control de Fallos Silencioso:** Si un servidor MCP o API externa no responde durante una comprobación de fondo, se registra en los logs locales de Alfred pero **no** se envía ningún mensaje de error a Telegram para no saturar al usuario con problemas de red transitorios.

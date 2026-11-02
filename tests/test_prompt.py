@@ -1,6 +1,6 @@
 """Tests para el generador de System Prompt."""
 
-from norberto.agent.prompt import build_system_prompt
+from alfred.agent.prompt import build_system_prompt
 
 
 def test_build_system_prompt_content():
@@ -26,7 +26,7 @@ def test_build_system_prompt_content():
 
 def test_build_system_prompt_tones():
     """Verifica la configuración de diferentes tonos conversacionales."""
-    from norberto.agent.prompt import TONOS_DISPONIBLES
+    from alfred.agent.prompt import TONOS_DISPONIBLES
 
     for tone_name in TONOS_DISPONIBLES:
         p = build_system_prompt(tone=tone_name)

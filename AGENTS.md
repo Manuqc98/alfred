@@ -1,4 +1,4 @@
-# 🤖 Instrucciones para Agentes de IA en Alfred (antes Norberto)
+# 🤖 Instrucciones para Agentes de IA en Alfred
 
 Bienvenido al repositorio de **Alfred** 🎩🤖 — Asistente Personal Autónomo y Proactivo integrado con Telegram, Obsidian, Hevy y servidores MCP sobre Linux (inspirado en Alfred Pennyworth, mayordomo de Batman).
 
@@ -9,7 +9,7 @@ Bienvenido al repositorio de **Alfred** 🎩🤖 — Asistente Personal Autónom
 - **Runtime**: Python 3.12+ en Linux (x86_64).
 - **Gestor de Paquetes Exclusivo**: `uv` (¡**Prohibido** usar `pip`, `poetry` o `conda` directamente!).
   - Instalación / Sincronización: `uv sync --all-groups`
-  - Ejecutar CLI: `uv run alfred` (o `uv run norberto`)
+  - Ejecutar CLI: `uv run alfred`
 - **Comandos de Verificación Canónicos** (ejecutar antes de cualquier commit):
   - **Tests**: `uv run pytest -v`
   - **Linter**: `uv run ruff check`
@@ -20,7 +20,7 @@ Bienvenido al repositorio de **Alfred** 🎩🤖 — Asistente Personal Autónom
   - `google-genai` SDK v2+ con modelo `gemini-2.5-flash` para razonamiento y Tool Calling.
   - `mcp` SDK v2.3+ (cliente stdio contra `segundo-cerebro`).
   - `faster-whisper` (transcripción local CPU/CUDA) fijado con `av==14.2.0`.
-  - `aiosqlite` para persistencia en `norberto.db`.
+  - `aiosqlite` para persistencia en base de datos SQLite local (`alfred.db`).
 
 ---
 

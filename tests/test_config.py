@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from norberto.config import Settings
+from alfred.config import Settings
 
 
 def test_settings_valid(monkeypatch):
@@ -24,7 +24,7 @@ def test_settings_valid(monkeypatch):
     assert settings.vault_path == Path.home() / "SegundoCerebro"
     assert settings.voice_transcriber == "whisper"
     assert settings.whisper_model == "small"
-    assert settings.norberto_tone == "jarvis"
+    assert settings.alfred_tone == "jarvis"
 
 
 def test_settings_missing_token(monkeypatch):

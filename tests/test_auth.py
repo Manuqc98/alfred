@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 import pytest
 from telegram.ext import ApplicationHandlerStop
 
-from norberto.gateway.auth import auth_guard, is_user_authorized
+from alfred.gateway.auth import auth_guard, is_user_authorized
 
 
 def test_is_user_authorized():

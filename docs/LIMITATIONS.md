@@ -1,4 +1,4 @@
-# ⚠️ Limitaciones y Gotchas de Norberto
+# ⚠️ Limitaciones y Gotchas de Alfred
 
 Este documento recopila las restricciones conocidas, dependencias del entorno y supuestos de diseño del sistema (**"a lo que no se llega"**).
 
@@ -6,7 +6,7 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 
 ## 1. Alcance y Supuestos de Diseño
 
-- **Monousuario Estricto**: Norberto está diseñado como un asistente personal privado para **un único usuario autorizado** (`telegram_allowed_user_id`). No soporta sesiones multiusuario concurrentes ni gestión de permisos por roles diferenciados.
+- **Monousuario Estricto**: Alfred está diseñado como un asistente personal privado para **un único usuario autorizado** (`telegram_allowed_user_id`). No soporta sesiones multiusuario concurrentes ni gestión de permisos por roles diferenciados.
 - **Acciones Pendientes Efímeras**: Las propuestas de acción supervisada (`CONFIRM` y `CONFIRM_DESTRUCTIVE`) se almacenan en la memoria RAM del proceso con una expiración de 10 minutos. Si el servicio se reinicia mientras hay un botón interactivo sin pulsar, al pulsarlo responderá que la acción ha expirado.
 
 ---
@@ -23,8 +23,8 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - Sin embargo, las herramientas de interfaz gráfica (como `obsidian_open_in_ui` para abrir una nota en la pantalla) requieren que la aplicación Obsidian esté en ejecución sobre el servidor gráfico local (`DISPLAY=:0`). Si el equipo está bloqueado sin sesión gráfica o en modo headless, estas llamadas fallarán gracefully.
 
 ### C. Límites de la Plataforma Telegram
-- **Longitud máxima por mensaje**: Telegram impone un límite estricto de 4096 caracteres por mensaje. Norberto divide los mensajes extensos en bloques de 3500 caracteres respetando párrafos, pero respuestas extremadamente masivas pueden generar varios mensajes consecutivos.
-- **Long Polling**: Norberto utiliza Long Polling en lugar de Webhooks. Esto simplifica el despliegue al no requerir IP pública, puertos abiertos ni certificados SSL, pero introduce una latencia intrínseca de entre 200ms y 500ms en la recepción de mensajes.
+- **Longitud máxima por mensaje**: Telegram impone un límite estricto de 4096 caracteres por mensaje. Alfred divide los mensajes extensos en bloques de 3500 caracteres respetando párrafos, pero respuestas extremadamente masivas pueden generar varios mensajes consecutivos.
+- **Long Polling**: Alfred utiliza Long Polling en lugar de Webhooks. Esto simplifica el despliegue al no requerir IP pública, puertos abiertos ni certificados SSL, pero introduce una latencia intrínseca de entre 200ms y 500ms en la recepción de mensajes.
 
 ---
 

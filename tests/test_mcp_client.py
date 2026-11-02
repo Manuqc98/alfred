@@ -1,6 +1,6 @@
 """Tests para el gestor de clientes MCP."""
 
-from norberto.mcp.client import _expand_env_vars
+from alfred.mcp.client import _expand_env_vars
 
 
 def test_expand_env_vars():

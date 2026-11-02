@@ -46,9 +46,13 @@ ENV/
 *.db-shm
 *.db-wal
 *.sqlite
-norberto.db*
+alfred.db*
 *.log
 *.pid
+*.bak
+*.orig
+*.tmp
+scratch/
 
 # Local scripts and helpers
 bin/

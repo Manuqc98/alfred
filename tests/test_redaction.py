@@ -1,6 +1,6 @@
 """Tests para el módulo de enmascaramiento y anonimización de datos sensibles (S6)."""
 
-from norberto.security.redaction import redact_sensitive_data
+from alfred.security.redaction import redact_sensitive_data
 
 
 def test_redact_empty():

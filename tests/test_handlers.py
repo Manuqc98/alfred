@@ -6,13 +6,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from telegram.constants import ParseMode
 
-from norberto.gateway.handlers import (
+from alfred.gateway.handlers import (
     format_uptime,
     ping_command,
     start_command,
     status_command,
 )
-from norberto.system.obsidian import is_obsidian_running
+from alfred.system.obsidian import is_obsidian_running
 
 
 def test_format_uptime():
@@ -39,7 +39,7 @@ async def test_start_command():
 
     update.message.reply_text.assert_called_once()
     args, kwargs = update.message.reply_text.call_args
-    assert "Norberto" in args[0]
+    assert "Alfred" in args[0]
     assert "/tone" in args[0]
     assert "/briefing" not in args[0]
     assert kwargs.get("parse_mode") == ParseMode.HTML
@@ -82,7 +82,7 @@ async def test_status_command():
 @pytest.mark.asyncio
 async def test_sleep_and_wake_commands():
     """Verifica la activación y desactivación del modo hibernación."""
-    from norberto.gateway.handlers import sleep_command, wake_command
+    from alfred.gateway.handlers import sleep_command, wake_command
 
     update = MagicMock()
     update.message.reply_text = AsyncMock()
@@ -112,12 +112,12 @@ async def test_sleep_and_wake_commands():
 @pytest.mark.asyncio
 async def test_tone_command():
     """Verifica la consulta y cambio dinámico de tono con el comando /tone."""
-    from norberto.gateway.handlers import tone_command
+    from alfred.gateway.handlers import tone_command
 
     update = MagicMock()
     update.message.reply_text = AsyncMock()
     context = MagicMock()
-    context.bot_data = {"norberto_tone": "jarvis"}
+    context.bot_data = {"alfred_tone": "jarvis"}
 
     # 1. Consulta sin argumentos
     context.args = []
@@ -131,7 +131,7 @@ async def test_tone_command():
     update.message.reply_text.reset_mock()
     context.args = ["cercano"]
     await tone_command(update, context)
-    assert context.bot_data["norberto_tone"] == "cercano"
+    assert context.bot_data["alfred_tone"] == "cercano"
     args, _ = update.message.reply_text.call_args
     assert "Tono actualizado:" in args[0]
     assert "cercano" in args[0]
@@ -140,7 +140,7 @@ async def test_tone_command():
     update.message.reply_text.reset_mock()
     context.args = ["inventado"]
     await tone_command(update, context)
-    assert context.bot_data["norberto_tone"] == "cercano"  # No cambia
+    assert context.bot_data["alfred_tone"] == "cercano"  # No cambia
     args, _ = update.message.reply_text.call_args
     assert "Tono no reconocido" in args[0]
 
@@ -148,7 +148,7 @@ async def test_tone_command():
 @pytest.mark.asyncio
 async def test_shutdown_command_and_cancel():
     """Verifica que /shutdown pida confirmación y que el botón cancelar funcione."""
-    from norberto.gateway.handlers import callback_query_handler, shutdown_command
+    from alfred.gateway.handlers import callback_query_handler, shutdown_command
 
     # 1. Comando /shutdown
     update = MagicMock()
@@ -176,8 +176,8 @@ async def test_shutdown_command_and_cancel():
 @pytest.mark.asyncio
 async def test_voice_message_handler_no_transcription_reply():
     """Verifica que al recibir una nota de voz se responda directamente sin enviar la transcripción previa."""
-    from norberto.agent.loop import ProcessResult
-    from norberto.gateway.handlers import voice_message_handler
+    from alfred.agent.loop import ProcessResult
+    from alfred.gateway.handlers import voice_message_handler
 
     update = MagicMock()
     update.message.voice = MagicMock()
@@ -218,7 +218,7 @@ async def test_voice_message_handler_no_transcription_reply():
 
 def test_default_commands_include_tone():
     """Verifica que el catálogo de comandos sincronizados en Telegram incluye /tone."""
-    from norberto.gateway.bot import DEFAULT_COMMANDS
+    from alfred.gateway.bot import DEFAULT_COMMANDS
 
     command_names = [cmd.command for cmd in DEFAULT_COMMANDS]
     assert "tone" in command_names

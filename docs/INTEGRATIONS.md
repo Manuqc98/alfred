@@ -1,16 +1,16 @@
 # Integraciones y Conexión con MCPs
 
-Norberto no reinventa la rueda. Reutiliza al 100% las herramientas, APIs y bases de datos que ya tienes configuradas y validadas en tu entorno de trabajo mediante el **Model Context Protocol (MCP)**.
+Alfred no reinventa la rueda. Reutiliza al 100% las herramientas, APIs y bases de datos que ya tienes configuradas y validadas en tu entorno de trabajo mediante el **Model Context Protocol (MCP)**.
 
 ---
 
 ## 1. Servidores MCP Integrados
 
-Norberto se conecta como cliente MCP mediante el protocolo oficial sobre transporte `stdio` a tres servidores locales:
+Alfred se conecta como cliente MCP mediante el protocolo oficial sobre transporte `stdio` a tres servidores locales:
 
 ```mermaid
 graph LR
-    Norberto[🧠 Norberto Core Client]
+    Alfred[🧠 Alfred Core Client]
     
     subgraph MCPServers ["Servidores MCP Locales (stdio)"]
         SC["segundo-cerebro MCP (35 tools)"]
@@ -27,9 +27,9 @@ graph LR
         VaultREST[(Obsidian Local REST API)]
     end
     
-    Norberto <-->|stdio JSON-RPC| SC
-    Norberto <-->|stdio JSON-RPC| OB
-    Norberto <-->|stdio JSON-RPC| MD
+    Alfred <-->|stdio JSON-RPC| SC
+    Alfred <-->|stdio JSON-RPC| OB
+    Alfred <-->|stdio JSON-RPC| MD
     
     SC --> VaultDirect
     SC --> Hevy
@@ -43,7 +43,7 @@ graph LR
 
 ## 2. Configuración de Servidores (`config/mcp_servers.json`)
 
-Norberto utiliza los binarios, entornos virtuales y scripts existentes en tu sistema mediante variables de entorno dinámicas:
+Alfred utiliza los binarios, entornos virtuales y scripts existentes en tu sistema mediante variables de entorno dinámicas:
 
 ```json
 {
@@ -78,20 +78,20 @@ Norberto utiliza los binarios, entornos virtuales y scripts existentes en tu sis
 }
 ```
 
-> **Nota de Seguridad:** Las variables de entorno con secretos (`OBSIDIAN_API_KEY`, tokens) se inyectan en tiempo de ejecución desde el archivo `.env` de Norberto, manteniendo `mcp_servers.json` libre de secretos estáticos.
+> **Nota de Seguridad:** Las variables de entorno con secretos (`OBSIDIAN_API_KEY`, tokens) se inyectan en tiempo de ejecución desde el archivo `.env` de Alfred, manteniendo `mcp_servers.json` libre de secretos estáticos.
 
 ---
 
 ## 3. Acceso al Vault: `vault_*` (Directo) frente a `mcp-obsidian` (REST API)
 
-Norberto dispone de dos vías complementarias para interactuar con tu Segundo Cerebro:
+Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cerebro:
 
 | Característica | `vault_*` (`segundo-cerebro`) | `mcp-obsidian` |
 |---|---|---|
 | **Mecanismo** | Lectura/Escritura directa en disco (`Path(VAULT_PATH)`) | Llamadas HTTP al plugin Local REST API (`127.0.0.1:27124`) |
 | **Dependencia** | Ninguna. Funciona 100% con Obsidian cerrado | Requiere que la aplicación Obsidian esté abierta |
 | **Capacidades** | Búsqueda global de archivos, lectura completa, guardado de notas, indexación | Modificación quirúrgica bajo encabezados (`patch`), inserción al final (`append`), frontmatter estructurado, notas periódicas |
-| **Estrategia Norberto** | **Ruta primaria por defecto** para lecturas y tareas desatendidas (Morning Briefing) | **Ruta avanzada habilitada dinámicamente** cuando Obsidian está abierto o tras auto-levantarlo con `ensure_obsidian_running()` |
+| **Estrategia Alfred** | **Ruta primaria por defecto** para lecturas y tareas desatendidas (Morning Briefing) | **Ruta avanzada habilitada dinámicamente** cuando Obsidian está abierto o tras auto-levantarlo con `ensure_obsidian_running()` |
 
 ---
 
@@ -158,5 +158,5 @@ Norberto dispone de dos vías complementarias para interactuar con tu Segundo Ce
 
 ### 4.6. Búsqueda y Navegación Web en Internet (`web_search`, `web_browse`)
 - `web_search(query, max_results=5)`: 🟢 Búsqueda en tiempo real en la web mediante DuckDuckGo / DDGS. Obtiene títulos, snippets y enlaces de fuentes públicas (GitHub, documentación de APIs, especificaciones técnicas, noticias, tiendas), sin requerir API keys de pago ni consumir cuotas externas.
-- `web_browse(url, selector=None, max_chars=4000)`: 🟢 Navegación real con Chromium headless mediante Playwright. Renderiza JavaScript y aplicaciones SPA, elimina etiquetas superfluas (scripts, estilos, SVG, nav, footer) y convierte el bloque principal (o el selector CSS indicado) en Markdown limpio y estructurado. Permite a Norberto leer y analizar el contenido completo de cualquier página web.
+- `web_browse(url, selector=None, max_chars=4000)`: 🟢 Navegación real con Chromium headless mediante Playwright. Renderiza JavaScript y aplicaciones SPA, elimina etiquetas superfluas (scripts, estilos, SVG, nav, footer) y convierte el bloque principal (o el selector CSS indicado) en Markdown limpio y estructurado. Permite a Alfred leer y analizar el contenido completo de cualquier página web.
 

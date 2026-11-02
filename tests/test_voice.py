@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from norberto.voice.transcriber import WhisperTranscriber
+from alfred.voice.transcriber import WhisperTranscriber
 
 
 @pytest.mark.asyncio
@@ -13,7 +13,7 @@ async def test_whisper_transcription_mocked():
     transcriber = WhisperTranscriber(model_name="base", device="cpu", compute_type="int8")
 
     mock_segment = MagicMock()
-    mock_segment.text = "Hola Norberto, recuerda comprar café"
+    mock_segment.text = "Hola Alfred, recuerda comprar café"
 
     mock_info = MagicMock()
     mock_info.language = "es"
@@ -25,7 +25,7 @@ async def test_whisper_transcription_mocked():
     transcriber._model = mock_model
 
     text = await transcriber.transcribe("fake_audio.oga", language="es")
-    assert text == "Hola Norberto, recuerda comprar café"
+    assert text == "Hola Alfred, recuerda comprar café"
     mock_model.transcribe.assert_called_once_with(
         "fake_audio.oga",
         language="es",
@@ -38,7 +38,7 @@ async def test_whisper_transcription_mocked():
 @pytest.mark.asyncio
 async def test_gemini_transcription_mocked(tmp_path):
     """Verifica que GeminiTranscriber llame a la API de Gemini con el archivo de audio."""
-    from norberto.voice.transcriber import GeminiTranscriber
+    from alfred.voice.transcriber import GeminiTranscriber
 
     audio_file = tmp_path / "test.oga"
     audio_file.write_bytes(b"dummy_oga_bytes")
@@ -59,8 +59,8 @@ async def test_gemini_transcription_mocked(tmp_path):
 
 def test_create_transcriber_factory():
     """Verifica que create_transcriber devuelva la instancia según settings."""
-    from norberto.config import Settings
-    from norberto.voice.transcriber import (
+    from alfred.config import Settings
+    from alfred.voice.transcriber import (
         GeminiTranscriber,
         WhisperTranscriber,
         create_transcriber,

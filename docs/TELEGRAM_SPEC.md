@@ -1,18 +1,18 @@
 # Especificación de Interfaz de Telegram
 
-Este documento define los canales de interacción, comandos, experiencia de usuario (UX) y políticas de seguridad para el bot de Telegram de Norberto.
+Este documento define los canales de interacción, comandos, experiencia de usuario (UX) y políticas de seguridad para el bot de Telegram de Alfred.
 
 ---
 
 ## 1. Seguridad y Autenticación (Whitelist Estricta)
 
-Norberto es un asistente privado con acceso a datos financieros, calendarios, notas personales y salud. La seguridad de acceso es prioritaria y no negociable.
+Alfred es un asistente privado con acceso a datos financieros, calendarios, notas personales y salud. La seguridad de acceso es prioritaria y no negociable.
 
 ```mermaid
 flowchart TD
     Update[Mensaje / Audio / Callback entrante de Telegram] --> CheckUser{¿update.effective_user.id == TELEGRAM_ALLOWED_USER_ID?}
     CheckUser -- No --> SilentDrop[Ignorar silenciosamente / Log de advertencia local]
-    CheckUser -- Sí --> Process[Procesar mensaje en Norberto Core]
+    CheckUser -- Sí --> Process[Procesar mensaje en Alfred Core]
 ```
 
 ### Reglas de Seguridad
@@ -20,7 +20,7 @@ flowchart TD
    - La variable de entorno `TELEGRAM_ALLOWED_USER_ID` contiene tu ID numérico único de Telegram.
    - Cualquier petición originada por otro usuario es descartada inmediatamente a nivel de middleware en el gateway, sin respuesta alguna, sin generar llamadas al LLM ni revelar la presencia del asistente.
 2. **Conexión por Long Polling:**
-   - Norberto establece conexiones salientes hacia la API de Telegram. No requiere abrir puertos en el router, ni certificados SSL públicos, ni sufrir riesgos de escaneo de puertos.
+   - Alfred establece conexiones salientes hacia la API de Telegram. No requiere abrir puertos en el router, ni certificados SSL públicos, ni sufrir riesgos de escaneo de puertos.
 3. **Sin comandos públicos:** El bot tiene deshabilitado el modo *Inline Query* abierto a terceros y no se publica en directorios globales.
 
 ---
@@ -28,8 +28,8 @@ flowchart TD
 ## 2. Tipos de Interacción Soportados
 
 ### 2.1. Mensajes de Texto Libre (Conversación Natural)
-Puedes hablarle a Norberto en lenguaje natural en cualquier momento:
-- *"Norberto, ¿qué tengo hoy en la agenda?"*
+Puedes hablarle a Alfred en lenguaje natural en cualquier momento:
+- *"Alfred, ¿qué tengo hoy en la agenda?"*
 - *"Apunta en una nota en Obsidian que debo llamar al fontanero el martes a las 11:00"*
 - *"¿Con qué peso hice press militar en la última sesión?"*
 - *"¿Cómo va el desglose patrimonial de la cartera?"*
@@ -41,7 +41,7 @@ Puedes hablarle a Norberto en lenguaje natural en cualquier momento:
   2. El bot descarga el fichero `.oga`/`.ogg` en memoria temporal.
   3. Pasa por el modelo local `faster-whisper` (privado, ultrarrápido y sin coste de tokens).
   4. La transcripción se inyecta en el orquestador como si fuera un mensaje de texto del usuario.
-  5. Norberto procesa la petición y responde con texto formateado.
+  5. Alfred procesa la petición y responde con texto formateado.
 
 ### 2.3. Comandos Rápidos (`/commands`)
 
@@ -53,7 +53,7 @@ Para consultas recurrentes de alta frecuencia se habilitan comandos directos:
 | `/ping` | Comprobación de latencia y estado vivo del proceso. | 🟢 Local |
 | `/status` | Estado del daemon (tiempo activo, memoria RAM, CPU, estado MCP y Obsidian). | 🟢 Local |
 | `/sleep` | Activa modo hibernación (descarga Whisper de memoria, ~0.0% CPU, wake-on-message). | 🟢 Local |
-| `/wake` | Despierta a Norberto del modo hibernación. | 🟢 Local |
+| `/wake` | Despierta a Alfred del modo hibernación. | 🟢 Local |
 | `/shutdown` | Solicita confirmación en dos pasos para apagar el proceso por completo. | 🟡 Control |
 | `/clear` | Archiva la sesión activa y limpia el buffer conversacional en memoria. | 🟢 Local |
 | `/tone` | Consulta o cambia en caliente el tono conversacional (`jarvis`, `cercano`, `ejecutivo`, `mentor`). | 🟢 Local |
@@ -65,7 +65,7 @@ Para consultas recurrentes de alta frecuencia se habilitan comandos directos:
 
 ### 2.4. Teclados Interactivos y Flujos de Confirmación (Permission Gate)
 
-Cuando el agente necesita ejecutar herramientas que alteran datos o implican borrados, la ejecución se pausa y Norberto despacha un teclado inline:
+Cuando el agente necesita ejecutar herramientas que alteran datos o implican borrados, la ejecución se pausa y Alfred despacha un teclado inline:
 
 #### 🟡 Flujo 1: Mutaciones y Sincronizaciones (`confirm`)
 Ejemplo al solicitar crear una nota o registrar un evento en el calendario:
@@ -103,7 +103,7 @@ Al pulsar el primer botón, el mensaje se actualiza exigiendo confirmación fina
 
 ## 3. Notificaciones Proactivas (Push)
 
-Norberto monitoriza en segundo plano y te contacta de forma autónoma en momentos clave:
+Alfred monitoriza en segundo plano y te contacta de forma autónoma en momentos clave:
 
 1. **Morning Briefing (08:00 Diariamente):**
    - Saludo matutino.
@@ -130,7 +130,7 @@ Norberto monitoriza en segundo plano y te contacta de forma autónoma en momento
 
 ## 5. Metadatos y Perfil del Bot (Configuración en @BotFather)
 
-Para configurar la apariencia oficial de Norberto en Telegram a través de `@BotFather`:
+Para configurar la apariencia oficial de Alfred en Telegram a través de `@BotFather`:
 
 ### 5.1. Nombre del Bot (`/setname`)
 ```text

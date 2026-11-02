@@ -5,14 +5,14 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import SecretStr
 
-from norberto.agent.loop import AgentOrchestrator
-from norberto.config import Settings
-from norberto.llm.base import LLMProvider
-from norberto.llm.types import LLMResponse, ToolCall, ToolSpec
-from norberto.mcp.client import MCPManager
-from norberto.memory.db import init_db
-from norberto.security.approval import ActionRegistry
-from norberto.security.permissions import PermissionGate, PermissionLevel
+from alfred.agent.loop import AgentOrchestrator
+from alfred.config import Settings
+from alfred.llm.base import LLMProvider
+from alfred.llm.types import LLMResponse, ToolCall, ToolSpec
+from alfred.mcp.client import MCPManager
+from alfred.memory.db import init_db
+from alfred.security.approval import ActionRegistry
+from alfred.security.permissions import PermissionGate, PermissionLevel
 
 
 class ToolMockProvider(LLMProvider):
@@ -257,7 +257,7 @@ async def test_agent_multi_tool_auto_and_confirm(tmp_path):
 
 def test_truncate_tool_output():
     """B3: Las salidas superiores al límite se truncan con un aviso explicativo."""
-    from norberto.agent.loop import _truncate_output
+    from alfred.agent.loop import _truncate_output
 
     short_text = "Salida pequeña"
     assert _truncate_output(short_text, max_chars=100) == short_text
@@ -271,8 +271,8 @@ def test_truncate_tool_output():
 @pytest.mark.asyncio
 async def test_orphan_tool_calls_cleanup_on_new_message(tmp_path):
     """Ponytail Must-Fix: Si el usuario ignora una confirmación y envía otro mensaje, los tool_calls huérfanos se cancelan automáticamente en la BD."""
-    from norberto.llm.types import Message, Role
-    from norberto.memory.db import get_recent_messages, save_message
+    from alfred.llm.types import Message, Role
+    from alfred.memory.db import get_recent_messages, save_message
 
     db_file = tmp_path / "orphan_test.db"
     await init_db(db_file)
