@@ -44,7 +44,15 @@ async def save_message(
     tool_calls_json: Optional[str] = None
     if message.tool_calls:
         tool_calls_json = json.dumps(
-            [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in message.tool_calls],
+            [
+                {
+                    "id": c.id,
+                    "name": c.name,
+                    "arguments": c.arguments,
+                    "thought_signature": c.thought_signature,
+                }
+                for c in message.tool_calls
+            ],
             ensure_ascii=False,
         )
 
@@ -125,6 +133,7 @@ async def get_recent_messages(
                         id=c["id"],
                         name=c["name"],
                         arguments=c.get("arguments", {}),
+                        thought_signature=c.get("thought_signature"),
                     )
                     for c in calls_data
                 ]

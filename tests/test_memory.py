@@ -13,7 +13,12 @@ async def test_memory_lifecycle(tmp_path):
     await init_db(db_file)
 
     # 1. Guardar mensajes con herramientas
-    tc = ToolCall(id="c1", name="vault_search", arguments={"query": "gimnasio"})
+    tc = ToolCall(
+        id="c1",
+        name="vault_search",
+        arguments={"query": "gimnasio"},
+        thought_signature="sig_123",
+    )
     tr = ToolResult(call_id="c1", name="vault_search", content="rutina.md")
 
     m1 = Message.user("Buscar mis notas de gimnasio")
@@ -32,6 +37,7 @@ async def test_memory_lifecycle(tmp_path):
     assert history[1].role == Role.ASSISTANT
     assert len(history[1].tool_calls) == 1
     assert history[1].tool_calls[0].name == "vault_search"
+    assert history[1].tool_calls[0].thought_signature == "sig_123"
     assert history[2].role == Role.TOOL
     assert history[2].tool_results[0].content == "rutina.md"
     assert history[3].content == "He encontrado tu nota de rutina."

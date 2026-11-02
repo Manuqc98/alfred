@@ -1,6 +1,7 @@
 """Adaptador oficial para Google Gemini utilizando google-genai SDK."""
 
 import asyncio
+import base64
 import copy
 import logging
 import uuid
@@ -84,12 +85,18 @@ class GeminiProvider(LLMProvider):
                     parts.append(types.Part.from_text(text=msg.content))
                 if msg.tool_calls:
                     for call in msg.tool_calls:
-                        parts.append(
-                            types.Part.from_function_call(
-                                name=call.name,
-                                args=call.arguments,
-                            )
+                        p = types.Part.from_function_call(
+                            name=call.name,
+                            args=call.arguments,
                         )
+                        if call.thought_signature:
+                            try:
+                                p.thought_signature = base64.b64decode(call.thought_signature)
+                            except Exception:
+                                p.thought_signature = b"skip_thought_signature_validator"
+                        else:
+                            p.thought_signature = b"skip_thought_signature_validator"
+                        parts.append(p)
                 contents.append(types.Content(role="model", parts=parts))
 
             elif msg.role == Role.TOOL:
@@ -212,11 +219,19 @@ class GeminiProvider(LLMProvider):
                         call_name = part.function_call.name
                         call_args = dict(part.function_call.args or {})
                         call_id = f"call_{uuid.uuid4().hex[:8]}"
+                        thought_sig: Optional[str] = None
+                        if getattr(part, "thought_signature", None):
+                            sig_val = part.thought_signature
+                            if isinstance(sig_val, bytes):
+                                thought_sig = base64.b64encode(sig_val).decode("ascii")
+                            elif isinstance(sig_val, str):
+                                thought_sig = sig_val
                         tool_calls.append(
                             ToolCall(
                                 id=call_id,
                                 name=call_name or "",
                                 arguments=call_args,
+                                thought_signature=thought_sig,
                             )
                         )
                 if text_parts:

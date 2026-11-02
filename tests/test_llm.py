@@ -89,6 +89,12 @@ def test_gemini_message_conversion():
     assert contents[1].role == "model"
     assert contents[1].parts[0].text == "Consultando..."
     assert contents[1].parts[1].function_call.name == "get_time"
+    assert contents[1].parts[1].thought_signature == b"skip_thought_signature_validator"
+
+    # Verificación de thought_signature explícito
+    tc_with_sig = ToolCall(id="2", name="foo", arguments={}, thought_signature="c2lnbmF0dXJl")
+    c_sig = provider._convert_messages([Message.assistant(tool_calls=[tc_with_sig])])
+    assert c_sig[0].parts[0].thought_signature == b"signature"
 
     # Respuesta de herramienta (en Gemini es role='user')
     assert contents[2].role == "user"

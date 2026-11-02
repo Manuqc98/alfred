@@ -56,7 +56,22 @@ tools:
   web_browse: auto
 
   # ----------------------------------------
-  # 🟡 Mutaciones y Sincronizaciones (confirm)
+  # 🟢 Sincronizaciones de Datos (auto)
+  # ----------------------------------------
+  hevy_sync: auto
+  hevy_sync_csv: auto
+  hevy_sync_incremental: auto
+  hevy_regenerate_dashboards: auto
+
+  finance_sync: auto
+  broker_live_sync: auto
+  broker_sync: auto
+  openbanking_sync: auto
+  books_sync: auto
+  letterboxd_sync: auto
+
+  # ----------------------------------------
+  # 🟡 Mutaciones y Edición (confirm)
   # ----------------------------------------
   vault_write_note: confirm
   vault_convert_to_markdown: confirm
@@ -66,18 +81,6 @@ tools:
   obsidian_open_in_ui: confirm
 
   hevy_create_routine: confirm
-  hevy_sync: confirm
-  hevy_sync_csv: confirm
-  hevy_sync_incremental: confirm
-  hevy_regenerate_dashboards: confirm
-
-  finance_sync: confirm
-  broker_live_sync: confirm
-  broker_sync: confirm
-  openbanking_sync: confirm
-  books_sync: confirm
-  letterboxd_sync: confirm
-
   convert_to_markdown: confirm
 
   # ----------------------------------------
