@@ -96,10 +96,10 @@ class WhisperTranscriber:
             )
             transcribed_text = " ".join(seg.text for seg in segments).strip()
             logger.info(
-                "Audio transcrito (%s, prob=%.2f): '%s'",
+                "Audio transcrito exitosamente (%s, prob=%.2f, %d caracteres).",
                 info.language,
                 info.language_probability,
-                transcribed_text,
+                len(transcribed_text),
             )
             return transcribed_text
         except Exception as e:
@@ -121,10 +121,10 @@ class WhisperTranscriber:
             )
             transcribed_text = " ".join(seg.text for seg in segments).strip()
             logger.info(
-                "Audio transcrito en CPU de respaldo (%s, prob=%.2f): '%s'",
+                "Audio transcrito en CPU de respaldo (%s, prob=%.2f, %d caracteres).",
                 info.language,
                 info.language_probability,
-                transcribed_text,
+                len(transcribed_text),
             )
             return transcribed_text
 

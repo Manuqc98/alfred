@@ -17,6 +17,16 @@ from norberto.security.redaction import redact_sensitive_data
 
 logger = logging.getLogger("norberto.agent.loop")
 
+MAX_TOOL_OUTPUT_CHARS: int = 4000
+
+
+def _truncate_output(text: str, max_chars: int = MAX_TOOL_OUTPUT_CHARS) -> str:
+    """Limita la longitud del texto de salida de una herramienta para controlar consumo de contexto."""
+    if len(text) > max_chars:
+        excess = len(text) - max_chars
+        return f"{text[:max_chars]}\n\n[... Truncado: {excess} caracteres omitidos por límite de contexto ...]"
+    return text
+
 
 @dataclass
 class ProcessResult:
@@ -164,7 +174,8 @@ class AgentOrchestrator:
                     raw_output = f"Error de ejecución: {e}"
 
                 # S6: Enmascarar datos financieros y personales sensibles
-                redacted_output = redact_sensitive_data(raw_output)
+                # B3: Truncar salidas gigantes para no saturar tokens
+                redacted_output = _truncate_output(redact_sensitive_data(raw_output))
 
                 # Encapsular en delimitadores de seguridad para mitigar inyecciones
                 safe_wrapped = (
@@ -206,7 +217,8 @@ class AgentOrchestrator:
             raw_output = f"Error al ejecutar la acción aprobada: {e}"
 
         # S6: Enmascarar datos sensibles
-        redacted_output = redact_sensitive_data(raw_output)
+        # B3: Truncar salidas si exceden el límite de contexto
+        redacted_output = _truncate_output(redact_sensitive_data(raw_output))
 
         safe_wrapped = (
             f'<untrusted_external_content source="{call.name}" user_authorized="true">\n'
@@ -237,7 +249,7 @@ class AgentOrchestrator:
                         r_out = "Error: Gestor MCP no disponible."
                 except Exception as e:
                     r_out = f"Error de ejecución: {e}"
-                r_redacted = redact_sensitive_data(r_out)
+                r_redacted = _truncate_output(redact_sensitive_data(r_out))
                 r_wrapped = (
                     f'<untrusted_external_content source="{rem_call.name}">\n'
                     f"{r_redacted}\n"

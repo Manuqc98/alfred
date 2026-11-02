@@ -1,5 +1,6 @@
 """Adaptador oficial para Google Gemini utilizando google-genai SDK."""
 
+import asyncio
 import copy
 import logging
 import uuid
@@ -155,15 +156,39 @@ class GeminiProvider(LLMProvider):
 
         config = types.GenerateContentConfig(**config_kwargs)
 
-        try:
-            raw_response = await self._client.aio.models.generate_content(
-                model=self._model_name,
-                contents=contents,
-                config=config,
-            )
-        except Exception as e:
-            logger.error("Error al invocar API de Gemini (%s): %s", self._model_name, e)
-            raise
+        retries = 3
+        delay = 1.0
+        raw_response = None
+        for attempt in range(1, retries + 1):
+            try:
+                raw_response = await self._client.aio.models.generate_content(
+                    model=self._model_name,
+                    contents=contents,
+                    config=config,
+                )
+                break
+            except Exception as e:
+                err_str = str(e)
+                is_transient = any(
+                    code in err_str
+                    for code in ("429", "503", "ResourceExhausted", "ServiceUnavailable", "rate limit", "overloaded")
+                )
+                if is_transient and attempt < retries:
+                    logger.warning(
+                        "Error transitorio en Gemini (intento %d/%d): %s. Reintentando en %.1fs...",
+                        attempt,
+                        retries,
+                        e,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    delay *= 2.0
+                else:
+                    logger.error("Error al invocar API de Gemini (%s): %s", self._model_name, e)
+                    raise
+
+        if raw_response is None:
+            raise RuntimeError("No se obtuvo respuesta de Gemini tras agotar reintentos.")
 
         # Procesar respuesta
         text_content: Optional[str] = None

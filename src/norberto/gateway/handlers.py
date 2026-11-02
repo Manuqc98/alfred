@@ -1,8 +1,11 @@
 """Handlers de comandos, mensajes y callbacks para el Gateway de Telegram."""
 
+import asyncio
+import gc
 import json
 import logging
 import os
+import signal
 import socket
 import tempfile
 import time
@@ -52,11 +55,13 @@ async def send_safe_reply(update: Update, text: str) -> None:
     if not msg:
         return
 
-    # Convertir Markdown a HTML enriquecido nativo de Telegram
-    formatted = markdown_to_telegram_html(text)
-    chunks = split_long_message(formatted, max_length=4000)
+    # B4: Dividir en Markdown respetando párrafos antes de convertir a HTML para evitar etiquetas partidas
+    raw_chunks = split_long_message(text, max_length=3500)
+    if not raw_chunks:
+        return
 
-    for chunk in chunks:
+    for raw_chunk in raw_chunks:
+        chunk = markdown_to_telegram_html(raw_chunk)
         try:
             await msg.reply_text(chunk, parse_mode=ParseMode.HTML)
         except BadRequest as e:
@@ -181,15 +186,14 @@ async def sleep_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if transcriber and hasattr(transcriber, "unload_model"):
         transcriber.unload_model()
 
-    import gc
     gc.collect()
 
     sleep_text = (
         "🌙 <b>Modo Hibernación activado</b>\n\n"
         "Norberto ha entrado en reposo profundo:\n"
-        "• Consumo al mínimo absoluto (0.0% CPU, RAM base).\n"
-        "• Modelos pesados descargados de memoria.\n"
-        "• Tareas periódicas en pausa.\n\n"
+        "• Consumo al mínimo absoluto (~0.0% CPU en reposo, RAM reducida).\n"
+        "• Modelos de voz Whisper descargados de memoria.\n"
+        "• En espera ligera de mensajes (wake-on-message activo).\n\n"
         "<i>Para reactivarme, simplemente envíeme cualquier mensaje de texto o nota de voz, o use /wake.</i>"
     )
     await update.message.reply_text(sleep_text, parse_mode=ParseMode.HTML)
@@ -481,15 +485,11 @@ async def callback_query_handler(
         )
 
         async def _graceful_exit():
-            import asyncio
-            import os
-            import signal
             await asyncio.sleep(1.0)
             logger.info("Apagado ordenado solicitado por el usuario desde Telegram.")
             context.application.stop_running()
             os.kill(os.getpid(), signal.SIGINT)
 
-        import asyncio
         asyncio.create_task(_graceful_exit())
         return
 

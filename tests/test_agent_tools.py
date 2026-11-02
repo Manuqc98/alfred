@@ -249,3 +249,16 @@ async def test_agent_multi_tool_auto_and_confirm(tmp_path):
     assert final_text == "Ambas herramientas procesadas."
     assert mcp_mock.call_tool.call_count == 2
 
+
+def test_truncate_tool_output():
+    """B3: Las salidas superiores al límite se truncan con un aviso explicativo."""
+    from norberto.agent.loop import _truncate_output
+    short_text = "Salida pequeña"
+    assert _truncate_output(short_text, max_chars=100) == short_text
+
+    long_text = "A" * 5000
+    truncated = _truncate_output(long_text, max_chars=4000)
+    assert len(truncated) < 5000
+    assert "Truncado: 1000 caracteres omitidos" in truncated
+
+
