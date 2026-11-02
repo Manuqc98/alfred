@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Asistente personal proactivo, soberano y local con gateway de Telegram, Obsidian y MCP"
 readme = "README.md"
 authors = [
-    { name = "manuqc98", email = "manuqc98@gmail.com" }
+    { name = "Norberto Team" }
 ]
 requires-python = ">=3.12"
 dependencies = [

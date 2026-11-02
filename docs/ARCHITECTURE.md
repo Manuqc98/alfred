@@ -8,7 +8,7 @@ Este documento describe la arquitectura modular y desacoplada del sistema Norber
 
 1. **Desacoplamiento Canales-Lógica:** El bot de Telegram es exclusivamente una interfaz de transporte e interacción (I/O). El núcleo del agente no depende de Telegram; interactúa mediante interfaces abstractas.
 2. **Capa LLM Agnóstica del Proveedor:** El núcleo del agente, la memoria y el gestor de herramientas operan sobre tipos de datos neutros (`Message`, `ToolSpec`, `ToolCall`, `LLMResponse`). Los modelos de lenguaje se conectan mediante adaptadores (`LLMProvider`). Cambiar de Gemini a Claude o incorporar LiteLLM no modifica la lógica del agente.
-3. **MCP-First y Control Dual de Obsidian:** Norberto no implementa APIs directas de Hevy, Google Calendar o brokers; actúa como un cliente MCP estándar por `stdio`. Para Obsidian soporta acceso dual: acceso directo a disco (`vault_*`) y API REST avanzada (`mcp-obsidian`), con capacidad de auto-arrancar Obsidian si está cerrado.
+3. **MCP-First y Control Dual de Obsidian:** Norberto no implementa APIs directas de Hevy, Google Calendar o plataformas financieras; actúa como un cliente MCP estándar por `stdio`. Para Obsidian soporta acceso dual: acceso directo a disco (`vault_*`) y API REST avanzada (`mcp-obsidian`), con capacidad de auto-arrancar Obsidian si está cerrado.
 4. **Permission Gate Estricto:** Toda llamada a herramientas es auditada. Las lecturas son libres, pero cualquier mutación o sincronización (🟡) o borrado (🟠) es interceptada por código antes de ejecutarse y requiere autorización interactiva vía Telegram.
 5. **Seguridad Zero-Trust:** Solo interactúa con el ID único configurado en `TELEGRAM_ALLOWED_USER_ID`. Los mensajes de cualquier otro remitente se descartan silenciosamente en el gateway.
 6. **Long Polling Nativo:** Se utiliza Long Polling bidireccional contra los servidores de Telegram, eliminando la necesidad de abrir puertos entrantes, configurar dominios o certificados SSL en el router doméstico.
@@ -165,7 +165,7 @@ Norberto opera como un servicio de usuario en Linux:
 - **Unidad de servicio:** `~/.config/systemd/user/norberto.service`.
 - **Persistencia sin sesión activa:** Se habilita la persistencia del gestor de usuario mediante:
   ```bash
-  loginctl enable-linger manuqc98
+  loginctl enable-linger $USER
   ```
   Esto permite que el servicio arranque con el sistema operativo y continúe ejecutándose en segundo plano aunque no haya una sesión gráfica iniciada.
 - **Reinicio ante fallos:** `Restart=on-failure`, `RestartSec=5s`.

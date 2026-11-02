@@ -1,5 +1,7 @@
 """Tests para el módulo de configuración."""
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -19,7 +21,7 @@ def test_settings_valid(monkeypatch):
     )
     assert settings.telegram_allowed_user_id == 987654321
     assert settings.log_level == "DEBUG"
-    assert str(settings.vault_path) == "~/SegundoCerebro"
+    assert settings.vault_path == Path.home() / "SegundoCerebro"
     assert settings.voice_transcriber == "whisper"
     assert settings.whisper_model == "small"
     assert settings.norberto_tone == "jarvis"

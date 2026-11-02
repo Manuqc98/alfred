@@ -14,8 +14,8 @@ Norberto es un agente personal diseñado para operar de forma continua como un s
    - 🏋️‍♂️ **Entrenamientos (Hevy)**: Consultas SQL analíticas, sincronización incremental y control de regeneración de dashboards.
    - 📅 **Calendario (Google Calendar)**: Agenda diaria y creación supervisada de eventos.
    - 🧠 **Segundo Cerebro (Vault de Obsidian)**: Acceso dual (directo a disco mediante `vault_*` y vía API REST con `mcp-obsidian`, con capacidad de auto-levantar Obsidian si está cerrado).
-   - 📈 **Finanzas e inversiones (brokers, IBKR, OpenBanking)**: Seguimiento patrimonial, comparativas semanales y variaciones frente al precio medio de compra.
-   - 📚 **Lectura y cine (Goodreads, Amazon Wishlist, Letterboxd)**.
+   - 📈 **Finanzas e inversiones (Plataformas de inversión, OpenBanking / PSD2)**: Seguimiento patrimonial consolidado, comparativas periódicas y métricas de cartera.
+   - 📚 **Lectura y cine**: Seguimiento de biblioteca personal, listas de deseos y valoraciones culturales.
 4. **Seguro y privado:** Autenticación estricta (whitelist por Telegram User ID), ejecuciones locales, **Permission Gate** que exige confirmación para cualquier escritura o borrado, anonimización automática de datos sensibles (*data redaction*) antes de invocar la API de Gemini, y defensas nativas contra *Prompt Injection*.
 
 ---
@@ -64,7 +64,7 @@ flowchart TD
 
 ## 📚 Índice de Documentación
 
-Toda la especificación técnica y de diseño se encuentra detallada en la carpeta [`docs/`](docs):
+Toda la especificación técnica y de diseño se encuentra detallada en la carpeta [`docs/`](docs/):
 
 0. [**Catálogo Director de Contexto (`docs/index.md`)**](docs/index.md): Índice maestro para lectura progresiva de agentes y desarrolladores.
 1. [**Instrucciones para Agentes (`AGENTS.md`)**](AGENTS.md): Reglas canónicas de ejecución, tests, linter y stack técnico.

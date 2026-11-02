@@ -63,8 +63,8 @@ Herramientas que borran ficheros o registros irreversibles:
 ### 🔴 Nivel 4: `deny` (Herramientas Bloqueadas)
 Herramientas de administración sensible o autenticación que **jamás se exponen al LLM**:
 - `obsidian_execute_command` (evita ejecución de comandos arbitrarios en la interfaz de Obsidian).
-- `broker_live_login` (flujo interactivo 2FA que no debe transitar por prompts).
-- `ibkr_configure` (gestión de tokens y query IDs de Flex).
+- `broker_live_login` (flujos interactivos de login/2FA que no deben transitar por prompts).
+- `ibkr_configure` (gestión de tokens y credenciales de broker fuera de prompts).
 
 ---
 

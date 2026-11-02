@@ -60,6 +60,7 @@ class MCPManager:
 
         # Diccionario para resolución de variables de entorno
         env_map = {
+            "HOME": str(Path.home()),
             "VAULT_PATH": str(self.settings.vault_path),
             "OBSIDIAN_API_KEY": (
                 self.settings.obsidian_api_key.get_secret_value()
@@ -84,14 +85,21 @@ class MCPManager:
                 )
                 continue
 
-            command = s_conf.get("command")
-            args = s_conf.get("args", [])
+            raw_command = s_conf.get("command", "")
+            raw_args = s_conf.get("args", [])
             custom_env = s_conf.get("env", {})
 
             # Preparar entorno del subproceso
             merged_env = os.environ.copy()
             for k, v in custom_env.items():
                 merged_env[k] = _expand_env_vars(str(v), env_map)
+
+            command = (
+                _expand_env_vars(os.path.expanduser(str(raw_command)), env_map)
+                if raw_command
+                else ""
+            )
+            args = [_expand_env_vars(os.path.expanduser(str(arg)), env_map) for arg in raw_args]
 
             server_params = StdioServerParameters(
                 command=command,

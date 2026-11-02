@@ -57,8 +57,8 @@ sequenceDiagram
 ### 2.3. Resumen Financiero Semanal (Sábados 10:00)
 - **Objetivo:** Control patrimonial pasivo con datos completos y consolidados.
 - **Acciones:**
-  1. Al ejecutarse el sábado, todos los mercados de la semana están cerrados y los extractos oficiales (Flex Statement de IBKR) reflejan el cierre real del viernes.
-  2. Consulta las posiciones activas de brokers, Interactive Brokers y planes de pensiones.
+  1. Al ejecutarse el sábado, todos los mercados de la semana están cerrados y los extractos oficiales reflejan el cierre real del viernes.
+  2. Consulta las posiciones activas en brokers, plataformas de inversión y planes de previsión.
   3. Calcula:
      - **Variación semanal:** Comparativa de cotización respecto al snapshot del sábado anterior.
      - **Rentabilidad histórica por posición:** Desempeño acumulado frente al **precio medio de compra real** (`cost_basis`).

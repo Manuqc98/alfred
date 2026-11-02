@@ -30,7 +30,7 @@ flowchart LR
 ---
 
 ### Fase 1: Esqueleto del Proyecto y Gateway de Telegram
-- [x] Inicializar el proyecto con `uv init` en `~/alfred`.
+- [x] Inicializar el proyecto con `uv init`.
 - [x] Configurar variables de entorno mediante `pydantic-settings` (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`, etc.).
 - [x] Configurar `python-telegram-bot` en modo asíncrono con **Long Polling**.
 - [x] Implementar middleware global de autorización Zero-Trust (rechazar en silencio cualquier ID no autorizado).
@@ -82,7 +82,7 @@ flowchart LR
   - `hevy_check_new_workouts()`: comprobación ligera de nuevos entrenos sin mutar base de datos ni Vault.
   - `hevy_sync_incremental(limit=15)`: sincroniza entrenos y gestiona el contador `pending_dashboards_count` en la tabla `sync_metadata` de `hevy_workouts.sqlite` (regenerando dashboards cada 10 entrenos).
   - `hevy_regenerate_dashboards()`: regeneración manual y puesta a cero del contador.
-- [x] Actualizar la documentación técnica en [`~/SegundoCerebro/AGENTS.md`](AGENTS.md) (Sección 5).
+- [x] Actualizar la documentación técnica en `~/SegundoCerebro/AGENTS.md` (Sección 5).
 - **Criterio de éxito:** Los métodos nuevos funcionan de forma aislada sin afectar las funciones originales que utiliza Antigravity.
 
 ---

@@ -70,7 +70,7 @@ class Settings(BaseSettings):
 
     # Obsidian & Vault
     vault_path: Path = Field(
-        default=Path("~/SegundoCerebro"),
+        default_factory=lambda: Path.home() / "SegundoCerebro",
         description="Ruta absoluta al directorio del Vault de Obsidian",
     )
     obsidian_api_key: Optional[SecretStr] = Field(
@@ -111,6 +111,10 @@ class Settings(BaseSettings):
     whisper_compute_type: str = Field(
         default="int8",
         description="Tipo de cuantización ('int8', 'float16', 'float32')",
+    )
+    whisper_initial_prompt: Optional[str] = Field(
+        default=None,
+        description="Prompt de vocabulario y contexto inicial para Whisper",
     )
 
 

@@ -114,7 +114,7 @@ Norberto monitoriza en segundo plano y te contacta de forma autónoma en momento
    - Comprobación silenciosa (`hevy_check_new_workouts`).
    - Al detectar un entreno finalizado: envía notificación con tonelaje, duración, récords personales (PRs) batidos y botón interactivo para sincronizar la nota en Obsidian.
 3. **Resumen Financiero Semanal (Sábados 10:00):**
-   - Consolidación del cierre semanal de mercados europeos y estadounidenses (incorporando el Flex Statement cerrado de IBKR y cartera en directo del broker).
+   - Consolidación del cierre semanal de mercados (incorporando extractos oficiales de inversión y cartera consolidada de activos).
    - Variación porcentual semanal por posición y rentabilidad acumulada contra el precio medio de compra real.
 4. **Evening Review (21:30 Diariamente):**
    - Breve balance de compromisos completados en la jornada y primer evento programado para el día siguiente.

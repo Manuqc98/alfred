@@ -11,9 +11,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger("norberto.voice.transcriber")
 
 DEFAULT_INITIAL_PROMPT: str = (
-    "Usuario, Alfred, Obsidian, vault, Segundo Cerebro, proyectos, contratos, notas, "
-    "reuniones, acuerdos, arquitectura, documentación, Hevy, gimnasio, entrenamiento, "
-    "finanzas, Telegram, Realme, Pixel, Google Calendar."
+    "Norberto, Obsidian, vault, Segundo Cerebro, Markdown, GTD, Hevy, gimnasio, "
+    "entrenamiento, finanzas, inversiones, Telegram, Google Calendar, Python, Linux."
 )
 
 
@@ -236,8 +235,10 @@ def create_transcriber(
         settings.whisper_model,
         settings.whisper_device,
     )
+    initial_prompt = getattr(settings, "whisper_initial_prompt", None) or DEFAULT_INITIAL_PROMPT
     return WhisperTranscriber(
         model_name=settings.whisper_model,
         device=settings.whisper_device,
         compute_type=settings.whisper_compute_type,
+        initial_prompt=initial_prompt,
     )

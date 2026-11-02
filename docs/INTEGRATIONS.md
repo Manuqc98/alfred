@@ -21,8 +21,8 @@ graph LR
     subgraph DataSources ["Bases de Datos & Servicios"]
         Hevy[(Hevy Fitness SQLite)]
         GCal[(Google Calendar API)]
-        Finance[(Finance SQLite / TR / IBKR)]
-        Books[(Goodreads / Amazon Wishlist)]
+        Finance[(Finance SQLite / Inversiones)]
+        Books[(Lectura y Biblioteca)]
         VaultDirect[(Vault Markdown Files: Disco)]
         VaultREST[(Obsidian Local REST API)]
     end
@@ -41,18 +41,18 @@ graph LR
 
 ---
 
-## 2. Configuración Real de Servidores (`config/mcp_servers.json`)
+## 2. Configuración de Servidores (`config/mcp_servers.json`)
 
-A diferencia de plantillas teóricas, la configuración operativa de Norberto utiliza los binarios, entornos virtuales y scripts ya existentes en tu sistema:
+Norberto utiliza los binarios, entornos virtuales y scripts existentes en tu sistema mediante variables de entorno dinámicas:
 
 ```json
 {
   "mcpServers": {
     "segundo-cerebro": {
-      "command": "~/.gemini/config/mcp-venv/bin/python",
-      "args": ["~/.gemini/config/segundo_cerebro_mcp.py"],
+      "command": "${HOME}/.gemini/config/mcp-venv/bin/python",
+      "args": ["${HOME}/.gemini/config/segundo_cerebro_mcp.py"],
       "env": {
-        "VAULT_PATH": "~/SegundoCerebro",
+        "VAULT_PATH": "${VAULT_PATH}",
         "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}",
         "OBSIDIAN_HOST": "127.0.0.1",
         "OBSIDIAN_PORT": "27124",
@@ -60,7 +60,7 @@ A diferencia de plantillas teóricas, la configuración operativa de Norberto ut
       }
     },
     "mcp-obsidian": {
-      "command": "~/.gemini/config/mcp-venv/bin/mcp-obsidian",
+      "command": "${HOME}/.gemini/config/mcp-venv/bin/mcp-obsidian",
       "args": [],
       "env": {
         "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}",
@@ -70,7 +70,7 @@ A diferencia de plantillas teóricas, la configuración operativa de Norberto ut
       }
     },
     "markitdown": {
-      "command": "~/.local/bin/uvx",
+      "command": "${HOME}/.local/bin/uvx",
       "args": ["markitdown-mcp"],
       "env": {}
     }
@@ -136,20 +136,20 @@ Norberto dispone de dos vías complementarias para interactuar con tu Segundo Ce
 - `gcal_create_event(summary, start_time, end_time, description=None, location=None)`: 🟡 Crea un evento en el calendario (requiere confirmación con fecha, hora y título exactos).
 
 ### 4.4. Finanzas e Inversiones
-- `finance_get_summary()`: 🟢 Resumen patrimonial consolidado (brokers, IBKR, bancos, efectivo).
+- `finance_get_summary()`: 🟢 Resumen patrimonial consolidado (posiciones de inversión, cuentas bancarias y efectivo).
 - `finance_list_positions()`: 🟢 Desglose de posiciones actuales con ticker, ISIN, títulos y valor de mercado.
-- `finance_sync(force=False)`: 🟡 Procesa PDFs y CSVs en `99_Attachments/Finanzas/Extractos/` y actualiza `finance.sqlite`.
-- `broker_live_sync()`: 🟡 Descarga cartera en directo y efectivo del broker.
-- `ibkr_sync()`: 🟡 Descarga el último Flex Statement oficial de Interactive Brokers.
-- `openbanking_sync()`: 🟡 Sincroniza cuentas bancarias corrientes mediante PSD2 Enable Banking.
+- `finance_sync(force=False)`: 🟡 Procesa extractos y documentos financieros locales en la carpeta configurada y actualiza `finance.sqlite`.
+- `broker_live_sync()`: 🟡 Sincroniza la cartera en directo y efectivo de la plataforma de inversión asociada.
+- `ibkr_sync()`: 🟡 Descarga el último extracto de actividad oficial del broker configurado.
+- `openbanking_sync()`: 🟡 Sincroniza cuentas bancarias corrientes mediante PSD2 / Open Banking.
 - `broker_live_login(code, phone_no, pin)`: 🔴 **Bloqueado** (flujo de autenticación 2FA fuera de prompts).
-- `ibkr_configure(token, query_id)`: 🔴 **Bloqueado** (gestión de credenciales Flex).
+- `ibkr_configure(token, query_id)`: 🔴 **Bloqueado** (gestión de credenciales de broker fuera de prompts).
 
 ### 4.5. Lectura, Cine y Conversión
-- `books_search(query, limit)` / `books_get_summary()`: 🟢 Consulta de biblioteca personal (Goodreads y Amazon Wishlist).
+- `books_search(query, limit)` / `books_get_summary()`: 🟢 Consulta de biblioteca personal y listas de lectura.
 - `books_sync()`: 🟡 Sincronización de lecturas y regeneración de `Biblioteca.md`.
 - `letterboxd_search(query)` / `letterboxd_get_summary()`: 🟢 Consulta de películas vistas y valoraciones.
-- `letterboxd_sync()`: 🟡 Sincronización de historial de Letterboxd.
+- `letterboxd_sync()`: 🟡 Sincronización de historial cinematográfico.
 - `markitdown.convert_to_markdown(source)`: 🟡 Conversión de documentos (PDF, DOCX, XLSX, audio) a Markdown limpio.
 
 ### 4.6. Búsqueda y Navegación Web en Internet (`web_search`, `web_browse`)
