@@ -140,6 +140,13 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     is_sleeping = context.bot_data.get("is_sleeping", False)
     mode_str = "🌙 Hibernando (Standby)" if is_sleeping else "☀️ Activo y a la escucha"
 
+    engine = context.bot_data.get("proactivity_engine")
+    next_briefing_str = "No programado"
+    if engine and hasattr(engine, "get_next_run"):
+        next_run = engine.get_next_run("morning_briefing")
+        if next_run:
+            next_briefing_str = next_run.strftime("%d/%m/%Y %H:%M")
+
     status_text = (
         "📊 <b>Estado del Sistema — Alfred</b>\n\n"
         f"• <b>Modo operativo:</b> <code>{mode_str}</code>\n"
@@ -150,7 +157,8 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"• <b>RAM del sistema:</b> <code>{sys_ram_used_gb:.1f} GB / {sys_ram_total_gb:.1f} GB</code> ({sys_ram_pct}%)\n"
         f"• <b>Obsidian:</b> {obsidian_status}\n"
         f"• <b>Modo de conexión:</b> Long Polling (Seguro)\n"
-        f"• <b>Fase actual:</b> <code>Fase 3 & 3b (MCP & Métodos Hevy)</code>"
+        f"• <b>Fase actual:</b> <code>Fase 4 (Motor Proactivo Activo)</code>\n"
+        f"• <b>Próximo Morning Briefing:</b> <code>{next_briefing_str}</code>"
     )
 
     reply_markup = None
@@ -168,6 +176,49 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await update.message.reply_text(
         status_text, parse_mode=ParseMode.HTML, reply_markup=reply_markup
     )
+
+
+async def briefing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /briefing: Genera el Morning Briefing bajo demanda de forma inmediata."""
+    msg = update.effective_message
+    if not msg:
+        return
+
+    orchestrator = context.bot_data.get("orchestrator")
+    if not orchestrator:
+        await msg.reply_text("❌ El orquestador LLM no está activo actualmente.")
+        return
+
+    status_msg = await msg.reply_text(
+        "⏳ <i>Consultando agenda, calendario y notas para su Morning Briefing...</i>",
+        parse_mode=ParseMode.HTML,
+    )
+
+    tone = context.bot_data.get("alfred_tone", "jarvis")
+    prompt = (
+        "Genera el Morning Briefing oficial de hoy. "
+        "Consulta los eventos y compromisos de hoy en Google Calendar (gcal_list_events), "
+        "y verifica si hay notas o tareas prioritarias para hoy en Obsidian. "
+        "Presenta un resumen ejecutivo estructurado con viñetas y emojis, destacando prioridades, horarios y enfoque."
+    )
+
+    try:
+        result = await orchestrator.process_user_message(
+            text=prompt,
+            session_id="manual_briefing",
+            tone=tone,
+        )
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
+        await send_safe_reply(update, result.text)
+    except Exception as exc:
+        logger.error("Error al generar briefing bajo demanda: %s", exc)
+        await status_msg.edit_text(
+            f"❌ Error al generar el briefing: {exc}",
+            parse_mode=None,
+        )
 
 
 async def sleep_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

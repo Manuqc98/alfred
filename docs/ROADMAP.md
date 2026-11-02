@@ -88,19 +88,19 @@ flowchart LR
 ---
 
 ### Fase 4: Motor de Proactividad y Resumen Financiero Semanal
-- [ ] Configurar `APScheduler` con tolerancia a suspensión (`misfire_grace_time=3600`, `coalesce=True`).
-- [ ] Implementar el *Morning Briefing* (08:00):
-  - Recolección de Google Calendar y notas de `00_Inbox`.
+- [x] Configurar `APScheduler` con tolerancia a suspensión (`misfire_grace_time=3600`, `coalesce=True`).
+- [x] Implementar el *Morning Briefing* (08:00 diario y comando `/briefing` bajo demanda):
+  - Recolección de Google Calendar y notas de Obsidian.
   - Síntesis y envío push a Telegram.
-- [ ] Implementar el vigilante post-entreno (18:00–22:00, cada 30 min):
-  - Consulta silenciosa (`hevy_check_new_workouts`).
-  - Envío de felicitación con récords (PRs) y botón de sincronización.
-- [ ] Implementar el *Resumen Financiero Semanal* (Sábados 10:00):
-  - Ingesta de la columna `cost_basis` en `finance.sqlite`.
-  - Comparativa semanal contra el snapshot del sábado previo.
-  - Desglose por posición contra precio medio de compra real.
-- [ ] Implementar la *Evening Review* (21:30).
-- **Criterio de éxito:** Alfred te envía automáticamente el resumen matutino y el resumen financiero semanal completo sin intervención manual.
+- [x] Implementar el vigilante post-entreno (18:00–22:00, cada 30 min):
+  - Consulta silenciosa (`hevy_query_sql`).
+  - Envío de felicitación con volumen, series y récords (PRs).
+- [x] Implementar el *Resumen Financiero Semanal* (Sábados 10:00):
+  - Consulta patrimonial (`finance_get_summary`, `finance_list_positions`).
+  - Desglose por posición y rendimiento.
+- [x] Implementar la *Evening Review* (21:30):
+  - Cierre de jornada y primer evento del día siguiente.
+- **Criterio de éxito:** Alfred ejecuta su planificador autónomo en segundo plano y te envía el resumen matutino y el resumen financiero semanal completo sin intervención manual.
 
 ---
 

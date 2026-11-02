@@ -17,6 +17,7 @@ from alfred.agent.loop import AgentOrchestrator
 from alfred.config import Settings
 from alfred.gateway.auth import auth_guard
 from alfred.gateway.handlers import (
+    briefing_command,
     callback_query_handler,
     clear_command,
     ping_command,
@@ -31,6 +32,7 @@ from alfred.gateway.handlers import (
 )
 from alfred.mcp.client import MCPManager
 from alfred.memory.db import init_db
+from alfred.proactivity.engine import ProactivityEngine
 from alfred.voice.transcriber import GeminiTranscriber, WhisperTranscriber
 
 logger = logging.getLogger("alfred.gateway.bot")
@@ -39,6 +41,7 @@ DEFAULT_COMMANDS = [
     BotCommand("start", "Saludo inicial y bienvenida"),
     BotCommand("ping", "Comprobar latencia y conectividad"),
     BotCommand("status", "Diagnóstico del daemon, memoria y Obsidian"),
+    BotCommand("briefing", "Generar el Morning Briefing bajo demanda"),
     BotCommand("tone", "Consultar o cambiar el tono de Alfred"),
     BotCommand("sleep", "Entrar en modo hibernación"),
     BotCommand("wake", "Despertar del modo hibernación"),
@@ -75,8 +78,15 @@ def create_bot_application(
         except Exception as exc:
             logger.warning("No se pudieron registrar los comandos en Telegram: %s", exc)
 
+        if "proactivity_engine" in app.bot_data:
+            logger.info("Iniciando Motor Proactivo...")
+            app.bot_data["proactivity_engine"].start()
+
     async def on_post_shutdown(app: Application) -> None:
-        """Cierre ordenado de subprocesos y sesiones MCP."""
+        """Cierre ordenado de subprocesos, motor proactivo y sesiones MCP."""
+        if "proactivity_engine" in app.bot_data:
+            app.bot_data["proactivity_engine"].stop()
+
         if mcp_manager:
             logger.info("Cerrando sesiones y subprocesos MCP...")
             await mcp_manager.close()
@@ -99,6 +109,7 @@ def create_bot_application(
     application.bot_data["orchestrator"] = orchestrator
     application.bot_data["transcriber"] = transcriber
     application.bot_data["mcp_manager"] = mcp_manager
+    application.bot_data["proactivity_engine"] = ProactivityEngine(application)
 
     # 1. Zero-Trust Auth Guard (group=-100)
     application.add_handler(TypeHandler(Update, auth_guard), group=-100)
@@ -107,6 +118,7 @@ def create_bot_application(
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CommandHandler("ping", ping_command))
     application.add_handler(CommandHandler("status", status_command))
+    application.add_handler(CommandHandler("briefing", briefing_command))
     application.add_handler(CommandHandler("tone", tone_command))
     application.add_handler(CommandHandler("sleep", sleep_command))
     application.add_handler(CommandHandler("wake", wake_command))

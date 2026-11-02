@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "aiosqlite>=0.22.1",
     # av fijado en 14.2.0 debido a incompatibilidad de PyAV 19 (metadata_errors) con faster-whisper
+    "apscheduler>=3.10.4,<4.0.0",
     "av==14.2.0",
     "ddgs>=9.16.1",
     "faster-whisper>=1.2.1",
