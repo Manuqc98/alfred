@@ -169,8 +169,12 @@ class MCPManager:
     async def close(self) -> None:
         """Cierra todas las sesiones MCP de forma limpia."""
         if self._exit_stack:
-            await self._exit_stack.aclose()
-            self._sessions.clear()
-            self._tools.clear()
-            self._tool_to_server.clear()
-            logger.info("Sesiones MCP cerradas limpiamente.")
+            try:
+                await self._exit_stack.aclose()
+            except Exception as e:
+                logger.debug("Aviso al cerrar AsyncExitStack de MCP: %s", e)
+            finally:
+                self._sessions.clear()
+                self._tools.clear()
+                self._tool_to_server.clear()
+                logger.info("Sesiones MCP cerradas limpiamente.")
