@@ -59,3 +59,38 @@ async def test_auth_guard_blocks_none_user():
 
     with pytest.raises(ApplicationHandlerStop):
         await auth_guard(update, context)
+
+
+@pytest.mark.asyncio
+async def test_auth_guard_drops_stale_messages():
+    """B5: Mensajes pendientes con más de 10 minutos de antigüedad son descartados."""
+    from datetime import datetime, timedelta, timezone
+
+    allowed_id = 424242
+    update = MagicMock()
+    update.effective_user.id = allowed_id
+    update.effective_message.date = datetime.now(timezone.utc) - timedelta(minutes=15)
+
+    context = MagicMock()
+    context.bot_data = {"allowed_user_id": allowed_id}
+
+    with pytest.raises(ApplicationHandlerStop):
+        await auth_guard(update, context)
+
+
+@pytest.mark.asyncio
+async def test_auth_guard_processes_recent_messages():
+    """B5: Mensajes pendientes recientes (p. ej. 2 min) se procesan con normalidad."""
+    from datetime import datetime, timedelta, timezone
+
+    allowed_id = 424242
+    update = MagicMock()
+    update.effective_user.id = allowed_id
+    update.effective_message.date = datetime.now(timezone.utc) - timedelta(minutes=2)
+
+    context = MagicMock()
+    context.bot_data = {"allowed_user_id": allowed_id}
+
+    # No debe levantar ApplicationHandlerStop
+    await auth_guard(update, context)
+

@@ -1,11 +1,12 @@
-"""Middleware de autenticación y autorización Zero-Trust para Telegram."""
-
+from datetime import datetime, timezone
 import logging
 from typing import Optional
 from telegram import Update
 from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 logger = logging.getLogger("norberto.gateway.auth")
+
+MAX_MESSAGE_AGE_SECONDS: float = 600.0  # 10 minutos máximo para procesar mensajes pendientes
 
 
 def is_user_authorized(user_id: Optional[int], allowed_user_id: int) -> bool:
@@ -19,7 +20,7 @@ async def auth_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     """Handler global de prioridad máxima (-100).
 
     Descarta silenciosamente cualquier actualización (mensaje, callback, comando)
-    que provenga de un usuario no autorizado, evitando ejecución de lógica o consumo de cuotas.
+    que provenga de un usuario no autorizado o mensajes obsoletos tras un reinicio.
     """
     allowed_id: int = context.bot_data.get("allowed_user_id", 0)
     user = update.effective_user
@@ -37,4 +38,19 @@ async def auth_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         # Detiene inmediatamente la propagación del update a cualquier otro handler
         raise ApplicationHandlerStop
 
-    # Si está autorizado, se permite continuar la cadena de handlers
+    # B5: Descartar ráfagas de mensajes obsoletos si el bot estuvo apagado mucho tiempo
+    msg = getattr(update, "effective_message", None)
+    msg_date = getattr(msg, "date", None)
+    if msg and isinstance(msg_date, datetime):
+        age_seconds = (datetime.now(timezone.utc) - msg_date).total_seconds()
+        if age_seconds > MAX_MESSAGE_AGE_SECONDS:
+            logger.info(
+                "Mensaje pendiente obsoleto ignorado (>10 min): id=%s fecha=%s (antigüedad: %.0f s)",
+                msg.message_id,
+                msg.date,
+                age_seconds,
+            )
+            raise ApplicationHandlerStop
+
+    # Si está autorizado y es reciente, se permite continuar la cadena de handlers
+

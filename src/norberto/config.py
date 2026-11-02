@@ -1,5 +1,4 @@
-"""Módulo de configuración centralizada de Norberto basado en Pydantic Settings."""
-
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -7,11 +6,35 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def get_project_root() -> Path:
+    """Devuelve la ruta absoluta al directorio raíz del repositorio de Norberto."""
+    return Path(__file__).resolve().parents[2]
+
+
+def get_config_path(filename: str) -> Path:
+    """Resuelve la ruta canónica de un archivo en config/ garantizando independencia del CWD."""
+    env_dir = os.getenv("NORBERTO_CONFIG_DIR")
+    if env_dir:
+        cand = Path(env_dir) / filename
+        if cand.exists():
+            return cand
+
+    repo_cand = get_project_root() / "config" / filename
+    if repo_cand.exists():
+        return repo_cand
+
+    cwd_cand = Path.cwd() / "config" / filename
+    if cwd_cand.exists():
+        return cwd_cand
+
+    return repo_cand
+
+
 class Settings(BaseSettings):
     """Configuración del sistema Norberto cargada desde variables de entorno y archivo .env."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(str(get_project_root() / ".env"), ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -55,7 +78,7 @@ class Settings(BaseSettings):
 
     # Persistencia & Memoria Conversacional
     database_path: Path = Field(
-        default=Path("norberto.db"),
+        default_factory=lambda: get_project_root() / "norberto.db",
         description="Ruta a la base de datos local SQLite",
     )
     memory_window_size: int = Field(

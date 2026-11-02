@@ -1,6 +1,7 @@
 """Punto de entrada principal para la ejecución de Norberto como daemon."""
 
 import logging
+import os
 import sys
 from pydantic import ValidationError
 
@@ -30,6 +31,8 @@ def setup_logging(log_level: str = "INFO") -> None:
 
 def main() -> None:
     """Función de arranque principal."""
+    # S3: Asegurar que cualquier fichero creado (DB, logs) solo sea legible por el usuario actual
+    os.umask(0o077)
     try:
         settings = get_settings()
     except ValidationError as err:
@@ -46,7 +49,7 @@ def main() -> None:
 
     # 1. Componentes de seguridad y MCP
     permission_gate = PermissionGate()
-    mcp_manager = MCPManager(settings=settings)
+    mcp_manager = MCPManager(settings=settings, permission_gate=permission_gate)
 
     # 2. Inicializar Proveedor LLM Agnóstico y Orquestador
     orchestrator = None
@@ -85,7 +88,8 @@ def main() -> None:
     )
 
     logger.info("Bot en escucha activa por Long Polling. Esperando mensajes...")
-    application.run_polling(drop_pending_updates=True)
+    # B5: Procesar actualizaciones pendientes recientes (los mensajes viejos >10m se descartan en auth_guard)
+    application.run_polling(drop_pending_updates=False)
 
 
 if __name__ == "__main__":

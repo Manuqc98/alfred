@@ -3,9 +3,9 @@
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
-from norberto.llm.types import ToolCall
+from norberto.llm.types import ToolCall, ToolResult
 from norberto.security.permissions import PermissionLevel
 
 
@@ -19,6 +19,8 @@ class PendingAction:
     session_id: str
     created_at: float = field(default_factory=time.time)
     step: int = 1  # 1: inicial, 2: confirmación destructiva final
+    completed_results: List[ToolResult] = field(default_factory=list)
+    remaining_calls: List[ToolCall] = field(default_factory=list)
 
 
 class ActionRegistry:
@@ -44,6 +46,8 @@ class ActionRegistry:
         tool_call: ToolCall,
         permission: PermissionLevel,
         session_id: str,
+        completed_results: Optional[List[ToolResult]] = None,
+        remaining_calls: Optional[List[ToolCall]] = None,
     ) -> PendingAction:
         """Registra una nueva acción y devuelve su objeto con ID único."""
         self._cleanup_expired()
@@ -53,6 +57,8 @@ class ActionRegistry:
             tool_call=tool_call,
             permission=permission,
             session_id=session_id,
+            completed_results=completed_results or [],
+            remaining_calls=remaining_calls or [],
         )
         self._actions[action_id] = action
         return action

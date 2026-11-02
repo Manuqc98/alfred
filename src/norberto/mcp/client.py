@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from norberto.config import Settings
+from norberto.config import Settings, get_config_path
 from norberto.llm.types import ToolSpec
 from norberto.system.obsidian import is_obsidian_running
 
@@ -32,9 +32,15 @@ def _expand_env_vars(val: str, env_source: Dict[str, str]) -> str:
 class MCPManager:
     """Gestiona conexiones stdio a servidores MCP, descubrimiento y llamada a herramientas."""
 
-    def __init__(self, settings: Settings, config_path: Optional[Path] = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        config_path: Optional[Path] = None,
+        permission_gate: Optional[Any] = None,
+    ) -> None:
         self.settings = settings
-        self.config_path = config_path or Path("config/mcp_servers.json")
+        self.config_path = config_path or get_config_path("mcp_servers.json")
+        self.permission_gate = permission_gate
         self._exit_stack: Optional[AsyncExitStack] = None
         self._sessions: Dict[str, ClientSession] = {}
         self._tools: Dict[str, ToolSpec] = {}
@@ -130,6 +136,12 @@ class MCPManager:
 
     async def call_tool(self, name: str, arguments: Dict[str, Any]) -> str:
         """Invoca una herramienta en el servidor MCP correspondiente y retorna el texto resultante."""
+        if self.permission_gate:
+            level = self.permission_gate.get_level(name)
+            if str(getattr(level, "value", level)).lower() == "deny":
+                logger.critical("Intento de ejecución bloqueado: '%s' tiene nivel DENY.", name)
+                raise PermissionError(f"Herramienta '{name}' denegada por política de seguridad.")
+
         server_name = self._tool_to_server.get(name)
         if not server_name or server_name not in self._sessions:
             raise ValueError(f"Herramienta '{name}' no disponible o su servidor no está conectado.")

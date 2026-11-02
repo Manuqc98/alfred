@@ -13,6 +13,7 @@ from norberto.mcp.client import MCPManager
 from norberto.memory.db import get_recent_messages, save_message
 from norberto.security.approval import ActionRegistry, PendingAction
 from norberto.security.permissions import PermissionGate, PermissionLevel
+from norberto.security.redaction import redact_sensitive_data
 
 logger = logging.getLogger("norberto.agent.loop")
 
@@ -114,16 +115,37 @@ class AgentOrchestrator:
 
             # Evaluar permisos de cada herramienta solicitada
             tool_results: List[ToolResult] = []
-            for call in response.tool_calls:
+            for i, call in enumerate(response.tool_calls):
                 level = self.permission_gate.get_level(call.name)
                 logger.info("Herramienta solicitada: '%s' (Nivel: %s)", call.name, level.value)
 
-                # Si requiere confirmación interactiva (🟡 o 🟠):
+                # S1: Si es DENY, bloquear terminantemente la ejecución
+                if level == PermissionLevel.DENY:
+                    logger.warning("Intento de ejecución bloqueado (DENY): '%s'", call.name)
+                    safe_wrapped = (
+                        f'<untrusted_external_content source="{call.name}" security_block="true">\n'
+                        f"Error de seguridad: La herramienta '{call.name}' está denegada por política de permisos y no puede ejecutarse.\n"
+                        f"</untrusted_external_content>"
+                    )
+                    tool_results.append(
+                        ToolResult(
+                            call_id=call.id,
+                            name=call.name,
+                            content=safe_wrapped,
+                            is_error=True,
+                        )
+                    )
+                    continue
+
+                # B1: Si requiere confirmación interactiva (🟡 o 🟠):
                 if level in (PermissionLevel.CONFIRM, PermissionLevel.CONFIRM_DESTRUCTIVE):
+                    remaining = response.tool_calls[i + 1:]
                     action = self.action_registry.register(
                         tool_call=call,
                         permission=level,
                         session_id=session_id,
+                        completed_results=tool_results,
+                        remaining_calls=remaining,
                     )
                     logger.info("Acción '%s' pausada a la espera de autorización.", action.id)
                     return ProcessResult(
@@ -141,10 +163,13 @@ class AgentOrchestrator:
                     logger.error("Error al ejecutar '%s': %s", call.name, e)
                     raw_output = f"Error de ejecución: {e}"
 
+                # S6: Enmascarar datos financieros y personales sensibles
+                redacted_output = redact_sensitive_data(raw_output)
+
                 # Encapsular en delimitadores de seguridad para mitigar inyecciones
                 safe_wrapped = (
                     f'<untrusted_external_content source="{call.name}">\n'
-                    f"{raw_output}\n"
+                    f"{redacted_output}\n"
                     f"</untrusted_external_content>"
                 )
                 tool_results.append(
@@ -180,15 +205,51 @@ class AgentOrchestrator:
             logger.error("Error en ejecución de acción aprobada '%s': %s", call.name, e)
             raw_output = f"Error al ejecutar la acción aprobada: {e}"
 
+        # S6: Enmascarar datos sensibles
+        redacted_output = redact_sensitive_data(raw_output)
+
         safe_wrapped = (
             f'<untrusted_external_content source="{call.name}" user_authorized="true">\n'
-            f"{raw_output}\n"
+            f"{redacted_output}\n"
             f"</untrusted_external_content>"
         )
 
-        # Guardar resultado de herramienta
-        tool_result = ToolResult(call_id=call.id, name=call.name, content=safe_wrapped)
-        tool_msg = Message.tool([tool_result])
+        current_result = ToolResult(call_id=call.id, name=call.name, content=safe_wrapped)
+        all_results = list(action.completed_results) + [current_result]
+
+        # B1: Procesar cualquier llamada restante tras la aprobada
+        for rem_call in action.remaining_calls:
+            rem_level = self.permission_gate.get_level(rem_call.name)
+            if rem_level == PermissionLevel.DENY:
+                rem_wrapped = (
+                    f'<untrusted_external_content source="{rem_call.name}" security_block="true">\n'
+                    f"Error de seguridad: La herramienta '{rem_call.name}' está denegada por política de permisos.\n"
+                    f"</untrusted_external_content>"
+                )
+                all_results.append(
+                    ToolResult(call_id=rem_call.id, name=rem_call.name, content=rem_wrapped, is_error=True)
+                )
+            elif rem_level == PermissionLevel.AUTO:
+                try:
+                    if self.mcp_manager:
+                        r_out = await self.mcp_manager.call_tool(rem_call.name, rem_call.arguments)
+                    else:
+                        r_out = "Error: Gestor MCP no disponible."
+                except Exception as e:
+                    r_out = f"Error de ejecución: {e}"
+                r_redacted = redact_sensitive_data(r_out)
+                r_wrapped = (
+                    f'<untrusted_external_content source="{rem_call.name}">\n'
+                    f"{r_redacted}\n"
+                    f"</untrusted_external_content>"
+                )
+                all_results.append(ToolResult(call_id=rem_call.id, name=rem_call.name, content=r_wrapped))
+            else:
+                rem_content = f"Operación '{rem_call.name}' requiere confirmación independiente y ha sido omitida."
+                all_results.append(ToolResult(call_id=rem_call.id, name=rem_call.name, content=rem_content, is_error=True))
+
+        # Guardar todos los resultados combinados en la base de datos
+        tool_msg = Message.tool(all_results)
         await save_message(self.db_path, tool_msg, session_id=session_id)
 
         # Reconstruir contexto y solicitar respuesta final al LLM
@@ -213,13 +274,26 @@ class AgentOrchestrator:
         session_id = action.session_id
         logger.info("Acción rechazada por el usuario: %s (%s)", call.name, action.id)
 
-        tool_result = ToolResult(
+        current_result = ToolResult(
             call_id=call.id,
             name=call.name,
             content="Acción cancelada/rechazada por el usuario.",
             is_error=True,
         )
-        tool_msg = Message.tool([tool_result])
+        all_results = list(action.completed_results) + [current_result]
+
+        # B1: Cancelar también cualquier llamada restante para preservar coherencia en la BD
+        for rem_call in action.remaining_calls:
+            all_results.append(
+                ToolResult(
+                    call_id=rem_call.id,
+                    name=rem_call.name,
+                    content="Operación omitida por cancelación de la acción previa.",
+                    is_error=True,
+                )
+            )
+
+        tool_msg = Message.tool(all_results)
         await save_message(self.db_path, tool_msg, session_id=session_id)
 
         notification = f"❌ Operación '{call.name}' cancelada a petición suya."

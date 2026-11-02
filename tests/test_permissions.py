@@ -64,3 +64,16 @@ def test_default_permissions_file():
         assert gate.get_level("hevy_regenerate_dashboards") == PermissionLevel.CONFIRM
         assert gate.get_level("vault_write_note") == PermissionLevel.CONFIRM
         assert gate.get_level("broker_live_login") == PermissionLevel.DENY
+
+
+def test_permission_gate_fail_closed_on_missing_file(tmp_path):
+    """S2: Si el archivo permissions.yaml no existe, se deniegan todas las herramientas (fail-closed)."""
+    non_existent = tmp_path / "does_not_exist.yaml"
+    gate = PermissionGate(config_path=non_existent)
+
+    # Debe retornar DENY para cualquier herramienta
+    assert gate.get_level("vault_search") == PermissionLevel.DENY
+    assert gate.get_level("vault_write_note") == PermissionLevel.DENY
+    assert gate.get_level("cualquier_cosa") == PermissionLevel.DENY
+    assert gate.filter_tools_for_llm([ToolSpec(name="vault_search", description="", parameters={})]) == []
+

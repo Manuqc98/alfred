@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 import yaml
 
+from norberto.config import get_config_path
 from norberto.llm.types import ToolSpec
 
 logger = logging.getLogger("norberto.security.permissions")
@@ -24,18 +25,21 @@ class PermissionGate:
     """Motor de validación de permisos basado en config/permissions.yaml."""
 
     def __init__(self, config_path: Optional[Path] = None) -> None:
-        self.config_path = config_path or Path("config/permissions.yaml")
+        self.config_path = config_path or get_config_path("permissions.yaml")
         self._rules: Dict[str, PermissionLevel] = {}
+        self._is_loaded: bool = False
         self.reload()
 
     def reload(self) -> None:
         """Carga o recarga las reglas desde el archivo YAML."""
         if not self.config_path.exists():
-            logger.warning(
-                "No se encontró '%s'. Se aplicará CONFIRM por defecto a todas las herramientas.",
+            logger.error(
+                "CRÍTICO: No se encontró el archivo de permisos '%s'. "
+                "Política fail-closed activada: todas las herramientas quedan bloqueadas (DENY).",
                 self.config_path,
             )
             self._rules = {}
+            self._is_loaded = False
             return
 
         try:
@@ -47,13 +51,21 @@ class PermissionGate:
                 for name, level in raw_tools.items()
                 if level.lower() in [p.value for p in PermissionLevel]
             }
-            logger.info("Permission Gate cargado con %d reglas configuradas.", len(self._rules))
+            self._is_loaded = True
+            logger.info("Permission Gate cargado con %d reglas configuradas desde '%s'.", len(self._rules), self.config_path)
         except Exception as e:
-            logger.error("Error al parsear '%s': %s", self.config_path, e)
+            logger.error("Error al parsear '%s': %s. Activando fail-closed.", self.config_path, e)
             self._rules = {}
+            self._is_loaded = False
 
     def get_level(self, tool_name: str) -> PermissionLevel:
-        """Devuelve el nivel de permiso de una herramienta (fail-safe: CONFIRM por defecto)."""
+        """Devuelve el nivel de permiso de una herramienta.
+        
+        Si el archivo de permisos no se pudo cargar, actúa en modo fail-closed (DENY).
+        Si el archivo cargó pero la herramienta no está listada, aplica CONFIRM por defecto.
+        """
+        if not self._is_loaded:
+            return PermissionLevel.DENY
         return self._rules.get(tool_name, PermissionLevel.CONFIRM)
 
     def is_allowed_for_llm(self, tool_name: str) -> bool:
