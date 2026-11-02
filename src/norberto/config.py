@@ -91,9 +91,13 @@ class Settings(BaseSettings):
         description="Nivel de logging (DEBUG, INFO, WARNING, ERROR)",
     )
 
-    # Audio & Whisper
+    # Audio & Transcripción
+    voice_transcriber: str = Field(
+        default="whisper",
+        description="Motor de transcripción: 'whisper' (local) o 'gemini' (API nube)",
+    )
     whisper_model: str = Field(
-        default="base",
+        default="small",
         description="Modelo de Faster-Whisper ('tiny', 'base', 'small', 'medium')",
     )
     whisper_device: str = Field(

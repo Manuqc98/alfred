@@ -12,7 +12,7 @@ from norberto.gateway.bot import create_bot_application
 from norberto.llm.factory import get_llm_provider
 from norberto.mcp.client import MCPManager
 from norberto.security.permissions import PermissionGate
-from norberto.voice.transcriber import WhisperTranscriber
+from norberto.voice.transcriber import create_transcriber
 
 
 def setup_logging(log_level: str = "INFO") -> None:
@@ -76,12 +76,8 @@ def main() -> None:
             e,
         )
 
-    # 3. Inicializar Transcriptor de Voz Faster-Whisper
-    transcriber = WhisperTranscriber(
-        model_name=settings.whisper_model,
-        device=settings.whisper_device,
-        compute_type=settings.whisper_compute_type,
-    )
+    # 3. Inicializar Transcriptor de Voz (Whisper local o Gemini multimodal)
+    transcriber = create_transcriber(settings)
 
     # 4. Construir y arrancar aplicación de Telegram (gestiona lifecycle de DB y MCP en post_init)
     application = create_bot_application(

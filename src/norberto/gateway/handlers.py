@@ -409,12 +409,6 @@ async def voice_message_handler(
                 session_id=session_id,
             )
 
-            # Notificar transcripción
-            await update.message.reply_text(
-                f'🗣️ <i>"{transcription}"</i>',
-                parse_mode=ParseMode.HTML,
-            )
-
             if result.requires_approval:
                 if result.text:
                     await send_safe_reply(update, result.text)

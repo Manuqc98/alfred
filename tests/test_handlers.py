@@ -133,3 +133,45 @@ async def test_shutdown_command_and_cancel():
     cb_update.callback_query.edit_message_text.assert_called_once()
     args, _ = cb_update.callback_query.edit_message_text.call_args
     assert "Apagado cancelado" in args[0]
+
+
+@pytest.mark.asyncio
+async def test_voice_message_handler_no_transcription_reply():
+    """Verifica que al recibir una nota de voz se responda directamente sin enviar la transcripción previa."""
+    from norberto.agent.loop import ProcessResult
+    from norberto.gateway.handlers import voice_message_handler
+
+    update = MagicMock()
+    update.message.voice = MagicMock()
+    file_mock = MagicMock()
+    file_mock.download_to_drive = AsyncMock()
+    update.message.voice.get_file = AsyncMock(return_value=file_mock)
+    update.message.reply_text = AsyncMock()
+    update.effective_message = update.message
+    update.effective_chat.id = 12345
+    update.effective_user.id = 12345
+
+    context = MagicMock()
+    transcriber = MagicMock()
+    transcriber.transcribe = AsyncMock(return_value="Texto de prueba transcrito")
+    orchestrator = MagicMock()
+    orchestrator.process_user_message = AsyncMock(
+        return_value=ProcessResult(text="Respuesta directa del bot")
+    )
+
+    context.bot_data = {
+        "transcriber": transcriber,
+        "orchestrator": orchestrator,
+    }
+    context.bot.send_chat_action = AsyncMock()
+
+    await voice_message_handler(update, context)
+
+    orchestrator.process_user_message.assert_called_once_with(
+        text="🎤 [Nota de voz transcrita]: Texto de prueba transcrito",
+        session_id="12345",
+    )
+    # Debe enviar la respuesta y NUNCA el mensaje previo con la transcripción
+    sent_texts = [call.args[0] for call in update.message.reply_text.call_args_list]
+    assert any("Respuesta directa del bot" in t for t in sent_texts)
+    assert not any('🗣️ <i>"Texto de prueba transcrito"</i>' in t for t in sent_texts)

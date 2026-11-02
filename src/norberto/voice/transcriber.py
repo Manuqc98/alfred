@@ -1,10 +1,20 @@
-"""Módulo de transcripción local de notas de voz utilizando Faster-Whisper."""
+"""Módulo de transcripción de notas de voz (Faster-Whisper local y Gemini multimodal)."""
 
 import asyncio
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from norberto.config import Settings
 
 logger = logging.getLogger("norberto.voice.transcriber")
+
+DEFAULT_INITIAL_PROMPT: str = (
+    "Usuario, Alfred, Obsidian, vault, Segundo Cerebro, proyectos, contratos, notas, "
+    "reuniones, acuerdos, arquitectura, documentación, Hevy, gimnasio, entrenamiento, "
+    "finanzas, Telegram, Realme, Pixel, Google Calendar."
+)
 
 
 class WhisperTranscriber:
@@ -12,13 +22,15 @@ class WhisperTranscriber:
 
     def __init__(
         self,
-        model_name: str = "base",
+        model_name: str = "small",
         device: str = "auto",
         compute_type: str = "int8",
+        initial_prompt: Optional[str] = DEFAULT_INITIAL_PROMPT,
     ) -> None:
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
+        self.initial_prompt = initial_prompt
         self._model = None
         self._lock = asyncio.Lock()
 
@@ -94,6 +106,7 @@ class WhisperTranscriber:
                 language=language,
                 beam_size=5,
                 vad_filter=True,
+                initial_prompt=self.initial_prompt,
             )
             transcribed_text = " ".join(seg.text for seg in segments).strip()
             logger.info(
@@ -121,6 +134,7 @@ class WhisperTranscriber:
                 language=language,
                 beam_size=5,
                 vad_filter=True,
+                initial_prompt=self.initial_prompt,
             )
             transcribed_text = " ".join(seg.text for seg in segments).strip()
             logger.info(
@@ -140,3 +154,90 @@ class WhisperTranscriber:
         path_str = str(audio_path)
         async with self._lock:
             return await asyncio.to_thread(self._sync_transcribe, path_str, language)
+
+
+class GeminiTranscriber:
+    """Transcriptor multimodal basado en la API oficial de Google Gemini (gemini-2.5-flash)."""
+
+    def __init__(self, api_key: str, model_name: str = "gemini-2.5-flash") -> None:
+        self.api_key = api_key
+        self.model_name = model_name
+        self._client: Optional[object] = None
+
+    def _get_client(self):
+        if self._client is None:
+            from google import genai
+
+            self._client = genai.Client(api_key=self.api_key)
+        return self._client
+
+    def unload_model(self) -> None:
+        """Compatibilidad con interfaz de reposo profundo (no retiene pesos en memoria local)."""
+        pass
+
+    async def transcribe(
+        self,
+        audio_path: Path | str,
+        language: str = "es",
+    ) -> str:
+        """Transcribe un archivo de audio enviándolo de forma segura y directa a Gemini."""
+        path = Path(audio_path)
+        if not path.exists():
+            return ""
+
+        from google.genai import types
+
+        client = self._get_client()
+        suffix = path.suffix.lower()
+        if suffix in (".oga", ".ogg", ".opus"):
+            mime_type = "audio/ogg"
+        elif suffix == ".mp3":
+            mime_type = "audio/mp3"
+        else:
+            mime_type = "audio/wav"
+
+        audio_bytes = path.read_bytes()
+        part = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
+
+        prompt = (
+            "Transcribe el siguiente archivo de audio exactamente palabra por palabra en español. "
+            "Devuelve única y exclusivamente el texto transcrito de forma literal. "
+            "No incluyas comillas, ni preámbulos, ni etiquetas, ni notas explicativas. "
+            "Si el audio no contiene voz humana audible o está vacío, no devuelvas nada."
+        )
+
+        response = await asyncio.to_thread(
+            client.models.generate_content,
+            model=self.model_name,
+            contents=[part, prompt],
+        )
+
+        text = response.text.strip() if response.text else ""
+        logger.info(
+            "Audio transcrito con Gemini (%s caracteres, audio %d bytes).",
+            len(text),
+            len(audio_bytes),
+        )
+        return text
+
+
+def create_transcriber(
+    settings: "Settings",
+) -> WhisperTranscriber | GeminiTranscriber:
+    """Factoría para instanciar el transcriptor configurado ('whisper' o 'gemini')."""
+    provider = getattr(settings, "voice_transcriber", "whisper").lower()
+    if provider == "gemini":
+        api_key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else ""
+        logger.info("Inicializando GeminiTranscriber con modelo %s...", settings.llm_model)
+        return GeminiTranscriber(api_key=api_key, model_name=settings.llm_model)
+
+    logger.info(
+        "Inicializando WhisperTranscriber local (modelo '%s', device='%s')...",
+        settings.whisper_model,
+        settings.whisper_device,
+    )
+    return WhisperTranscriber(
+        model_name=settings.whisper_model,
+        device=settings.whisper_device,
+        compute_type=settings.whisper_compute_type,
+    )

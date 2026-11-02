@@ -73,3 +73,20 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
 - **Contexto**: Al invocar `/shutdown` desde Telegram, el bot emite una señal `SIGINT` para detener el bucle de eventos. Por defecto, las salidas por interrupción retornan códigos `1` o `130`, lo cual provocaba que systemd (con `Restart=on-failure`) relanzara el servicio creyendo que era una caída inesperada.
 - **Decisión**: Declarar `SuccessExitStatus=1 130 143` en `norberto.service`.
 - **Consecuencias**: El bot se apaga limpiamente al pedirlo desde Telegram y permanece detenido hasta que el usuario decida iniciarlo nuevamente.
+
+---
+
+## ADR-008: Transcripción Dual (Whisper con Domain Priming vs. Gemini Multimodal) y Consulta Proactiva del Vault
+
+- **Estado**: Aceptado.
+- **Contexto**:
+  1. El modelo Whisper `base` (~74M) cometía errores fonéticos en nombres propios españoles y términos clave (ej. "vault" transcrito como "baut").
+  2. Al enviar una nota de voz, el bot respondía con un mensaje intermedio con la transcripción antes de procesar el turno, generando ruido visual innecesario en Telegram.
+  3. El System Prompt carecía de una directriz explícita para obligar a consultar proactivamente el Obsidian Vault antes de responder a consultas sobre el contexto personal, laboral o proyectos del usuario.
+- **Decisión**:
+  1. Eliminar el mensaje de transcripción intermedia en `voice_message_handler`: el asistente responde directamente con la contestación elaborada.
+  2. Implementar `DEFAULT_INITIAL_PROMPT` en `WhisperTranscriber` con vocabulario específico del dominio del usuario y subir el modelo base por defecto a `small` (~244M).
+  3. Añadir `GeminiTranscriber` para permitir transcripción cloud directa y ultrarrápida mediante Gemini 2.5 Flash (gratuito en la cuota de API, cero consumo de CPU local) configurable vía `VOICE_TRANSCRIBER`.
+  4. Enriquecer el System Prompt con la **Regla de Oro de Consulta Proactiva**: búsqueda obligatoria en el Segundo Cerebro ante menciones de personas, empresas, acuerdos o notas, y resiliencia ante pequeñas discrepancias fonéticas de voz.
+- **Consecuencias**: Respuestas directas sin duplicar mensajes en Telegram, transcripciones con alta precisión en nombres propios y contextualización profunda inmediata consultando el vault antes de responder.
+

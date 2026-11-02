@@ -19,8 +19,9 @@ def test_settings_valid(monkeypatch):
     )
     assert settings.telegram_allowed_user_id == 987654321
     assert settings.log_level == "DEBUG"
-    assert settings.obsidian_port == 27124
     assert str(settings.vault_path) == "~/SegundoCerebro"
+    assert settings.voice_transcriber == "whisper"
+    assert settings.whisper_model == "small"
 
 
 def test_settings_missing_token(monkeypatch):

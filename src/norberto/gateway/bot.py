@@ -30,7 +30,7 @@ from norberto.gateway.handlers import (
 )
 from norberto.mcp.client import MCPManager
 from norberto.memory.db import init_db
-from norberto.voice.transcriber import WhisperTranscriber
+from norberto.voice.transcriber import GeminiTranscriber, WhisperTranscriber
 
 logger = logging.getLogger("norberto.gateway.bot")
 
@@ -38,7 +38,7 @@ logger = logging.getLogger("norberto.gateway.bot")
 def create_bot_application(
     settings: Settings,
     orchestrator: Optional[AgentOrchestrator] = None,
-    transcriber: Optional[WhisperTranscriber] = None,
+    transcriber: Optional[WhisperTranscriber | GeminiTranscriber] = None,
     mcp_manager: Optional[MCPManager] = None,
 ) -> Application:
     """Construye y configura la instancia de Application de python-telegram-bot."""

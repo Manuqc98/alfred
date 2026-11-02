@@ -15,3 +15,7 @@ def test_build_system_prompt_content():
 
     current_year = str(datetime.now().year)
     assert current_year in prompt
+    assert "Segundo Cerebro" in prompt
+    assert "Obsidian Vault" in prompt
+    assert "vault_search" in prompt
+    assert "REGLA DE ORO: Consulta Proactiva Obligatoria" in prompt
