@@ -94,14 +94,10 @@ def create_bot_application(
     application.add_handler(CallbackQueryHandler(callback_query_handler))
 
     # 4. Mensajes de Voz y Audio
-    application.add_handler(
-        MessageHandler(filters.VOICE | filters.AUDIO, voice_message_handler)
-    )
+    application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, voice_message_handler))
 
     # 5. Mensajes de Texto Libre
-    application.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, text_message_handler)
-    )
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message_handler))
 
     logger.info(
         "Aplicación de Telegram configurada con éxito. Usuario autorizado ID: %s",

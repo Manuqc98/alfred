@@ -3,6 +3,7 @@
 import logging
 import os
 import sys
+
 from pydantic import ValidationError
 
 from norberto.agent.loop import AgentOrchestrator
@@ -40,7 +41,10 @@ def main() -> None:
         for error in err.errors():
             campo = " -> ".join(str(loc) for loc in error["loc"])
             print(f"  • Variable requerida o inválida '{campo}': {error['msg']}", file=sys.stderr)
-        print("\n💡 Asegúrate de configurar las variables en tu archivo .env (ver .env.example).\n", file=sys.stderr)
+        print(
+            "\n💡 Asegúrate de configurar las variables en tu archivo .env (ver .env.example).\n",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     setup_logging(settings.log_level)

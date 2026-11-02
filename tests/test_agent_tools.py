@@ -1,12 +1,13 @@
 """Tests de integración para el orquestador con ejecución de herramientas y Permission Gate."""
 
 from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
 from norberto.agent.loop import AgentOrchestrator
 from norberto.config import Settings
 from norberto.llm.base import LLMProvider
-from norberto.llm.types import LLMResponse, Message, ToolCall, ToolSpec
+from norberto.llm.types import LLMResponse, ToolCall, ToolSpec
 from norberto.memory.db import init_db
 from norberto.security.approval import ActionRegistry
 from norberto.security.permissions import PermissionGate, PermissionLevel
@@ -211,9 +212,11 @@ async def test_agent_multi_tool_auto_and_confirm(tmp_path):
         @property
         def provider_name(self) -> str:
             return "mock"
+
         @property
         def model_name(self) -> str:
             return "mock"
+
         async def generate(self, messages, tools=None, options=None):
             # Si ya se procesaron los resultados de herramientas:
             if any(m.tool_results for m in messages):
@@ -253,6 +256,7 @@ async def test_agent_multi_tool_auto_and_confirm(tmp_path):
 def test_truncate_tool_output():
     """B3: Las salidas superiores al límite se truncan con un aviso explicativo."""
     from norberto.agent.loop import _truncate_output
+
     short_text = "Salida pequeña"
     assert _truncate_output(short_text, max_chars=100) == short_text
 
@@ -260,5 +264,3 @@ def test_truncate_tool_output():
     truncated = _truncate_output(long_text, max_chars=4000)
     assert len(truncated) < 5000
     assert "Truncado: 1000 caracteres omitidos" in truncated
-
-

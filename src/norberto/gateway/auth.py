@@ -1,6 +1,7 @@
-from datetime import datetime, timezone
 import logging
+from datetime import datetime, timezone
 from typing import Optional
+
 from telegram import Update
 from telegram.ext import ApplicationHandlerStop, ContextTypes
 
@@ -53,4 +54,3 @@ async def auth_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             raise ApplicationHandlerStop
 
     # Si está autorizado y es reciente, se permite continuar la cadena de handlers
-

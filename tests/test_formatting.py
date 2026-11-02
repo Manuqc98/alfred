@@ -72,7 +72,7 @@ def test_markdown_to_telegram_html_conversion():
 
     sample_md = (
         "### 🏋️ Rutinas en Hevy\n"
-        "* **\"Lunes — Fuerza\"**\n"
+        '* **"Lunes — Fuerza"**\n'
         "* Item con `codigo_inline` y [enlace](https://example.com)\n\n"
         "```python\n"
         "def test():\n"
@@ -87,15 +87,18 @@ def test_markdown_to_telegram_html_conversion():
     assert "###" not in html_out
 
     # 2. Negritas convertidas a <b>
-    assert "<b>\"Lunes — Fuerza\"</b>" in html_out
+    assert '<b>"Lunes — Fuerza"</b>' in html_out
     assert "**" not in html_out
 
     # 3. Viñetas convertidas a •
-    assert "• <b>\"Lunes — Fuerza\"</b>" in html_out
+    assert '• <b>"Lunes — Fuerza"</b>' in html_out
 
     # 4. Código inline y bloques protegidos y escapados
     assert "<code>codigo_inline</code>" in html_out
-    assert '<pre><code class="language-python">def test():\n    return 1 &lt; 2</code></pre>' in html_out
+    assert (
+        '<pre><code class="language-python">def test():\n    return 1 &lt; 2</code></pre>'
+        in html_out
+    )
 
     # 5. Enlaces HTML
     assert '<a href="https://example.com">enlace</a>' in html_out

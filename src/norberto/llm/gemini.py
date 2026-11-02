@@ -118,7 +118,7 @@ class GeminiProvider(LLMProvider):
                 types.FunctionDeclaration(
                     name=tool.name,
                     description=tool.description,
-                    parameters=params if params else None,
+                    parameters=params if params else None,  # type: ignore[arg-type]
                 )
             )
         return [types.Tool(function_declarations=declarations)]
@@ -171,7 +171,14 @@ class GeminiProvider(LLMProvider):
                 err_str = str(e)
                 is_transient = any(
                     code in err_str
-                    for code in ("429", "503", "ResourceExhausted", "ServiceUnavailable", "rate limit", "overloaded")
+                    for code in (
+                        "429",
+                        "503",
+                        "ResourceExhausted",
+                        "ServiceUnavailable",
+                        "rate limit",
+                        "overloaded",
+                    )
                 )
                 if is_transient and attempt < retries:
                     logger.warning(
@@ -208,7 +215,7 @@ class GeminiProvider(LLMProvider):
                         tool_calls.append(
                             ToolCall(
                                 id=call_id,
-                                name=call_name,
+                                name=call_name or "",
                                 arguments=call_args,
                             )
                         )

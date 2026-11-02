@@ -1,12 +1,11 @@
 """Tests para el orquestador conversacional del agente."""
 
-from unittest.mock import AsyncMock
 import pytest
 
 from norberto.agent.loop import AgentOrchestrator
 from norberto.config import Settings
 from norberto.llm.base import LLMProvider
-from norberto.llm.types import LLMResponse, Message, Role, Usage
+from norberto.llm.types import LLMResponse, Role, Usage
 from norberto.memory.db import get_recent_messages, init_db
 
 
@@ -60,7 +59,6 @@ async def test_agent_orchestrator_turn(tmp_path):
     # 2. Segundo turno (debe incluir el turno anterior en contexto)
     res2 = await orchestrator.process_user_message("¿Cómo estás?", session_id="user_1")
     assert res2.text == "Respuesta a: ¿Cómo estás?"
-
 
     messages_after = await get_recent_messages(db_file, session_id="user_1")
     assert len(messages_after) == 4

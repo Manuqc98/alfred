@@ -44,10 +44,7 @@ async def save_message(
     tool_calls_json: Optional[str] = None
     if message.tool_calls:
         tool_calls_json = json.dumps(
-            [
-                {"id": c.id, "name": c.name, "arguments": c.arguments}
-                for c in message.tool_calls
-            ],
+            [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in message.tool_calls],
             ensure_ascii=False,
         )
 
@@ -67,9 +64,7 @@ async def save_message(
         )
 
     provider_meta_json = (
-        json.dumps(message.provider_meta, ensure_ascii=False)
-        if message.provider_meta
-        else None
+        json.dumps(message.provider_meta, ensure_ascii=False) if message.provider_meta else None
     )
 
     created_at_iso = message.created_at.isoformat()
@@ -117,7 +112,7 @@ async def get_recent_messages(
         rows = await cursor.fetchall()
 
     # Revertir para orden cronológico ascendente (antiguos primero)
-    for row in reversed(rows):
+    for row in reversed(list(rows)):
         role = Role(row["role"])
         content = row["content"]
 
@@ -152,9 +147,7 @@ async def get_recent_messages(
             except Exception:
                 tool_results = None
 
-        provider_meta = (
-            json.loads(row["provider_meta"]) if row["provider_meta"] else None
-        )
+        provider_meta = json.loads(row["provider_meta"]) if row["provider_meta"] else None
 
         try:
             created_at = datetime.fromisoformat(row["created_at"])

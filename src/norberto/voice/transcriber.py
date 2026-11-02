@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from pathlib import Path
-from typing import Optional
 
 logger = logging.getLogger("norberto.voice.transcriber")
 
@@ -28,8 +27,8 @@ class WhisperTranscriber:
         if self._model is not None:
             return self._model
 
-        from faster_whisper import WhisperModel
         import numpy as np
+        from faster_whisper import WhisperModel
 
         target_device = self.device
         if target_device in ("auto", "cuda"):
@@ -72,12 +71,14 @@ class WhisperTranscriber:
     def unload_model(self) -> None:
         """Libera el modelo de Faster-Whisper de la memoria RAM y VRAM."""
         import gc
+
         if self._model is not None:
             del self._model
             self._model = None
             gc.collect()
             try:
                 import torch
+
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
             except ImportError:
@@ -108,11 +109,13 @@ class WhisperTranscriber:
                 e,
             )
             from faster_whisper import WhisperModel
+
             self._model = WhisperModel(
                 self.model_name,
                 device="cpu",
                 compute_type="int8",
             )
+            assert self._model is not None
             segments, info = self._model.transcribe(
                 audio_path,
                 language=language,

@@ -1,6 +1,7 @@
 """Tests para la capa LLM agnóstica y el adaptador GeminiProvider."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from pydantic import SecretStr
 

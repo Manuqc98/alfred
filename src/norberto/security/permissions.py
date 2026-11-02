@@ -4,6 +4,7 @@ import logging
 from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional
+
 import yaml
 
 from norberto.config import get_config_path
@@ -15,10 +16,10 @@ logger = logging.getLogger("norberto.security.permissions")
 class PermissionLevel(str, Enum):
     """Niveles de autorización para las herramientas del sistema."""
 
-    AUTO = "auto"                         # 🟢 Lectura libre sin confirmación
-    CONFIRM = "confirm"                   # 🟡 Mutaciones y syncs (1 toque)
+    AUTO = "auto"  # 🟢 Lectura libre sin confirmación
+    CONFIRM = "confirm"  # 🟡 Mutaciones y syncs (1 toque)
     CONFIRM_DESTRUCTIVE = "confirm_destructive"  # 🟠 Borrado irreversible (2 toques destacados)
-    DENY = "deny"                         # 🔴 Oculto y bloqueado para el LLM
+    DENY = "deny"  # 🔴 Oculto y bloqueado para el LLM
 
 
 class PermissionGate:
@@ -52,7 +53,11 @@ class PermissionGate:
                 if level.lower() in [p.value for p in PermissionLevel]
             }
             self._is_loaded = True
-            logger.info("Permission Gate cargado con %d reglas configuradas desde '%s'.", len(self._rules), self.config_path)
+            logger.info(
+                "Permission Gate cargado con %d reglas configuradas desde '%s'.",
+                len(self._rules),
+                self.config_path,
+            )
         except Exception as e:
             logger.error("Error al parsear '%s': %s. Activando fail-closed.", self.config_path, e)
             self._rules = {}
@@ -60,7 +65,7 @@ class PermissionGate:
 
     def get_level(self, tool_name: str) -> PermissionLevel:
         """Devuelve el nivel de permiso de una herramienta.
-        
+
         Si el archivo de permisos no se pudo cargar, actúa en modo fail-closed (DENY).
         Si el archivo cargó pero la herramienta no está listada, aplica CONFIRM por defecto.
         """

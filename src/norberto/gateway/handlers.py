@@ -6,12 +6,10 @@ import json
 import logging
 import os
 import signal
-import socket
 import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
 
 import psutil
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -51,8 +49,8 @@ def format_uptime(seconds: float) -> str:
 
 async def send_safe_reply(update: Update, text: str) -> None:
     """Envía un texto dividiéndolo en fragmentos si excede 4000 caracteres con formateo HTML nativo y fallback seguro."""
-    msg = update.message or (update.callback_query.message if update.callback_query else None)
-    if not msg:
+    msg = update.effective_message
+    if not msg or not hasattr(msg, "reply_text"):
         return
 
     # B4: Dividir en Markdown respetando párrafos antes de convertir a HTML para evitar etiquetas partidas
@@ -161,11 +159,17 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not obsidian_online:
         # Añadir botón interactivo para levantar Obsidian
         keyboard = [
-            [InlineKeyboardButton("🚀 Iniciar Obsidian en el escritorio", callback_data="start_obsidian")]
+            [
+                InlineKeyboardButton(
+                    "🚀 Iniciar Obsidian en el escritorio", callback_data="start_obsidian"
+                )
+            ]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
 
-    await update.message.reply_text(status_text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    await update.message.reply_text(
+        status_text, parse_mode=ParseMode.HTML, reply_markup=reply_markup
+    )
 
 
 async def sleep_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -260,8 +264,8 @@ async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 async def dispatch_approval_request(update: Update, action) -> None:
     """Genera el mensaje interactivo con inline keyboard para solicitar confirmación."""
-    msg = update.message or (update.callback_query.message if update.callback_query else None)
-    if not msg:
+    msg = update.effective_message
+    if not msg or not hasattr(msg, "reply_text"):
         return
 
     call = action.tool_call
@@ -279,7 +283,9 @@ async def dispatch_approval_request(update: Update, action) -> None:
         )
         keyboard = [
             [
-                InlineKeyboardButton("🗑️ Proceder al borrado", callback_data=f"destr_step1:{action.id}"),
+                InlineKeyboardButton(
+                    "🗑️ Proceder al borrado", callback_data=f"destr_step1:{action.id}"
+                ),
                 InlineKeyboardButton("❌ Cancelar", callback_data=f"reject:{action.id}"),
             ]
         ]
@@ -309,7 +315,12 @@ async def text_message_handler(
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
     """Handler para mensajes de texto libre enviados por el usuario."""
-    if not update.message or not update.message.text:
+    if (
+        not update.message
+        or not update.message.text
+        or not update.effective_chat
+        or not update.effective_user
+    ):
         return
 
     orchestrator = context.bot_data.get("orchestrator")
@@ -342,9 +353,7 @@ async def text_message_handler(
 
     except Exception as e:
         logger.error("Error al procesar mensaje con el orquestador: %s", e, exc_info=True)
-        await update.message.reply_text(
-            f"⚠️ Ocurrió un error al procesar su solicitud: {e}"
-        )
+        await update.message.reply_text(f"⚠️ Ocurrió un error al procesar su solicitud: {e}")
 
 
 async def voice_message_handler(
@@ -352,7 +361,7 @@ async def voice_message_handler(
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
     """Handler para notas de voz o archivos de audio enviados por el usuario."""
-    if not update.message:
+    if not update.message or not update.effective_chat or not update.effective_user:
         return
 
     voice = update.message.voice or update.message.audio
@@ -363,9 +372,7 @@ async def voice_message_handler(
     orchestrator = context.bot_data.get("orchestrator")
 
     if not transcriber:
-        await update.message.reply_text(
-            "⚠️ El transcriptor de voz local no está habilitado."
-        )
+        await update.message.reply_text("⚠️ El transcriptor de voz local no está habilitado.")
         return
 
     chat_id = update.effective_chat.id
@@ -404,7 +411,7 @@ async def voice_message_handler(
 
             # Notificar transcripción
             await update.message.reply_text(
-                f"🗣️ <i>\"{transcription}\"</i>",
+                f'🗣️ <i>"{transcription}"</i>',
                 parse_mode=ParseMode.HTML,
             )
 
@@ -416,15 +423,13 @@ async def voice_message_handler(
                 await send_safe_reply(update, result.text or "Entendido.")
         else:
             await update.message.reply_text(
-                f"🗣️ Transcripción:\n<i>\"{transcription}\"</i>",
+                f'🗣️ Transcripción:\n<i>"{transcription}"</i>',
                 parse_mode=ParseMode.HTML,
             )
 
     except Exception as e:
         logger.error("Error al procesar nota de voz: %s", e, exc_info=True)
-        await update.message.reply_text(
-            f"⚠️ Error al procesar la nota de voz: {e}"
-        )
+        await update.message.reply_text(f"⚠️ Error al procesar la nota de voz: {e}")
     finally:
         if tmp_path.exists():
             try:
@@ -509,7 +514,7 @@ async def callback_query_handler(
 
     if action_type == "reject":
         registry.pop(action_id)
-        notification = await orchestrator.reject_action(action)
+        await orchestrator.reject_action(action)
         await query.edit_message_text(
             f"❌ <b>Operación cancelada</b>\n<code>{action.tool_call.name}</code> no se ha ejecutado.",
             parse_mode=ParseMode.HTML,
@@ -534,7 +539,9 @@ async def callback_query_handler(
         )
         keyboard = [
             [
-                InlineKeyboardButton("⚠️ Confirmar borrado definitivo", callback_data=f"destr_step2:{action.id}"),
+                InlineKeyboardButton(
+                    "⚠️ Confirmar borrado definitivo", callback_data=f"destr_step2:{action.id}"
+                ),
                 InlineKeyboardButton("❌ Cancelar", callback_data=f"reject:{action.id}"),
             ]
         ]

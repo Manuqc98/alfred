@@ -16,22 +16,14 @@ _IBAN_REGEX: Pattern = re.compile(
 )
 
 # 2. Tarjetas de crédito / débito (16 dígitos en bloques de 4)
-_CARD_REGEX: Pattern = re.compile(
-    r"\b(?:\d{4}[\s\-]){3}(\d{4})\b"
-)
+_CARD_REGEX: Pattern = re.compile(r"\b(?:\d{4}[\s\-]){3}(\d{4})\b")
 
 # 3. Código Cuenta Cliente (CCC español: 20 dígitos en bloques 4-4-2-10)
-_CCC_REGEX: Pattern = re.compile(
-    r"\b\d{4}[\s\-]?\d{4}[\s\-]?\d{2}[\s\-]?\d{6}(\d{4})\b"
-)
+_CCC_REGEX: Pattern = re.compile(r"\b\d{4}[\s\-]?\d{4}[\s\-]?\d{2}[\s\-]?\d{6}(\d{4})\b")
 
 # 4. DNI / NIE Español
-_DNI_REGEX: Pattern = re.compile(
-    r"\b\d{8}[\s\-]?[A-Za-z]\b"
-)
-_NIE_REGEX: Pattern = re.compile(
-    r"\b[XYZxyz]\d{7}[\s\-]?[A-Za-z]\b"
-)
+_DNI_REGEX: Pattern = re.compile(r"\b\d{8}[\s\-]?[A-Za-z]\b")
+_NIE_REGEX: Pattern = re.compile(r"\b[XYZxyz]\d{7}[\s\-]?[A-Za-z]\b")
 
 
 def _mask_iban(match: re.Match) -> str:

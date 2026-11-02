@@ -35,7 +35,9 @@ def build_system_prompt(timezone_str: str = "Europe/Madrid") -> str:
     now = datetime.now(tz)
     dia_semana = DIAS_SEMANA[now.weekday()]
     mes = MESES[now.month - 1]
-    fecha_formateada = f"{dia_semana}, {now.day} de {mes} de {now.year} — {now.strftime('%H:%M:%S')}"
+    fecha_formateada = (
+        f"{dia_semana}, {now.day} de {mes} de {now.year} — {now.strftime('%H:%M:%S')}"
+    )
 
     return f"""Eres Norberto 🎩🤖, el asistente personal autónomo, ubicuo y proactivo del usuario.
 Operas como un daemon continuo en su máquina local Linux y te comunicas principalmente mediante Telegram.

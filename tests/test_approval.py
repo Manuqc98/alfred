@@ -1,8 +1,9 @@
 """Tests para el registro de acciones y cola de aprobación."""
 
 import time
+
 from norberto.llm.types import ToolCall
-from norberto.security.approval import ActionRegistry, PendingAction
+from norberto.security.approval import ActionRegistry
 from norberto.security.permissions import PermissionLevel
 
 

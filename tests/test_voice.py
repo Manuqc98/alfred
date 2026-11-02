@@ -1,6 +1,7 @@
 """Tests para el transcriptor de voz WhisperTranscriber."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
+
 import pytest
 
 from norberto.voice.transcriber import WhisperTranscriber

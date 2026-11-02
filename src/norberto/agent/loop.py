@@ -8,7 +8,7 @@ from typing import List, Optional
 from norberto.agent.prompt import build_system_prompt
 from norberto.config import Settings
 from norberto.llm.base import LLMProvider
-from norberto.llm.types import Message, ToolCall, ToolResult
+from norberto.llm.types import Message, ToolResult
 from norberto.mcp.client import MCPManager
 from norberto.memory.db import get_recent_messages, save_message
 from norberto.security.approval import ActionRegistry, PendingAction
@@ -149,7 +149,7 @@ class AgentOrchestrator:
 
                 # B1: Si requiere confirmación interactiva (🟡 o 🟠):
                 if level in (PermissionLevel.CONFIRM, PermissionLevel.CONFIRM_DESTRUCTIVE):
-                    remaining = response.tool_calls[i + 1:]
+                    remaining = response.tool_calls[i + 1 :]
                     action = self.action_registry.register(
                         tool_call=call,
                         permission=level,
@@ -198,7 +198,9 @@ class AgentOrchestrator:
 
         # Si supera el número de iteraciones máximas:
         fallback_reply = "He completado las consultas pero alcancé el límite de pasos operativos."
-        await save_message(self.db_path, Message.assistant(text=fallback_reply), session_id=session_id)
+        await save_message(
+            self.db_path, Message.assistant(text=fallback_reply), session_id=session_id
+        )
         return ProcessResult(text=fallback_reply)
 
     async def execute_approved_action(self, action: PendingAction) -> str:
@@ -239,7 +241,9 @@ class AgentOrchestrator:
                     f"</untrusted_external_content>"
                 )
                 all_results.append(
-                    ToolResult(call_id=rem_call.id, name=rem_call.name, content=rem_wrapped, is_error=True)
+                    ToolResult(
+                        call_id=rem_call.id, name=rem_call.name, content=rem_wrapped, is_error=True
+                    )
                 )
             elif rem_level == PermissionLevel.AUTO:
                 try:
@@ -255,10 +259,16 @@ class AgentOrchestrator:
                     f"{r_redacted}\n"
                     f"</untrusted_external_content>"
                 )
-                all_results.append(ToolResult(call_id=rem_call.id, name=rem_call.name, content=r_wrapped))
+                all_results.append(
+                    ToolResult(call_id=rem_call.id, name=rem_call.name, content=r_wrapped)
+                )
             else:
                 rem_content = f"Operación '{rem_call.name}' requiere confirmación independiente y ha sido omitida."
-                all_results.append(ToolResult(call_id=rem_call.id, name=rem_call.name, content=rem_content, is_error=True))
+                all_results.append(
+                    ToolResult(
+                        call_id=rem_call.id, name=rem_call.name, content=rem_content, is_error=True
+                    )
+                )
 
         # Guardar todos los resultados combinados en la base de datos
         tool_msg = Message.tool(all_results)
@@ -309,5 +319,7 @@ class AgentOrchestrator:
         await save_message(self.db_path, tool_msg, session_id=session_id)
 
         notification = f"❌ Operación '{call.name}' cancelada a petición suya."
-        await save_message(self.db_path, Message.assistant(text=notification), session_id=session_id)
+        await save_message(
+            self.db_path, Message.assistant(text=notification), session_id=session_id
+        )
         return notification

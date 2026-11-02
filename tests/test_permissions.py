@@ -1,6 +1,5 @@
 """Tests para el motor de permisos y Permission Gate."""
 
-import pytest
 from norberto.llm.types import ToolSpec
 from norberto.security.permissions import PermissionGate, PermissionLevel
 
@@ -56,6 +55,7 @@ tools:
 def test_default_permissions_file():
     """Verifica la configuración real en config/permissions.yaml."""
     from pathlib import Path
+
     default_config = Path("config/permissions.yaml")
     if default_config.exists():
         gate = PermissionGate(config_path=default_config)
@@ -75,5 +75,7 @@ def test_permission_gate_fail_closed_on_missing_file(tmp_path):
     assert gate.get_level("vault_search") == PermissionLevel.DENY
     assert gate.get_level("vault_write_note") == PermissionLevel.DENY
     assert gate.get_level("cualquier_cosa") == PermissionLevel.DENY
-    assert gate.filter_tools_for_llm([ToolSpec(name="vault_search", description="", parameters={})]) == []
-
+    assert (
+        gate.filter_tools_for_llm([ToolSpec(name="vault_search", description="", parameters={})])
+        == []
+    )

@@ -4,7 +4,6 @@ import asyncio
 import logging
 import os
 import socket
-from typing import Optional
 
 logger = logging.getLogger("norberto.system.obsidian")
 
@@ -31,7 +30,7 @@ async def start_obsidian(display: str = ":0", wait_timeout: float = 10.0) -> boo
     logger.info("Iniciando Obsidian mediante Flatpak en DISPLAY=%s...", env.get("DISPLAY"))
     try:
         # Lanzar proceso en segundo plano desacoplado
-        proc = await asyncio.create_subprocess_exec(
+        await asyncio.create_subprocess_exec(
             "flatpak",
             "run",
             "md.obsidian.Obsidian",

@@ -2,6 +2,7 @@
 
 import pytest
 from pydantic import ValidationError
+
 from norberto.config import Settings
 
 
@@ -12,7 +13,10 @@ def test_settings_valid(monkeypatch):
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
 
     settings = Settings(_env_file=None)
-    assert settings.telegram_bot_token.get_secret_value() == "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+    assert (
+        settings.telegram_bot_token.get_secret_value()
+        == "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+    )
     assert settings.telegram_allowed_user_id == 987654321
     assert settings.log_level == "DEBUG"
     assert settings.obsidian_port == 27124
@@ -37,4 +41,3 @@ def test_settings_missing_user_id(monkeypatch):
     with pytest.raises(ValidationError) as exc_info:
         Settings(_env_file=None)
     assert "telegram_allowed_user_id" in str(exc_info.value)
-

@@ -1,8 +1,9 @@
 """Tests para los handlers de comandos básicos."""
 
-import pytest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 from telegram.constants import ParseMode
 
 from norberto.gateway.handlers import (
@@ -25,7 +26,6 @@ def test_format_uptime():
 def test_check_port_open_invalid():
     """Un puerto local cerrado debe retornar False rápidamente sin colgarse."""
     assert is_obsidian_running(port=59999, timeout=0.1) is False
-
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 """Tests para la memoria persistente en SQLite."""
 
 import pytest
+
 from norberto.llm.types import Message, Role, ToolCall, ToolResult
 from norberto.memory.db import clear_history, get_recent_messages, init_db, save_message
 

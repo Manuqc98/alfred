@@ -1,7 +1,8 @@
 """Tests para el middleware de autorización Zero-Trust."""
 
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
 from telegram.ext import ApplicationHandlerStop
 
 from norberto.gateway.auth import auth_guard, is_user_authorized
@@ -93,4 +94,3 @@ async def test_auth_guard_processes_recent_messages():
 
     # No debe levantar ApplicationHandlerStop
     await auth_guard(update, context)
-
