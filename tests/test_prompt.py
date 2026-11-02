@@ -6,7 +6,7 @@ from norberto.agent.prompt import build_system_prompt
 def test_build_system_prompt_content():
     """Verifica que el System Prompt contenga la identidad, hora y directivas de seguridad."""
     prompt = build_system_prompt()
-    assert "Norberto" in prompt
+    assert "Alfred" in prompt
     assert "Europe/Madrid" in prompt
     assert "untrusted_external_content" in prompt
     assert "mayordomo digital / JARVIS" in prompt

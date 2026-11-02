@@ -134,32 +134,31 @@ Para configurar la apariencia oficial de Norberto en Telegram a través de `@Bot
 
 ### 5.1. Nombre del Bot (`/setname`)
 ```text
-Norberto 🎩🤖
+Alfred 🎩🤖
 ```
 
 ### 5.2. Descripción del Chat (`/setdescription`)
 *Texto que visualiza el usuario en la pantalla inicial antes de pulsar "Iniciar" (máx. 512 caracteres):*
 ```text
-¡A sus órdenes! Soy Norberto 🎩🤖, tu asistente personal autónomo y proactivo en Linux.
+¡A sus órdenes! Soy Alfred 🎩🤖, tu asistente personal autónomo y proactivo en Linux (inspirado en Alfred Pennyworth, mayordomo de Batman).
 
 • 🌅 Morning Briefing diario con agenda y notas pendientes.
 • 🏋️ Seguimiento de entrenamientos y marcas en Hevy.
 • 📈 Control patrimonial y resúmenes semanales de inversión.
 • 🧠 Gestión de notas y capturas directas en tu Obsidian Vault.
 • 🎙️ Procesamiento local y privado de notas de voz.
-
-Seguridad Zero-Trust y ejecución 100% local.
+Seguridad Zero-Trust y ejecución local soberana.
 ```
 
 ### 5.3. Texto de Información / Bio (`/setabouttext`)
 *Texto breve mostrado en la ficha de perfil del bot (máx. 120 caracteres):*
 ```text
-Norberto 🎩🤖 | Asistente personal proactivo 24/7. Integrado con Obsidian, Hevy, Finanzas y Google Calendar.
+Alfred 🎩🤖 | Asistente personal proactivo 24/7. Integrado con Obsidian, Hevy, Finanzas, Google Calendar y Tasks.
 ```
 
 ### 5.4. Foto de Perfil / Avatar (`/setuserpic`)
-- Archivo generado en el proyecto: `assets/norberto_avatar.png`.
-- Diseño centrado con el busto de Norberto (mayordomo robótico elegante con esmoquin, pajarita y sombrero de copa con toques cian/ámbar).
+- Archivo generado en el proyecto: `assets/alfred_avatar.jpg` (o `assets/alfred_avatar.png`).
+- Diseño centrado con el busto de Alfred: mayordomo británico distinguido y sabio con esmoquin tradicional de 3 piezas y sutil monóculo HUD ámbar de alta tecnología.
 
 ### 5.5. Menú de Comandos (`/setcommands`)
 *Comandos a registrar en BotFather para el autocompletado en la interfaz:*

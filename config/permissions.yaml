@@ -40,9 +40,11 @@ tools:
   gcal_list_events: auto
   gcal_create_event: auto
   gcal_update_event: auto
+  gcal_delete_event: auto
   gtasks_list_tasks: auto
   gtasks_create_task: auto
   gtasks_update_task: auto
+  gtasks_delete_task: auto
 
   finance_get_summary: auto
   finance_list_positions: auto

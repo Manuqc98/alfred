@@ -1,10 +1,10 @@
 [project]
-name = "norberto"
+name = "alfred"
 version = "0.1.0"
-description = "Asistente personal proactivo, soberano y local con gateway de Telegram, Obsidian y MCP"
+description = "Alfred - Asistente personal proactivo, soberano y local con gateway de Telegram, Obsidian y MCP (inspirado en Alfred Pennyworth)"
 readme = "README.md"
 authors = [
-    { name = "Norberto Team" }
+    { name = "Alfred Team" }
 ]
 requires-python = ">=3.12"
 dependencies = [
@@ -24,6 +24,7 @@ dependencies = [
 ]
 
 [project.scripts]
+alfred = "norberto.main:main"
 norberto = "norberto.main:main"
 
 [build-system]

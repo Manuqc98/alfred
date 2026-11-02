@@ -1,4 +1,4 @@
-# 📚 Índice de Documentación de Norberto (Context Catalog)
+# 📚 Índice de Documentación de Alfred (antes Norberto) (Context Catalog)
 
 Este documento es el catálogo maestro de lectura progresiva (*Progressive Disclosure*) para agentes de IA y desarrolladores. Consulta la descripción de cada documento y abre únicamente aquel que corresponda a tu tarea.
 

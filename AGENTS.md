@@ -1,6 +1,6 @@
-# 🤖 Instrucciones para Agentes de IA en Norberto
+# 🤖 Instrucciones para Agentes de IA en Alfred (antes Norberto)
 
-Bienvenido al repositorio de **Norberto** 🎩🤖 — Asistente Personal Autónomo y Proactivo integrado con Telegram, Obsidian, Hevy y servidores MCP sobre Linux.
+Bienvenido al repositorio de **Alfred** 🎩🤖 — Asistente Personal Autónomo y Proactivo integrado con Telegram, Obsidian, Hevy y servidores MCP sobre Linux (inspirado en Alfred Pennyworth, mayordomo de Batman).
 
 ---
 
@@ -9,7 +9,7 @@ Bienvenido al repositorio de **Norberto** 🎩🤖 — Asistente Personal Autón
 - **Runtime**: Python 3.12+ en Linux (x86_64).
 - **Gestor de Paquetes Exclusivo**: `uv` (¡**Prohibido** usar `pip`, `poetry` o `conda` directamente!).
   - Instalación / Sincronización: `uv sync --all-groups`
-  - Ejecutar CLI: `uv run norberto`
+  - Ejecutar CLI: `uv run alfred` (o `uv run norberto`)
 - **Comandos de Verificación Canónicos** (ejecutar antes de cualquier commit):
   - **Tests**: `uv run pytest -v`
   - **Linter**: `uv run ruff check`

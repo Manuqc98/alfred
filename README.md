@@ -1,8 +1,8 @@
-# Norberto 🎩🤖
+# Alfred (antes Norberto) 🎩🤖
 
-> **Asistente personal proactivo, ubicuo y autónomo (estilo JARVIS) vía Telegram.**
+> **Asistente personal proactivo, ubicuo y autónomo (inspirado en Alfred Pennyworth, mayordomo de Batman) vía Telegram.**
 
-Norberto es un agente personal diseñado para operar de forma continua como un servicio autónomo en segundo plano sobre tu PC local con Linux. A diferencia de un asistente reactivo de chat clásico, Norberto combina **mensajería instantánea (Telegram por Long Polling)**, **ejecución segura de herramientas (54 herramientas MCP y scripts locales)**, **memoria persistente de amplio contexto (50-100 turnos)** y un **motor proactivo basado en eventos y cron** para anticiparse a necesidades, enviar briefings matutinos, resúmenes financieros semanales y gestionar la vida digital sin necesidad de intervención manual constante.
+Alfred es un agente personal diseñado para operar de forma continua como un servicio autónomo en segundo plano sobre tu PC local con Linux. A diferencia de un asistente reactivo de chat clásico, Alfred combina **mensajería instantánea (Telegram por Long Polling)**, **ejecución segura de herramientas (herramientas MCP y scripts locales)**, **memoria persistente de amplio contexto** y un **motor proactivo basado en eventos y cron** para anticiparse a necesidades, enviar briefings matutinos, resúmenes financieros semanales y gestionar la vida digital sin necesidad de intervención manual constante.
 
 ---
 
