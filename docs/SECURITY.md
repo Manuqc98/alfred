@@ -45,7 +45,7 @@ Herramientas que crean o modifican notas, crean eventos o realizan sincronizacio
 - **Obsidian / Vault:** `vault_write_note`, `vault_convert_to_markdown`, `obsidian_append_content`, `obsidian_patch_content`, `obsidian_put_content`, `obsidian_open_in_ui`.
 - **Agenda:** `gcal_create_event`.
 - **Gimnasio:** `hevy_create_routine`, `hevy_sync`, `hevy_sync_incremental`, `hevy_regenerate_dashboards`.
-- **Finanzas y Sincronizaciones:** `finance_sync`, `broker_live_sync`, `ibkr_sync`, `openbanking_sync`, `books_sync`, `letterboxd_sync`.
+- **Finanzas y Sincronizaciones:** `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync`, `books_sync`, `letterboxd_sync`.
 - **Conversión:** `markitdown.convert_to_markdown`.
 
 > **Flujo:** Norberto genera un teclado inline con los argumentos exactos (ruta, diff o parámetros) y botones:
@@ -64,7 +64,7 @@ Herramientas que borran ficheros o registros irreversibles:
 Herramientas de administración sensible o autenticación que **jamás se exponen al LLM**:
 - `obsidian_execute_command` (evita ejecución de comandos arbitrarios en la interfaz de Obsidian).
 - `broker_live_login` (flujos interactivos de login/2FA que no deben transitar por prompts).
-- `ibkr_configure` (gestión de tokens y credenciales de broker fuera de prompts).
+- `broker_configure` (gestión de tokens y credenciales de broker fuera de prompts).
 
 ---
 

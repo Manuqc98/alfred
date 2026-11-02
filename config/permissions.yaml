@@ -70,7 +70,7 @@ tools:
 
   finance_sync: confirm
   broker_live_sync: confirm
-  ibkr_sync: confirm
+  broker_sync: confirm
   openbanking_sync: confirm
   books_sync: confirm
   letterboxd_sync: confirm
@@ -88,4 +88,4 @@ tools:
   # ----------------------------------------
   obsidian_execute_command: deny
   broker_live_login: deny
-  ibkr_configure: deny
+  broker_configure: deny

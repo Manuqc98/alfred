@@ -140,10 +140,10 @@ Norberto dispone de dos vías complementarias para interactuar con tu Segundo Ce
 - `finance_list_positions()`: 🟢 Desglose de posiciones actuales con ticker, ISIN, títulos y valor de mercado.
 - `finance_sync(force=False)`: 🟡 Procesa extractos y documentos financieros locales en la carpeta configurada y actualiza `finance.sqlite`.
 - `broker_live_sync()`: 🟡 Sincroniza la cartera en directo y efectivo de la plataforma de inversión asociada.
-- `ibkr_sync()`: 🟡 Descarga el último extracto de actividad oficial del broker configurado.
+- `broker_sync()`: 🟡 Descarga el último extracto de actividad oficial del broker configurado.
 - `openbanking_sync()`: 🟡 Sincroniza cuentas bancarias corrientes mediante PSD2 / Open Banking.
 - `broker_live_login(code, phone_no, pin)`: 🔴 **Bloqueado** (flujo de autenticación 2FA fuera de prompts).
-- `ibkr_configure(token, query_id)`: 🔴 **Bloqueado** (gestión de credenciales de broker fuera de prompts).
+- `broker_configure(token, query_id)`: 🔴 **Bloqueado** (gestión de credenciales de broker fuera de prompts).
 
 ### 4.5. Lectura, Cine y Conversión
 - `books_search(query, limit)` / `books_get_summary()`: 🟢 Consulta de biblioteca personal y listas de lectura.
