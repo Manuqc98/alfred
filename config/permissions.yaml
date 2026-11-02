@@ -48,6 +48,7 @@ tools:
   letterboxd_get_summary: auto
 
   web_search: auto
+  web_browse: auto
 
   # ----------------------------------------
   # 🟡 Mutaciones y Sincronizaciones (confirm)

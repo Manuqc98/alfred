@@ -152,6 +152,7 @@ Norberto dispone de dos vías complementarias para interactuar con tu Segundo Ce
 - `letterboxd_sync()`: 🟡 Sincronización de historial de Letterboxd.
 - `markitdown.convert_to_markdown(source)`: 🟡 Conversión de documentos (PDF, DOCX, XLSX, audio) a Markdown limpio.
 
-### 4.6. Búsqueda Web en Internet (`web_search`)
+### 4.6. Búsqueda y Navegación Web en Internet (`web_search`, `web_browse`)
 - `web_search(query, max_results=5)`: 🟢 Búsqueda en tiempo real en la web mediante DuckDuckGo / DDGS. Obtiene títulos, snippets y enlaces de fuentes públicas (GitHub, documentación de APIs, especificaciones técnicas, noticias, tiendas), sin requerir API keys de pago ni consumir cuotas externas.
+- `web_browse(url, selector=None, max_chars=4000)`: 🟢 Navegación real con Chromium headless mediante Playwright. Renderiza JavaScript y aplicaciones SPA, elimina etiquetas superfluas (scripts, estilos, SVG, nav, footer) y convierte el bloque principal (o el selector CSS indicado) en Markdown limpio y estructurado. Permite a Norberto leer y analizar el contenido completo de cualquier página web.
 
