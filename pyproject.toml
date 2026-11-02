@@ -11,6 +11,7 @@ dependencies = [
     "aiosqlite>=0.22.1",
     # av fijado en 14.2.0 debido a incompatibilidad de PyAV 19 (metadata_errors) con faster-whisper
     "av==14.2.0",
+    "ddgs>=9.16.1",
     "faster-whisper>=1.2.1",
     "google-genai>=2.34.0",
     # mcp >=2.3.0 requerido por soporte de input_schema en ToolSpec

@@ -151,3 +151,7 @@ Norberto dispone de dos vías complementarias para interactuar con tu Segundo Ce
 - `letterboxd_search(query)` / `letterboxd_get_summary()`: 🟢 Consulta de películas vistas y valoraciones.
 - `letterboxd_sync()`: 🟡 Sincronización de historial de Letterboxd.
 - `markitdown.convert_to_markdown(source)`: 🟡 Conversión de documentos (PDF, DOCX, XLSX, audio) a Markdown limpio.
+
+### 4.6. Búsqueda Web en Internet (`web_search`)
+- `web_search(query, max_results=5)`: 🟢 Búsqueda en tiempo real en la web mediante DuckDuckGo / DDGS. Obtiene títulos, snippets y enlaces de fuentes públicas (GitHub, documentación de APIs, especificaciones técnicas, noticias, tiendas), sin requerir API keys de pago ni consumir cuotas externas.
+
