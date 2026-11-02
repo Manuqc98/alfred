@@ -66,8 +66,11 @@ def test_default_permissions_file():
         assert gate.get_level("gcal_update_event") == PermissionLevel.AUTO
         assert gate.get_level("hevy_sync_incremental") == PermissionLevel.AUTO
         assert gate.get_level("hevy_regenerate_dashboards") == PermissionLevel.AUTO
+        assert gate.get_level("hevy_create_routine") == PermissionLevel.AUTO
+        assert gate.get_level("hevy_delete_routine") == PermissionLevel.AUTO
         assert gate.get_level("vault_write_note") == PermissionLevel.CONFIRM
         assert gate.get_level("broker_live_login") == PermissionLevel.DENY
+        assert gate.get_level("hevy_delete_account") == PermissionLevel.DENY
 
 
 def test_permission_gate_fail_closed_on_missing_file(tmp_path):

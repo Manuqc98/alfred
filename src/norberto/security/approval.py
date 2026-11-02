@@ -75,3 +75,11 @@ class ActionRegistry:
         """Extrae y elimina una acción una vez procesada."""
         self._cleanup_expired()
         return self._actions.pop(action_id, None)
+
+    def get_by_session(self, session_id: str) -> Optional[PendingAction]:
+        """Recupera la acción pendiente más reciente para una sesión específica."""
+        self._cleanup_expired()
+        for act in reversed(list(self._actions.values())):
+            if act.session_id == session_id:
+                return act
+        return None

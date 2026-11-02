@@ -56,12 +56,14 @@ tools:
   web_browse: auto
 
   # ----------------------------------------
-  # 🟢 Sincronizaciones de Datos (auto)
+  # 🟢 Sincronizaciones de Datos y Hevy (auto)
   # ----------------------------------------
   hevy_sync: auto
   hevy_sync_csv: auto
   hevy_sync_incremental: auto
   hevy_regenerate_dashboards: auto
+  hevy_create_routine: auto
+  hevy_delete_routine: auto
 
   finance_sync: auto
   broker_live_sync: auto
@@ -80,18 +82,17 @@ tools:
   obsidian_put_content: confirm
   obsidian_open_in_ui: confirm
 
-  hevy_create_routine: confirm
   convert_to_markdown: confirm
 
   # ----------------------------------------
   # 🟠 Acciones Destructivas (confirm_destructive)
   # ----------------------------------------
   obsidian_delete_file: confirm_destructive
-  hevy_delete_routine: confirm_destructive
 
   # ----------------------------------------
   # 🔴 Bloqueadas para el LLM (deny)
   # ----------------------------------------
   obsidian_execute_command: deny
+  hevy_delete_account: deny
   broker_live_login: deny
   broker_configure: deny

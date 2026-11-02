@@ -8,7 +8,7 @@ from typing import List, Optional
 from norberto.agent.prompt import build_system_prompt
 from norberto.config import Settings
 from norberto.llm.base import LLMProvider
-from norberto.llm.types import Message, Role, ToolResult
+from norberto.llm.types import Message, Role, ToolResult, ToolSpec
 from norberto.mcp.client import MCPManager
 from norberto.memory.db import get_recent_messages, save_message
 from norberto.security.approval import ActionRegistry, PendingAction
@@ -114,6 +114,21 @@ class AgentOrchestrator:
         messages_to_send = [Message.system(system_instruction)] + history + [user_msg]
 
         # 5. Bucle de razonamiento y ejecución de herramientas
+        return await self._run_tool_loop(
+            messages_to_send=messages_to_send,
+            available_tools=available_tools,
+            session_id=session_id,
+            active_tone=active_tone,
+        )
+
+    async def _run_tool_loop(
+        self,
+        messages_to_send: List[Message],
+        available_tools: List[ToolSpec],
+        session_id: str,
+        active_tone: str,
+    ) -> ProcessResult:
+        """Ejecuta el ciclo de razonamiento y despacho de herramientas hasta respuesta final o confirmación."""
         iterations = 0
         while iterations < self.max_tool_iterations:
             iterations += 1
@@ -300,7 +315,7 @@ class AgentOrchestrator:
         tool_msg = Message.tool(all_results)
         await save_message(self.db_path, tool_msg, session_id=session_id)
 
-        # Reconstruir contexto y solicitar respuesta final al LLM
+        # Reconstruir contexto y continuar el bucle con herramientas disponibles
         history = await get_recent_messages(
             self.db_path,
             limit=self.settings.memory_window_size,
@@ -310,12 +325,18 @@ class AgentOrchestrator:
         system_instruction = build_system_prompt(tone=active_tone)
         prompt_messages = [Message.system(system_instruction)] + history
 
-        response = await self.provider.generate(messages=prompt_messages, tools=None)
-        final_text = response.content or f"Acción '{call.name}' ejecutada con éxito."
+        available_tools = []
+        if self.mcp_manager:
+            all_tools = self.mcp_manager.get_tools()
+            available_tools = self.permission_gate.filter_tools_for_llm(all_tools)
 
-        assistant_msg = Message.assistant(text=final_text)
-        await save_message(self.db_path, assistant_msg, session_id=session_id)
-        return final_text
+        result = await self._run_tool_loop(
+            messages_to_send=prompt_messages,
+            available_tools=available_tools,
+            session_id=session_id,
+            active_tone=active_tone,
+        )
+        return result.text or f"Acción '{call.name}' ejecutada con éxito."
 
     async def reject_action(self, action: PendingAction) -> str:
         """Registra el rechazo de la acción por parte del usuario."""

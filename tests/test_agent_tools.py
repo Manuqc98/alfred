@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import SecretStr
 
 from norberto.agent.loop import AgentOrchestrator
 from norberto.config import Settings
@@ -375,3 +376,67 @@ async def test_execute_approved_action_preserves_tone(tmp_path):
     messages_sent = call_args["messages"]
     system_msg = messages_sent[0]
     assert "ejecutivo" in system_msg.content.lower()
+
+
+@pytest.mark.asyncio
+async def test_execute_approved_action_continues_multistep_loop(tmp_path):
+    """Verifica que tras aprobar una acción, el orquestador continúe el bucle y ejecute llamadas subsiguientes."""
+    db_file = tmp_path / "multistep_test.db"
+    await init_db(db_file)
+    settings = Settings(
+        telegram_bot_token=SecretStr("mock_token"),
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+    gate = MagicMock(spec=PermissionGate)
+    gate.filter_tools_for_llm.return_value = [
+        ToolSpec(name="vault_read_note", description="", parameters={})
+    ]
+    gate.get_level.side_effect = lambda name: (
+        PermissionLevel.AUTO if name == "vault_read_note" else PermissionLevel.CONFIRM
+    )
+
+    mcp_mock = AsyncMock(spec=MCPManager)
+    mcp_mock.get_tools.return_value = [
+        ToolSpec(name="vault_read_note", description="", parameters={})
+    ]
+    mcp_mock.call_tool = AsyncMock(side_effect=["Nota eliminada", "Contenido leído"])
+
+    provider = MagicMock(spec=LLMProvider)
+    provider.provider_name = "mock"
+    provider.model_name = "mock"
+
+    # Turno 1: LLM propone vault_read_note tras la acción aprobada
+    # Turno 2: LLM finaliza con texto
+    provider.generate = AsyncMock(
+        side_effect=[
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    ToolCall(
+                        id="c_step2", name="vault_read_note", arguments={"path": "01_Projects/x.md"}
+                    )
+                ],
+            ),
+            LLMResponse(content="Acción aprobada y nota leída con éxito."),
+        ]
+    )
+
+    orchestrator = AgentOrchestrator(
+        settings=settings,
+        provider=provider,
+        mcp_manager=mcp_mock,
+        permission_gate=gate,
+        db_path=db_file,
+    )
+
+    action = orchestrator.action_registry.register(
+        tool_call=ToolCall(id="c_step1", name="obsidian_delete_file", arguments={"path": "old.md"}),
+        permission=PermissionLevel.CONFIRM,
+        session_id="user_multistep",
+    )
+
+    final_text = await orchestrator.execute_approved_action(action)
+    assert "Acción aprobada y nota leída con éxito" in final_text
+    assert mcp_mock.call_tool.call_count == 2
+    assert provider.generate.call_count == 2

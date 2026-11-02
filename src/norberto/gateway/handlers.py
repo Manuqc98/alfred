@@ -566,6 +566,9 @@ async def callback_query_handler(
         )
         final_response = await orchestrator.execute_approved_action(action)
         await send_safe_reply(update, final_response)
+        new_pending = registry.get_by_session(action.session_id)
+        if new_pending:
+            await dispatch_approval_request(update, new_pending)
 
     elif action_type == "destr_step1":
         # Segundo paso de confirmación destructiva
