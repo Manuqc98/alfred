@@ -101,10 +101,43 @@ El motor proactivo (`APScheduler`) opera bajo una restricción de seguridad adic
 
 ## 5. Auditoría y Logs de Seguridad
 
-Toda invocación a herramientas y decisión de confirmación queda registrada en la tabla `tool_audit_log` de la base de datos local `norberto.db`:
-- Marca temporal ISO 8601.
+Toda invocación a herramientas y decisión de confirmación queda registrada en la memoria conversacional y trazas estructuradas:
 - Nombre de la herramienta y argumentos serializados.
 - Nivel de permiso asignado (🟢/🟡/🟠/🔴).
-- Decisión (aprobado automáticamente, aprobado por usuario, rechazado, expirado).
-- ID del mensaje de Telegram asociado.
-- Resultado de la ejecución o traza de error.
+- Decisión de autorización o bloqueo.
+- Protección de PII en logs: los registros de `journalctl` nunca contienen texto plano de transcripciones de voz del usuario ni contraseñas.
+
+---
+
+## 6. Frontera de Privacidad y Anonimización de Datos (*Data Redaction*)
+
+### Frontera de Confianza (Trust Boundary)
+- **Componentes 100% Locales**: Base de datos SQLite (`norberto.db`), modelo de transcripción de voz (Faster-Whisper), servidor MCP (`segundo-cerebro`), bóveda de Obsidian y ficheros de configuración.
+- **Frontera de Nube (Google Gemini)**: Los mensajes del usuario y los resultados de las herramientas se envían cifrados vía HTTPS a la API de Google Gemini en la nube para el razonamiento semántico.
+
+### Anonimización Previa al LLM (*Data Redaction*)
+Para proteger la privacidad financiera y personal, el módulo `norberto.security.redaction.redact_sensitive_data()` procesa la salida de toda herramienta antes de inyectarla al prompt del modelo:
+- **IBANs (Nacionales e Internacionales)**: Se sustituyen por formatos ofuscados (ej. `ES91 **** **** 1332`).
+- **Tarjetas de Crédito / Débito**: Se enmascaran preservando únicamente los últimos 4 dígitos (ej. `****-****-****-9012`).
+- **Cuentas Bancarias (CCC)**: Se ocultan los dígitos intermedios (ej. `****-****-**-******1332`).
+- **Documentos de Identidad (DNI / NIE)**: Se sustituyen por etiquetas genéricas (`[DNI ENMASCARADO]`, `[NIE ENMASCARADO]`).
+
+---
+
+## 7. Política Fail-Closed y Defensa en Profundidad
+
+1. **Fail-Closed de Permisos**: Si el archivo `config/permissions.yaml` no se encuentra o no puede parsearse, el Permission Gate activa automáticamente el modo fail-closed, asignando `DENY` a todas las herramientas.
+2. **Bloqueo Terminante de Nivel `DENY`**:
+   - Se excluyen del esquema de herramientas enviado al LLM.
+   - Si el LLM alucinara o fuera inducido por prompt injection a emitir una llamada a una herramienta `DENY`, el bucle de ejecución la intercepta y devuelve un error de seguridad sin ejecutarla.
+   - En la capa de transporte, `MCPManager.call_tool` valida nuevamente el permiso y rechaza la ejecución si el nivel es `DENY` (Defensa en Profundidad).
+3. **Confinamiento de Rutas**: La validación de rutas dentro del Vault utiliza `target.is_relative_to(VAULT_PATH)` para evitar cualquier escape o bypass por prefijos de directorio.
+
+---
+
+## 8. Endurecimiento del Entorno (OS Hardening)
+
+- **Permisos de Archivos Sensibles**: `.env` y `norberto.db` se configuran con permisos restrictivos `0600` (`-rw-------`).
+- **Umask en Daemon**: Al iniciar el proceso, Norberto aplica `os.umask(0o077)`, garantizando que cualquier nuevo archivo o base de datos creada solo sea accesible por el usuario propietario.
+- **Aislamiento en Systemd**: La unidad `norberto.service` incluye `UMask=0077`, `NoNewPrivileges=yes` y `PrivateTmp=yes`.
+

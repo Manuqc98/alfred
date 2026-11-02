@@ -50,11 +50,15 @@ Para consultas recurrentes de alta frecuencia se habilitan comandos directos:
 | Comando | Descripción | Nivel de Permiso |
 | :--- | :--- | :--- |
 | `/start` | Saludo inicial, chequeo de conectividad y estado de servicios. | 🟢 Lectura |
-| `/briefing` | Fuerza el envío inmediato del *Morning Briefing* con agenda de Google Calendar y notas pendientes. | 🟢 Lectura |
+| `/ping` | Comprobación de latencia y estado vivo del proceso. | 🟢 Local |
+| `/status` | Estado del daemon (tiempo activo, memoria RAM, CPU, estado MCP y Obsidian). | 🟢 Local |
+| `/sleep` | Activa modo hibernación (descarga Whisper de memoria, ~0.0% CPU, wake-on-message). | 🟢 Local |
+| `/wake` | Despierta a Norberto del modo hibernación. | 🟢 Local |
+| `/shutdown` | Solicita confirmación en dos pasos para apagar el proceso por completo. | 🟡 Control |
+| `/clear` | Archiva la sesión activa y limpia el buffer conversacional en memoria. | 🟢 Local |
+| `/briefing` | Fuerza el envío inmediato del *Morning Briefing* con agenda y notas pendientes. | 🟢 Lectura |
 | `/hevy` | Muestra el estado del último entreno registrado, volumen y récords alcanzados. | 🟢 Lectura |
 | `/finance` | Resumen rápido de valor total del portfolio, desglose por plataformas y liquidez. | 🟢 Lectura |
-| `/clear` | Archiva la sesión activa y limpia el buffer conversacional en memoria. | 🟢 Local |
-| `/status` | Estado del daemon (tiempo activo, memoria RAM, estado de servidores MCP y disponibilidad de Obsidian). | 🟢 Local |
 
 *(Nota: La captura de notas en Obsidian no requiere un comando rígido; se realiza en lenguaje natural pasando por el orquestador con confirmación de escritura).*
 

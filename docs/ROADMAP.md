@@ -19,7 +19,7 @@ flowchart LR
 ---
 
 ### Fase 0: Alineación y Documentación de Seguridad
-- [x] Corregir inventario real de herramientas MCP (51 herramientas entre `segundo-cerebro`, `mcp-obsidian` y `markitdown`).
+- [x] Corregir inventario real de herramientas MCP (54 herramientas entre `segundo-cerebro`, `mcp-obsidian` y `markitdown`).
 - [x] Documentar la capa de abstracción agnóstica de LLM (`LLMProvider`).
 - [x] Diseñar el Permission Gate y los 4 niveles de seguridad en `docs/SECURITY.md`.
 - [x] Reemplazar la alerta diaria de finanzas por el Resumen Financiero Semanal (Sábados 10:00).
@@ -104,10 +104,12 @@ flowchart LR
 
 ---
 
-### Fase 5: Empaquetado como Servicio Daemon (`systemd`)
-- [ ] Crear el fichero unitario de servicio de usuario (`~/.config/systemd/user/norberto.service`).
-- [ ] Habilitar persistencia de usuario sin login activo (`loginctl enable-linger manuqc98`).
-- [ ] Configurar inicio automático (`systemctl --user enable norberto`).
-- [ ] Configurar rotación de logs e inspección con `journalctl`.
-- [ ] Pruebas de estrés ante reinicios y caídas de conexión a Internet.
-- **Criterio de éxito:** Norberto opera ininterrumpidamente 24/7 en segundo plano.
+### Fase 5: Empaquetado como Servicio Daemon (`systemd`) y Control de Ciclo de Vida
+- [x] Crear el fichero unitario de servicio de usuario (`~/.config/systemd/user/norberto.service`).
+- [x] Endurecimiento con `UMask=0077`, `NoNewPrivileges=yes` y `PrivateTmp=yes`.
+- [x] Configurar inicio automático con sesión (`systemctl --user enable norberto`).
+- [x] Configurar `SuccessExitStatus=1 130 143` para evitar reinicios cíclicos de systemd tras `/shutdown`.
+- [x] Control remoto de ciclo de vida en Telegram: modo hibernación (`/sleep`), despertar (`/wake`), wake-on-message y apagado confirmado (`/shutdown`).
+- [x] Scripts rápidos locales `bin/norberto-start`, `bin/norberto-stop`, `bin/norberto-status`.
+- **Criterio de éxito:** Norberto opera de forma fiable como servicio de usuario de systemd y permite control remoto desde Telegram.
+
