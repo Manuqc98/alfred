@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, List, Optional
+from zoneinfo import ZoneInfo
 
 import psutil
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
@@ -28,6 +29,7 @@ from alfred.gateway.formatting import (
     split_long_message,
     strip_html_tags,
 )
+from alfred.llm.errors import describe_llm_error
 from alfred.llm.types import Attachment
 from alfred.mcp.client import OBSIDIAN_SERVER
 from alfred.memory.db import clear_history, set_state
@@ -224,6 +226,10 @@ async def _deliver_result(update: Update, result: ProcessResult) -> None:
         await send_safe_reply(update, (result.text or "Entendido.") + footer)
 
 
+def _user_tz(context: ContextTypes.DEFAULT_TYPE) -> ZoneInfo:
+    return ZoneInfo(context.bot_data.get("timezone", "Europe/Madrid"))
+
+
 async def _run_agent_turn(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -257,6 +263,11 @@ async def _run_agent_turn(
         await _deliver_result(update, result)
     except Exception as e:
         await progress.clear()
+        friendly = describe_llm_error(e, _user_tz(context))
+        if friendly:
+            logger.error("Error del LLM al procesar mensaje: %s", e)
+            await msg.reply_text(friendly)
+            return
         logger.error("Error al procesar mensaje con el orquestador: %s", e, exc_info=True)
         await msg.reply_text(f"⚠️ Ocurrió un error al procesar su solicitud: {e}")
 
@@ -411,7 +422,7 @@ async def briefing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     except Exception as exc:
         logger.error("Error al generar briefing bajo demanda: %s", exc)
         await status_msg.edit_text(
-            f"❌ Error al generar el briefing: {exc}",
+            describe_llm_error(exc, _user_tz(context)) or f"❌ Error al generar el briefing: {exc}",
             parse_mode=None,
         )
 

@@ -297,3 +297,26 @@ async def test_consolidate_session_only_offers_memory_tools(settings, tmp_path):
     assert "Trabaja como consultor SAP" in memory.read("user")
     # La memoria se inyecta en el system prompt de los siguientes turnos
     assert "consultor SAP" in orchestrator._system_prompt("jarvis")
+
+
+@pytest.mark.asyncio
+async def test_collect_tool_context_runs_only_auto_tools_redacted_and_wrapped(settings):
+    mcp = MagicMock()
+    mcp.get_tools.return_value = []
+    mcp.call_tool = AsyncMock(return_value="Pago con IBAN ES9121000418450200051332")
+    levels = {
+        "gcal_list_events": PermissionLevel.AUTO,
+        "gcal_delete_event": PermissionLevel.CONFIRM,
+    }
+    orchestrator = AgentOrchestrator(
+        settings, ScriptedProvider([]), mcp_manager=mcp, permission_gate=_gate(levels)
+    )
+
+    context = await orchestrator.collect_tool_context(
+        [("gcal_list_events", {"days_ahead": 1}), ("gcal_delete_event", {"event_id": "x"})]
+    )
+
+    mcp.call_tool.assert_awaited_once_with("gcal_list_events", {"days_ahead": 1})
+    assert 'source="gcal_list_events"' in context
+    assert "ES9121000418450200051332" not in context
+    assert "gcal_delete_event" not in context

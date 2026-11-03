@@ -74,5 +74,6 @@ Alfred permite el control total de su ciclo de vida directamente desde el chat p
 - **Solución**: Alfred cuenta con un mecanismo de fallback automático: si CUDA falla en el arranque o durante la transcripción, reintenta inmediatamente en CPU con cuantización `int8`. Para forzar CPU de forma permanente, define `WHISPER_DEVICE="cpu"` en `.env`.
 
 ### D. Rate Limit de Gemini (429 / 503)
-- **Síntoma**: Spikes de latencia o avisos en log.
-- **Solución**: El adaptador `GeminiProvider` incluye reintentos automáticos con backoff exponencial (1s, 2s, 4s). Si la cuota gratuita se agota, revisa el consumo en Google AI Studio.
+- **Síntoma**: `429 RESOURCE_EXHAUSTED` en el log. Si el mensaje incluye `generate_content_free_tier_requests` y "requests per day", la cuota diaria gratuita del modelo está agotada (20 peticiones/día en `gemini-2.5-flash`). Se reinicia a medianoche del Pacífico, las 09:00 en Madrid.
+- **Comportamiento**: `GeminiProvider` salta al siguiente modelo de la cadena (`LLM_MODEL` → `LLM_FALLBACK_MODEL` → `gemini-3.5-flash` → `gemini-2.5-flash` → `gemini-3.5-flash-lite` → `gemini-flash-lite-latest`) y aparta el modelo agotado hasta el reinicio de la cuota. Si fallan todos, el usuario recibe un aviso legible con la hora de reinicio, no el JSON del error.
+- **Solución**: comprueba que `LLM_FALLBACK_MODEL` sea distinto de `LLM_MODEL`; si no, el respaldo no sirve. Revisa el consumo en Google AI Studio. Si el uso diario supera el free tier de forma habitual, activa la facturación del proyecto.

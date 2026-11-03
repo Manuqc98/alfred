@@ -1,0 +1,43 @@
+"""Clasificación de errores del proveedor LLM para mostrarlos sin volcar trazas al usuario."""
+
+from datetime import datetime, time, timedelta, timezone
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+# Las cuotas diarias de la API de Gemini se reinician a medianoche del Pacífico
+QUOTA_RESET_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def is_daily_quota_error(error_text: str) -> bool:
+    """429 por cuota diaria agotada (no por ráfaga de peticiones por minuto)."""
+    return "RESOURCE_EXHAUSTED" in error_text and "PerDay" in error_text
+
+
+def next_quota_reset(tz: ZoneInfo, now: Optional[datetime] = None) -> datetime:
+    """Próximo reinicio de la cuota diaria de Gemini expresado en la zona `tz`."""
+    now_pt = (now or datetime.now(timezone.utc)).astimezone(QUOTA_RESET_TZ)
+    reset = datetime.combine(now_pt.date() + timedelta(days=1), time.min, tzinfo=QUOTA_RESET_TZ)
+    return reset.astimezone(tz)
+
+
+def describe_llm_error(
+    error: Exception, tz: ZoneInfo, now: Optional[datetime] = None
+) -> Optional[str]:
+    """Mensaje legible para errores conocidos del LLM; None si no es un error del proveedor."""
+    text = str(error)
+    if is_daily_quota_error(text):
+        current = (now or datetime.now(timezone.utc)).astimezone(tz)
+        reset = next_quota_reset(tz, current)
+        day = "hoy" if reset.date() == current.date() else "mañana"
+        return (
+            "⏳ Se ha agotado la cuota diaria gratuita de Gemini en todos los modelos disponibles. "
+            f"Se renueva {day} a las {reset:%H:%M}; hasta entonces no puedo razonar, aunque los "
+            "recordatorios y la captura con «+» siguen funcionando."
+        )
+    if "RESOURCE_EXHAUSTED" in text:
+        return (
+            "⏳ Gemini está limitando las peticiones por minuto. Inténtelo de nuevo en un minuto."
+        )
+    if "UNAVAILABLE" in text or "overloaded" in text:
+        return "🌩️ Los servidores de Gemini están saturados. Inténtelo de nuevo en unos minutos."
+    return None

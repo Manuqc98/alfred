@@ -3,7 +3,7 @@
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable, FrozenSet, List, Optional
+from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from alfred.agent.prompt import CONSOLIDATION_PROMPT, build_system_prompt
 from alfred.config import Settings
@@ -220,6 +220,23 @@ class AgentOrchestrator:
             content=_wrap_untrusted(call.name, body, extra),
             is_error=is_error,
         )
+
+    async def collect_tool_context(self, calls: Sequence[Tuple[str, Dict[str, Any]]]) -> str:
+        """Ejecuta herramientas AUTO sin pasar por el LLM y devuelve sus salidas ya enmascaradas.
+
+        Lo usan las tareas de fondo para entregar los datos en el prompt en vez de confiar
+        en que el modelo decida consultarlos.
+        """
+        blocks: List[str] = []
+        for name, arguments in calls:
+            if self.permission_gate.get_level(name) != PermissionLevel.AUTO:
+                logger.warning("Precarga de contexto: '%s' no es AUTO, se omite.", name)
+                continue
+            result = await self._execute_call(
+                ToolCall(id=f"prefetch_{name}", name=name, arguments=dict(arguments))
+            )
+            blocks.append(result.content)
+        return "\n\n".join(blocks)
 
     # ------------------------------------------------------------------
     # Turnos conversacionales

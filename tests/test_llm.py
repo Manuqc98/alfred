@@ -216,3 +216,70 @@ def test_factory_light_provider_and_fallback():
     candidates = provider._get_candidate_models()  # type: ignore[attr-defined]
     assert candidates[0] == "gemini-flash-latest"
     assert "gemini-3.5-flash" in candidates
+
+
+DAILY_429 = (
+    "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'details': [{'violations': [{'quotaMetric': "
+    "'generativelanguage.googleapis.com/generate_content_free_tier_requests', "
+    "'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'}]}]}}"
+)
+MINUTE_429 = DAILY_429.replace("PerDay", "PerMinute")
+
+
+def _ok_response():
+    part = MagicMock()
+    part.text = "ok"
+    part.function_call = None
+    candidate = MagicMock()
+    candidate.content.parts = [part]
+    raw = MagicMock()
+    raw.candidates = [candidate]
+    return raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error, marks_exhausted", [(DAILY_429, True), (MINUTE_429, False)])
+async def test_gemini_switches_model_and_only_parks_daily_quota(error, marks_exhausted):
+    provider = GeminiProvider(api_key="k", model_name="main-model", fallback_model="backup-model")
+    provider._client.aio.models.generate_content = AsyncMock(
+        side_effect=[Exception(error), _ok_response()]
+    )
+
+    response = await provider.generate(messages=[Message.user("hola")])
+
+    assert response.content == "ok"
+    second_call = provider._client.aio.models.generate_content.call_args_list[1]
+    assert second_call.kwargs["model"] == "backup-model"
+    assert ("main-model" in provider._exhausted_until) is marks_exhausted
+    if marks_exhausted:
+        # Apartado hasta el reinicio real de la cuota, no una hora fija
+        assert provider._get_candidate_models()[-1] == "main-model"
+
+
+def test_next_quota_reset_is_pacific_midnight_in_madrid():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from alfred.llm.errors import next_quota_reset
+
+    madrid = ZoneInfo("Europe/Madrid")
+    evening = datetime(2026, 11, 3, 20, 3, tzinfo=madrid)
+    reset = next_quota_reset(madrid, evening)
+    assert (reset.day, reset.hour, reset.minute) == (4, 9, 0)
+
+
+def test_describe_llm_error_messages():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from alfred.llm.errors import describe_llm_error
+
+    madrid = ZoneInfo("Europe/Madrid")
+    evening = datetime(2026, 11, 3, 20, 3, tzinfo=madrid)
+    early = datetime(2026, 11, 4, 7, 30, tzinfo=madrid)
+
+    assert "mañana a las 09:00" in describe_llm_error(Exception(DAILY_429), madrid, evening)
+    assert "hoy a las 09:00" in describe_llm_error(Exception(DAILY_429), madrid, early)
+    assert "por minuto" in describe_llm_error(Exception(MINUTE_429), madrid, evening)
+    assert "saturados" in describe_llm_error(Exception("503 UNAVAILABLE"), madrid, evening)
+    assert describe_llm_error(ValueError("otra cosa"), madrid, evening) is None

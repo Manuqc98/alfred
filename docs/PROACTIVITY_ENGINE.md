@@ -71,6 +71,10 @@ Comportamiento:
 
 Cada hora (configurable) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: eventos en las próximas 2 horas que requieran preparación, correos sin leer que requieran acción hoy y tareas vencidas). Recibe además los 3 últimos avisos enviados para no repetirlos.
 
+- **Datos precargados**: antes de llamar al LLM, Alfred consulta directamente, sin LLM, las fuentes de `HEARTBEAT_SOURCES` (`gcal_list_events` de hoy y mañana, `gtasks_list_tasks` y `gmail_list_unread`) con `collect_tool_context`. El resultado, enmascarado y encapsulado, va en el prompt.
+  - Así el modelo ligero no puede responder `[SILENT]` sin haber mirado nada.
+  - Cada latido cuesta una sola petición al LLM.
+  - Las herramientas `auto` siguen disponibles para los puntos de la checklist que esos datos no cubran.
 - Si nada requiere atención responde `[SILENT]` y no se envía nada.
 - Respeta `QUIET_HOURS_START`/`QUIET_HOURS_END` (por defecto 23:00–07:30) y la hibernación.
 - Usa `LLM_LIGHT_MODEL` si está configurado para abaratar las comprobaciones.

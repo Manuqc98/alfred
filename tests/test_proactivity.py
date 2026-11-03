@@ -12,7 +12,12 @@ from telegram.constants import ParseMode
 from alfred.config import Settings
 from alfred.memory.db import get_state, init_db
 from alfred.memory.schedules import get_job, list_jobs
-from alfred.proactivity.engine import ProactivityEngine, is_quiet_time, parse_when
+from alfred.proactivity.engine import (
+    HEARTBEAT_SOURCES,
+    ProactivityEngine,
+    is_quiet_time,
+    parse_when,
+)
 
 TZ = ZoneInfo("Europe/Madrid")
 
@@ -40,6 +45,7 @@ def mock_app():
     orchestrator = MagicMock()
     orchestrator.run_background_task = AsyncMock(return_value="**Buenos días**, su briefing.")
     orchestrator.record_proactive_message = AsyncMock()
+    orchestrator.collect_tool_context = AsyncMock(return_value="Reunión con el banco a las 10:00")
     app.bot_data = {
         "allowed_user_id": 123456789,
         "alfred_tone": "jarvis",
@@ -199,7 +205,11 @@ async def test_heartbeat_sends_and_remembers_recent(mock_app, settings):
     engine = ProactivityEngine(mock_app, settings)
 
     assert await engine.run_heartbeat() == "Tienes reunión en 30 min."
-    assert mock_app.bot_data["orchestrator"].run_background_task.call_args.kwargs["light"] is True
+    orchestrator = mock_app.bot_data["orchestrator"]
+    assert orchestrator.run_background_task.call_args.kwargs["light"] is True
+    # Los datos se consultan siempre sin LLM y llegan en el prompt
+    orchestrator.collect_tool_context.assert_awaited_once_with(HEARTBEAT_SOURCES)
+    assert "Reunión con el banco a las 10:00" in orchestrator.run_background_task.call_args.args[0]
     mock_app.bot.send_message.assert_awaited_once()
     recent = json.loads(await get_state(settings.database_path, "heartbeat_recent") or "[]")
     assert len(recent) == 1 and "reunión" in recent[0]
@@ -217,6 +227,7 @@ async def test_heartbeat_respects_quiet_hours(mock_app, settings):
     engine = ProactivityEngine(mock_app, settings)
 
     assert await engine.run_heartbeat() is None
+    mock_app.bot_data["orchestrator"].collect_tool_context.assert_not_called()
     mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
 
 

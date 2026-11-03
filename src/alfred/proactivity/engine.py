@@ -3,7 +3,7 @@
 import json
 import logging
 from datetime import datetime, time, timedelta
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from apscheduler.jobstores.base import JobLookupError
@@ -56,6 +56,14 @@ DEFAULT_HEARTBEAT_CHECKLIST = (
     "- Correos sin leer importantes que requieran respuesta o acción hoy (gmail_list_unread).\n"
     "- Tareas de Google Tasks vencidas o que vencen hoy."
 )
+
+# Datos que el heartbeat consulta siempre sin LLM: el modelo ligero tiende a responder
+# [SILENT] sin mirar nada si se le deja decidir qué herramientas usar
+HEARTBEAT_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
+    ("gcal_list_events", {"days_ahead": 1, "days_behind": 0}),
+    ("gtasks_list_tasks", {}),
+    ("gmail_list_unread", {"max_results": 10}),
+]
 
 MAX_JOB_RETRIES = 3
 
@@ -363,11 +371,14 @@ class ProactivityEngine:
 
         checklist = self.long_term_memory.read_heartbeat() if self.long_term_memory else ""
         recent: List[str] = json.loads(await get_state(self.db_path, "heartbeat_recent") or "[]")
-        prompt = HEARTBEAT_PROMPT.format(
-            checklist=checklist.strip() or DEFAULT_HEARTBEAT_CHECKLIST,
-            recent="\n".join(f"- {r}" for r in recent) or "(ninguno)",
-        )
         try:
+            data = await orchestrator.collect_tool_context(HEARTBEAT_SOURCES)
+            prompt = HEARTBEAT_PROMPT.format(
+                now=f"{now:%d/%m/%Y %H:%M}",
+                data=data or "(sin datos)",
+                checklist=checklist.strip() or DEFAULT_HEARTBEAT_CHECKLIST,
+                recent="\n".join(f"- {r}" for r in recent) or "(ninguno)",
+            )
             text = await orchestrator.run_background_task(
                 prompt, tone=tone, deliver_session_id=str(user_id), title="Heartbeat", light=True
             )

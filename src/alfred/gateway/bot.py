@@ -127,6 +127,7 @@ def create_bot_application(
     application.bot_data["llm_model"] = f"{settings.llm_provider}:{settings.llm_model}"
     application.bot_data["alfred_tone"] = settings.alfred_tone
     application.bot_data["read_later_note"] = settings.read_later_note
+    application.bot_data["timezone"] = settings.timezone
     application.bot_data["orchestrator"] = orchestrator
     application.bot_data["transcriber"] = transcriber
     application.bot_data["mcp_manager"] = mcp_manager

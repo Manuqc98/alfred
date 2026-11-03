@@ -12,6 +12,7 @@ from google import genai
 from google.genai import types
 
 from alfred.llm.base import LLMProvider
+from alfred.llm.errors import QUOTA_RESET_TZ, is_daily_quota_error, next_quota_reset
 from alfred.llm.types import (
     GenerateOptions,
     LLMResponse,
@@ -83,7 +84,8 @@ class GeminiProvider(LLMProvider):
             if candidate not in raw_chain:
                 raw_chain.append(candidate)
 
-        now = time.monotonic()
+        # Reloj de pared: el monotónico no avanza mientras el portátil está suspendido
+        now = time.time()
         active = [m for m in raw_chain if self._exhausted_until.get(m, 0.0) <= now]
         exhausted = [m for m in raw_chain if self._exhausted_until.get(m, 0.0) > now]
         return active + exhausted
@@ -212,9 +214,13 @@ class GeminiProvider(LLMProvider):
                 break
             except Exception as e:
                 err_str = str(e)
-                is_daily_quota = "PerDay" in err_str or "free_tier_requests" in err_str
+                # El límite por minuto también usa la métrica free_tier_requests: solo PerDay
+                # justifica apartar el modelo, y hasta el reinicio real de la cuota
+                is_daily_quota = is_daily_quota_error(err_str)
                 if is_daily_quota:
-                    self._exhausted_until[model_to_use] = time.monotonic() + 3600.0
+                    self._exhausted_until[model_to_use] = next_quota_reset(
+                        QUOTA_RESET_TZ
+                    ).timestamp()
 
                 is_transient = is_daily_quota or any(
                     code in err_str

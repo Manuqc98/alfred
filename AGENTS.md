@@ -1,73 +1,293 @@
 # 🤖 Instrucciones para Agentes de IA en Alfred
 
-Bienvenido al repositorio de **Alfred** 🎩🤖 — Asistente Personal Autónomo y Proactivo integrado con Telegram, Obsidian, Hevy y servidores MCP sobre Linux (inspirado en Alfred Pennyworth, mayordomo de Batman).
+**Alfred** 🎩 es el asistente personal de un único usuario. Es un bot de Telegram que razona con Gemini y actúa mediante herramientas MCP (vault de Obsidian, Google Calendar/Tasks/Gmail, Hevy, finanzas, web) y herramientas internas (recordatorios, memoria, captura). Corre como servicio `systemd --user` en el portátil Linux del usuario.
+
+Este fichero es el punto de entrada para cualquier agente que trabaje en el repo: léelo entero y después abre solo los documentos de [`docs/index.md`](docs/index.md) que pida tu tarea.
 
 ---
 
-## 1. Stack Técnico y Herramientas Canónicas
+## 1. Comandos
 
-- **Runtime**: Python 3.12+ en Linux (x86_64).
-- **Gestor de Paquetes Exclusivo**: `uv` (¡**Prohibido** usar `pip`, `poetry` o `conda` directamente!).
-  - Instalación / Sincronización: `uv sync --all-groups`
-  - Ejecutar CLI: `uv run alfred`
-- **Comandos de Verificación Canónicos** (ejecutar antes de cualquier commit):
-  - **Tests**: `uv run pytest -v`
-  - **Linter**: `uv run ruff check`
-  - **Formateador**: `uv run ruff format --check` (corregir con `uv run ruff format`)
-  - **Tipado estático**: `uv run mypy src/`
-- **Componentes Clave**:
-  - `python-telegram-bot` v21+ (Long Polling, async).
-  - `google-genai` SDK v2+ con modelo `gemini-2.5-flash` para razonamiento y Tool Calling.
-  - `mcp` SDK v2.3+ (cliente stdio contra `segundo-cerebro`).
-  - `faster-whisper` (transcripción local CPU/CUDA) fijado con `av==14.2.0`.
-  - `aiosqlite` para persistencia en base de datos SQLite local (`alfred.db`).
+| Para qué | Comando |
+|---|---|
+| Instalar / sincronizar dependencias | `uv sync --all-groups` |
+| Ejecutar en primer plano (para depurar; para el servicio antes) | `uv run alfred` |
+| Tests | `uv run pytest -v` |
+| Linter | `uv run ruff check` |
+| Formato | `uv run ruff format --check` (corregir: `uv run ruff format`) |
+| Tipos | `uv run mypy src/` |
+| **Verificación completa antes de commit** | `uv run ruff check && uv run ruff format --check && uv run mypy src/ && uv run pytest -q` |
+| Aplicar cambios al bot en marcha | `systemctl --user restart alfred` |
+| Logs en vivo | `journalctl --user -u alfred -f` |
+| Logs sin ruido | `journalctl --user -u alfred --since "1 hour ago" --no-pager \| grep -E "\[(INFO\|WARNING\|ERROR)\]" \| grep -v httpx` |
 
----
-
-## 2. Contexto Obligatorio y Consulta Progresiva
-
-Antes de inspeccionar ficheros al azar o proponer refactorizaciones, **consulta siempre el índice de documentación**:
-- **Catálogo Director**: [`docs/index.md`](docs/index.md)
-- Lee únicamente los documentos relevantes según la tarea asignada.
+- **Solo `uv`**: prohibido `pip`, `poetry` o `conda`. Las dependencias se añaden con `uv add <paquete>` (o `uv add --group dev <paquete>`), y se commitea `uv.lock`.
+- El servicio usa `.venv/bin/alfred`, así que cualquier cambio de código exige `systemctl --user restart alfred` para entrar en vigor.
+- No arranques `uv run alfred` con el servicio activo: dos procesos haciendo long polling con el mismo token provocan conflictos (`409 Conflict`).
 
 ---
 
-## 3. Mapa Rápido de Contexto
+## 2. Stack
 
-- [`docs/index.md`](docs/index.md): Índice maestro con lectura progresiva.
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Arquitectura de capas, orquestador, gateway y ciclo de vida.
-- [`docs/SECURITY.md`](docs/SECURITY.md): Modelo Zero-Trust, Permission Gate (AUTO, CONFIRM, CONFIRM_DESTRUCTIVE, DENY), frontera de confianza de Gemini y anonimización de datos sensibles (*data redaction*).
-- [`docs/OPERATIONS.md`](docs/OPERATIONS.md): Operación como servicio systemd de usuario, logs con journald, comandos `/sleep`, `/wake`, `/shutdown` y scripts auxiliares.
-- [`docs/DECISIONS.md`](docs/DECISIONS.md): Registro de decisiones de arquitectura (ADRs: Gemini 2.5 Flash, av pin, Whisper en CPU, HTML nativo de Telegram, fail-closed).
-- [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md): "A lo que no se llega", gotchas, dependencias externas y restricciones conocidas.
-- [`docs/ROADMAP.md`](docs/ROADMAP.md): Estado de fases del proyecto.
-- [`docs/PROACTIVITY_ENGINE.md`](docs/PROACTIVITY_ENGINE.md): Recordatorios, tareas programadas, heartbeat y vigilante de Hevy.
-- [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md): Catálogo de las 54 herramientas MCP integradas.
-- [`docs/TELEGRAM_SPEC.md`](docs/TELEGRAM_SPEC.md): Especificación de comandos y callbacks de Telegram.
+- **Python 3.12**, asíncrono de principio a fin (`asyncio`).
+- **python-telegram-bot 22** con long polling (sin webhooks ni puertos abiertos). Las actualizaciones se procesan una a una.
+- **google-genai** con `gemini-2.5-flash` como modelo principal y una cadena de modelos de respaldo (ver §7).
+- **mcp ≥ 2.3**: cliente stdio contra tres servidores (`segundo-cerebro`, `mcp-obsidian`, `markitdown`).
+- **APScheduler 3.x** (`AsyncIOScheduler`) para recordatorios, briefings, heartbeat y el vigilante de Hevy.
+- **aiosqlite** sobre `alfred.db`, con FTS5 para buscar en conversaciones.
+- **faster-whisper** para la voz en local, con `av==14.2.0` fijado (ver ADR-002).
+- **pydantic-settings**: toda la configuración entra por `.env` y se lee en `src/alfred/config.py`.
 
 ---
 
-## 4. Convenciones Críticas y Reglas de Desarrollo
+## 3. Mapa del repositorio
 
-1. **Seguridad Zero-Trust estricta**:
-   - Jamás relajar `auth_guard` (`group=-100`). Todo update que no proceda de `telegram_allowed_user_id` se descarta silenciosamente.
-   - Si una herramienta no está listada en `config/permissions.yaml`, el Permission Gate aplica `CONFIRM` por defecto. Las herramientas internas (`src/alfred/tools/`) también deben listarse ahí.
-   - Las tareas de fondo (`run_background_task`) solo usan herramientas `AUTO` y nunca `schedule_*`/`memory_*`.
-   - Las escrituras sin confirmación al vault pasan por `VaultWriter` (append-only, limitado al inbox y notas de captura). Si el archivo no existe o falla, aplica `DENY` a todo (**fail-closed**).
-   - Las herramientas con nivel `DENY` están estrictamente bloqueadas en el orquestador y en `MCPManager.call_tool`.
-2. **Privacidad de Datos**:
-   - Todo resultado de herramienta que viaje hacia Gemini pasa obligatoriamente por `redact_sensitive_data()` para enmascarar IBANs, números de cuenta y tarjetas.
-   - No registrar información personal identificable (PII) en los logs (como el texto completo de audios transcritos).
-3. **Formateo para Telegram**:
-   - Toda respuesta enviada al usuario usa `markdown_to_telegram_html()` y `send_safe_reply()`. Telegram no soporta Markdown estándar en entity parsing moderno; convertimos a HTML nativo (`<b>`, `<i>`, `<code>`, `<pre>`).
-   - El corte de mensajes largos (`split_long_message`) se ejecuta **antes** de convertir a HTML para evitar etiquetas huérfanas.
-4. **Persistencia e Invariantes de Tool Calling**:
-   - Cada llamada emitida por el LLM (`ToolCall`) **debe** tener su correspondiente `ToolResult` en el mensaje de respuesta subsiguiente guardado en SQLite. Si se cancela una acción interactiva, se guardan resultados de error para las llamadas omitidas, asegurando que el LLM nunca reciba mensajes de herramienta incompletos.
-5. **No tocar configuración local privada**:
-   - `~/.gemini/config/` es un directorio local del usuario que no forma parte del git de este repo. Solo modificarlo con consentimiento explícito.
+```
+src/alfred/
+├── main.py              # Arranque: settings, PermissionGate, MCPManager, LLM, herramientas internas, bot
+├── config.py            # Settings (pydantic-settings). Toda variable nueva va aquí y en .env.example
+├── agent/
+│   ├── loop.py          # AgentOrchestrator: bucle tool-use, tareas de fondo, consolidación de memoria
+│   └── prompt.py        # build_system_prompt (+ USER.md/MEMORY.md) y CONSOLIDATION_PROMPT
+├── gateway/
+│   ├── bot.py           # Construye la Application, registra handlers y DEFAULT_COMMANDS, post_init
+│   ├── auth.py          # auth_guard (group=-100): whitelist de usuario y filtro de antigüedad
+│   ├── handlers.py      # Comandos, texto, +captura, enlaces, voz, fotos, documentos, callbacks
+│   └── formatting.py    # split_long_message → markdown_to_telegram_html → send_safe_reply
+├── llm/
+│   ├── types.py         # Tipos neutros: Message, Attachment, ToolSpec, ToolCall, ToolResult, LLMResponse
+│   ├── base.py          # Interfaz LLMProvider
+│   ├── gemini.py        # GeminiProvider: conversión de tipos, cadena de respaldo y caché de cuota agotada
+│   ├── errors.py        # Cuota diaria (PerDay), hora de reinicio y mensajes legibles para el usuario
+│   └── factory.py       # get_llm_provider / get_light_llm_provider
+├── mcp/client.py        # MCPManager: conexión stdio, connect_server en caliente, fallbacks de Obsidian
+├── tools/               # Herramientas internas (no MCP) expuestas al LLM
+│   ├── registry.py      # LocalTool + LocalToolRegistry
+│   ├── schedule.py      # schedule_create / schedule_list / schedule_cancel
+│   ├── memory.py        # memory_add / memory_replace / memory_remove + conversation_search
+│   └── capture.py       # vault_append
+├── memory/
+│   ├── db.py            # Esquema SQLite: messages (+ messages_fts), kv_state; get/set_state, search_messages
+│   ├── schedules.py     # Tabla scheduled_jobs
+│   └── longterm.py      # USER.md, MEMORY.md y HEARTBEAT.md del vault
+├── proactivity/
+│   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, heartbeat, vigilante de Hevy
+│   └── prompts.py       # Prompts autocontenidos de las tareas proactivas
+├── security/
+│   ├── permissions.py   # PermissionGate (lee config/permissions.yaml, fail-closed)
+│   ├── approval.py      # ActionRegistry: acciones pendientes de confirmar (RAM, 10 min)
+│   └── redaction.py     # redact_sensitive_data (IBAN, tarjetas, CCC, DNI/NIE)
+├── vault/capture.py     # VaultWriter: escritura append-only y confinada al vault
+├── voice/transcriber.py # Whisper local (CUDA → CPU) o Gemini
+└── system/obsidian.py   # Lanzar Obsidian (Flatpak, DISPLAY=:0)
+
+config/
+├── permissions.yaml     # Nivel de permiso de CADA herramienta (MCP e internas)
+├── mcp_servers.json     # Servidores MCP; ${VAR} se resuelve desde Settings/entorno
+└── capture_routes.yaml  # Hashtag → nota de destino para las capturas (#idea, #gasto, #leer)
+
+tests/                   # pytest + pytest-asyncio (asyncio_mode = auto)
+docs/                    # Documentación viva (ver §10)
+assets/                  # Avatar del bot
+bin/                     # Scripts locales alfred-start/stop/status (en .gitignore, no se versionan)
+alfred.db                # Base de datos en uso (gitignored)
+```
 
 ---
 
-## 5. Mantenimiento de la Documentación Viva
+## 4. Cómo fluye todo
 
-Cualquier cambio que modifique la arquitectura, añada comandos o herramientas, o altere políticas de seguridad debe reflejarse inmediatamente en `docs/` y sincronizarse en `docs/index.md`.
+### Mensaje del usuario
+1. `auth_guard` descarta lo que no venga de `TELEGRAM_ALLOWED_USER_ID` y los mensajes de más de 10 minutos tras un reinicio. Los callbacks de botones no se filtran por antigüedad.
+2. El handler decide el tipo de entrada:
+   - Captura directa (`+texto`, `/nota`) → `VaultWriter`, sin pasar por el LLM.
+   - Cualquier otra cosa → `_run_agent_turn`: reacción 👀, "escribiendo…" mantenido y mensaje de progreso editable.
+3. `AgentOrchestrator.process_user_message`:
+   - Carga la ventana de historial (`MEMORY_WINDOW_SIZE`) y la recorta para que empiece en un mensaje de usuario.
+   - Cierra las llamadas huérfanas e invalida sus botones.
+   - Ejecuta `_run_tool_loop`.
+4. En `_run_tool_loop`, cada iteración hace **una llamada a Gemini**. Por cada `ToolCall` se consulta el `PermissionGate`:
+   - `auto` → `_execute_call`: primero herramienta interna y si no MCP, luego `redact_sensitive_data`, truncado y `<untrusted_external_content>`.
+   - `confirm` / `confirm_destructive` → se guarda en `ActionRegistry` y se devuelve `ProcessResult.pending_action`, que el handler muestra con botones.
+   - `deny` → error de seguridad, sin ejecutar.
+5. La respuesta pasa por `split_long_message` → `markdown_to_telegram_html` → `send_safe_reply`. Si se tocó la memoria, se añade el pie "📌 Anotado".
+
+### Tareas de fondo (briefings, heartbeat, recordatorios con prompt, Hevy)
+- `ProactivityEngine` las dispara y llama a `AgentOrchestrator.run_background_task`, que trabaja así:
+  - Usa un contexto efímero, sin historial.
+  - Solo tiene herramientas `auto`, sin `schedule_*` ni `memory_*`.
+  - Si el LLM responde `[SILENT]`, no se envía nada.
+- Cuando una tarea necesita datos concretos, el motor los precarga con `AgentOrchestrator.collect_tool_context`:
+  - Solo ejecuta herramientas `auto`, sin pasar por el LLM, con la misma redacción y encapsulado.
+  - El resultado va en el prompt.
+  - El heartbeat lo usa con `HEARTBEAT_SOURCES` (calendario, tareas y correo), y el vigilante de Hevy hace lo mismo con `hevy_check_new_workouts`.
+  - No confíes en que el modelo, sobre todo el ligero, decida consultar algo por su cuenta.
+- El texto final se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
+- Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
+
+---
+
+## 5. Recetas
+
+### Añadir una herramienta interna
+1. Crea el builder en `src/alfred/tools/<area>.py`. Debe devolver `List[LocalTool]` con su `ToolSpec` (JSON Schema en `input_schema`) y un handler `async` que devuelva `str`.
+2. Regístrala en `main.py` (`local_tools.register_many(...)`). Si depende de la `Application` o del motor, hazlo en el punto donde ya se registran las `schedule_*`.
+3. **Añádela a `config/permissions.yaml`.** Si no está listada se trata como `confirm`, y en tareas de fondo no estará disponible.
+4. Si el LLM tiene que saber cuándo usarla, añade una regla en `agent/prompt.py`.
+5. Escribe tests (patrón en `tests/test_vault_and_memory.py` y `tests/test_agent_tools.py`) y documéntala en `docs/INTEGRATIONS.md` §4.7 y en `docs/SECURITY.md`.
+
+### Añadir o cambiar una herramienta MCP
+- El código de `segundo-cerebro` está **fuera del repo**, en `~/.gemini/config/segundo_cerebro_mcp.py`. **Solo se modifica con consentimiento explícito del usuario**, y antes se hace copia en `~/.gemini/config/backups/<fichero>.<AAAAMMDD_HHMMSS>.bak`.
+- Las herramientas nuevas aparecen solas al reiniciar Alfred (`list_tools`), pero hay que clasificarlas en `config/permissions.yaml` y documentarlas en `docs/INTEGRATIONS.md`.
+- Un servidor MCP nuevo se declara en `config/mcp_servers.json` usando `${VAR}` en vez de valores literales.
+
+### Añadir un comando de Telegram
+1. Handler en `gateway/handlers.py`. Responde siempre con `send_safe_reply` y HTML ya escapado.
+2. Registro en `gateway/bot.py`: `CommandHandler` y entrada en `DEFAULT_COMMANDS`.
+3. Añádelo al texto de `/start` y a `docs/TELEGRAM_SPEC.md`.
+4. Si usa botones, añade el prefijo de `callback_data` a `callback_query_handler`.
+5. Tests en `tests/test_handlers.py`.
+
+### Añadir una tarea proactiva de sistema
+1. Prompt autocontenido en `proactivity/prompts.py`.
+2. Entrada en `SYSTEM_JOBS` de `proactivity/engine.py`, con `system_key` único y crontab de 5 campos.
+3. Se siembra **una sola vez** en `scheduled_jobs` al arrancar. Un `system_key` nuevo se siembra en el siguiente reinicio, pero cambiar el crontab de uno existente **no** actualiza la fila ya guardada: hay que hacer una migración o editar la base de datos.
+4. Documéntala en `docs/PROACTIVITY_ENGINE.md` §2.
+
+### Añadir una variable de configuración
+`Field` en `config.py`, luego `.env.example` comentado, el doc que corresponda y `tests/test_config.py` si tiene validación. El `.env` real del usuario no se toca sin pedirlo.
+
+### Cambiar el system prompt
+`agent/prompt.py` + `tests/test_prompt.py`. No metas datos personales (nombres, empresas, rutas privadas): esos van en `USER.md` del vault, que se inyecta en cada prompt.
+
+---
+
+## 6. Invariantes que no se pueden romper
+
+1. **Zero-Trust**:
+   - Nunca relajes `auth_guard` (`group=-100`). Todo update de otro usuario se descarta en silencio.
+2. **Permission Gate fail-closed**:
+   - Herramienta no listada → `confirm`.
+   - `permissions.yaml` ausente o inválido → `deny` a todo.
+   - `deny` se bloquea tanto en el orquestador como en `MCPManager.call_tool`.
+3. **Tareas de fondo**: solo herramientas `auto`, nunca `schedule_*` ni `memory_*`. Si piden una de nivel `confirm`, reciben un error en lugar de quedarse esperando.
+4. **Privacidad**:
+   - Toda salida de herramienta, todo documento adjunto y todos los ficheros de memoria pasan por `redact_sensitive_data()` antes de llegar a Gemini, y se envuelven en `<untrusted_external_content>`.
+   - Los logs registran nombres de herramientas y niveles de permiso, **nunca** contenido: ni transcripciones, ni correos, ni argumentos con datos personales.
+5. **Correo y contenido externo no confiable**:
+   - Gmail es de **solo lectura** (scope `gmail.readonly`).
+   - No se añaden herramientas que envíen, modifiquen o borren correo sin decisión explícita del usuario, un ADR y confirmación `confirm`.
+6. **Escrituras en el vault**:
+   - Sin confirmación, solo a través de `VaultWriter`, que es append-only, rechaza rutas absolutas, `../`, carpetas ocultas y ficheros que no sean `.md`, y escribe únicamente en el inbox, las rutas de captura o `READ_LATER_NOTE`.
+   - Borrar notas está en `deny`.
+7. **Pares tool-call/tool-result**:
+   - Cada `ToolCall` guardado en SQLite tiene su `ToolResult` en el mensaje siguiente.
+   - Si se cancela o caduca una acción, se guarda un resultado de error para las llamadas omitidas.
+   - Un historial roto provoca errores 400 en Gemini.
+8. **Formato Telegram**:
+   - Se usa HTML nativo (`<b>`, `<i>`, `<code>`, `<pre>`), no Markdown.
+   - El corte de mensajes (`split_long_message`) va **antes** de convertir a HTML.
+9. **Permisos de ficheros**: `os.umask(0o077)` al arrancar y `UMask=0077` en el servicio. `.env` y las bases de datos se quedan en `0600`.
+
+---
+
+## 7. LLM: modelos, cuotas y coste
+
+- **Cada iteración del bucle es una petición a Gemini.** Un mensaje que usa 3 herramientas cuesta unas 4 peticiones; un briefing, de 3 a 6. Cada petición incluye el esquema de 60–70 herramientas.
+- **La API está en el free tier**:
+  - Hay un límite de **peticiones por día y por modelo**: 20/día para `gemini-2.5-flash`.
+  - El contador se reinicia a medianoche del Pacífico, las **09:00 en Madrid**, de modo que el briefing de las 08:00 todavía cuenta contra la cuota del día anterior.
+- **Cadena de respaldo** (`GeminiProvider._get_candidate_models`): `LLM_MODEL` → `LLM_FALLBACK_MODEL` → `gemini-3.5-flash` → `gemini-2.5-flash` → `gemini-3.5-flash-lite` → `gemini-flash-lite-latest`, sin duplicados.
+  - Cualquier 429/503 pasa en el acto al siguiente modelo de la cadena. Solo se espera (backoff) cuando no quedan modelos distintos que probar.
+  - Un 429 de cuota diaria (`quotaId` con `PerDay`, ver `llm/errors.py`) aparta el modelo hasta el próximo reinicio de cuota (`_exhausted_until`, en memoria y con reloj de pared), y las peticiones siguientes empiezan por otro modelo. Un 429 por minuto no lo aparta.
+  - Los reintentos internos del SDK están desactivados (`HttpRetryOptions(attempts=1)`).
+  - Cada modelo tiene su propia cuota.
+- **Modelos por tarea**:
+  - `LLM_LIGHT_MODEL` (proveedor ligero) solo lo usa el heartbeat.
+  - El resto de tareas de fondo, y la conversación, usan el proveedor principal.
+- **Al probar a mano**, cada mensaje de prueba gasta cuota real. Los tests nunca deben llamar a Gemini.
+- Si aparece `429 RESOURCE_EXHAUSTED` con `PerDay` en los logs, es la cuota diaria, no un fallo del código.
+- Cuando fallan todos los modelos, el usuario recibe un mensaje legible de `describe_llm_error` (con la hora de reinicio), nunca el JSON del error.
+
+---
+
+## 8. Tests
+
+- `pytest` + `pytest-asyncio` con `asyncio_mode = "auto"`: los tests `async def` no necesitan decorador.
+- **Nada de red**: ni Gemini, ni Telegram, ni MCP reales. Se usan dobles:
+  - LLM: `FakeProvider` de `tests/test_agent.py`, que devuelve `LLMResponse` encadenadas.
+  - MCP y Telegram: `AsyncMock` / `MagicMock`, con `update.callback_query = None` cuando el update es un mensaje.
+  - Base de datos y vault: `tmp_path` (`init_db(tmp_path / "t.db")`, vault falso en un directorio temporal).
+  - APScheduler: `engine.scheduler.start(paused=True)` para que los jobs tengan `next_run_time` sin ejecutarse.
+- Un cambio de comportamiento lleva su test. Un bug arreglado lleva un test que lo reproduzca.
+
+---
+
+## 9. Operación y entorno fuera del repo
+
+| Elemento | Dónde | Notas |
+|---|---|---|
+| Servicio | `~/.config/systemd/user/alfred.service` | `ExecStart=.venv/bin/alfred`, `EnvironmentFile=.env`, `Restart=on-failure`, `PrivateTmp=yes`, linger activado |
+| Configuración | `.env` en la raíz (gitignored) | Plantilla: `.env.example` |
+| Base de datos | `alfred.db` | Tablas `messages`, `messages_fts`, `kv_state` y `scheduled_jobs`. La CLI `sqlite3` no está instalada: inspecciona con `uv run python -c "import sqlite3; …"` |
+| Vault | `VAULT_PATH` (`~/SegundoCerebro`) | Memoria de Alfred en `02_Areas/Alfred/{USER,MEMORY,HEARTBEAT}.md`, editable por el usuario |
+| MCP `segundo-cerebro` | `~/.gemini/config/` (venv en `mcp-venv/`) | **Fuera de git y privado: solo con consentimiento** |
+| Token Google (Calendar, Tasks, Gmail) | `~/.gemini/config/gcal_token.json` | Ver "Reautorizar Google" abajo |
+| Obsidian | Flatpak + plugin Local REST API (`127.0.0.1:27124`) | `mcp-obsidian` solo conecta si Obsidian está abierto; si no, las lecturas caen a `vault_*` |
+| markitdown | `~/.local/bin/uvx markitdown-mcp` | Conversión de documentos enviados por Telegram |
+
+**Reautorizar Google** (síntoma: `invalid_grant: Token has been expired or revoked`; con la app OAuth en modo "Testing" el token caduca a los 7 días):
+
+```bash
+~/.gemini/config/mcp-venv/bin/python ~/.gemini/config/setup_gcal_oauth.py
+```
+
+El script abre un servidor local en `:8080` y una URL de consentimiento. **El agente no introduce credenciales de Google**: abre la URL en el navegador del usuario (Brave: `brave-browser "<url>"`) y es el usuario quien inicia sesión y acepta. Después: `systemctl --user restart alfred`.
+
+**Control desde Telegram**:
+- `/sleep`: descarga Whisper de memoria y omite las tareas de sistema, el heartbeat y el vigilante de Hevy. Los recordatorios se entregan igualmente, y cualquier mensaje del usuario lo despierta.
+- `/wake`: lo reactiva.
+- `/shutdown`: con doble confirmación, para el proceso. `SuccessExitStatus` evita que systemd lo relance.
+
+---
+
+## 10. Documentación viva
+
+Cualquier cambio de arquitectura, comando, herramienta, configuración o política de seguridad se refleja **en el mismo commit** en `docs/`:
+
+| Si cambias… | Actualiza |
+|---|---|
+| Flujo, módulos, persistencia | `docs/ARCHITECTURE.md` |
+| Permisos, redacción, superficie de ataque | `docs/SECURITY.md` + `config/permissions.yaml` |
+| Herramientas (MCP o internas) | `docs/INTEGRATIONS.md` |
+| Comandos, botones, tipos de mensaje | `docs/TELEGRAM_SPEC.md` |
+| Jobs, heartbeat, recordatorios | `docs/PROACTIVITY_ENGINE.md` |
+| Servicio, logs, troubleshooting | `docs/OPERATIONS.md` |
+| Decisión de diseño con alternativas | Nuevo ADR en `docs/DECISIONS.md` |
+| Límites o gotchas descubiertos | `docs/LIMITATIONS.md` |
+| Fase o funcionalidad terminada | `docs/ROADMAP.md` |
+| Variables de entorno | `.env.example` (y el doc de la sección) |
+
+Si añades o renombras un documento, actualiza `docs/index.md` y este fichero.
+
+---
+
+## 11. Git
+
+- **Conventional Commits en inglés**: `feat(scope): …`, `fix(scope): …`, `docs: …`, `refactor(scope): …`.
+- Autor: la identidad git del usuario. **Sin trailers `Co-Authored-By` de asistentes de IA.**
+- Se trabaja directamente sobre `main`. Commit y push solo cuando el usuario lo pida.
+- Antes de commitear: la verificación completa de §1 en verde y la documentación sincronizada.
+- Nunca se versionan `.env`, `*.db`, tokens, credenciales ni `bin/` (todo cubierto por `.gitignore`).
+
+---
+
+## 12. Gotchas conocidos
+
+- **`av==14.2.0`**: `av>=19` rompe `faster-whisper` (`metadata_errors`). No lo actualices.
+- **Obsidian necesita sesión gráfica** (`DISPLAY=:0`). El botón "Iniciar Obsidian" de `/status` lo lanza y reconecta `mcp-obsidian` en caliente con `MCPManager.connect_server`.
+- **Las acciones pendientes viven en RAM** (10 min). Un reinicio, el paso del tiempo o un mensaje nuevo las invalida, y el botón responde "acción expirada".
+- **`PrivateTmp=yes`**: el `/tmp` del servicio no es el del usuario. No pases rutas de `/tmp` entre Alfred y procesos externos.
+- **Telegram**: 4096 caracteres por mensaje (se parte en bloques de 3500). Las actualizaciones son secuenciales, así que un turno largo bloquea los siguientes.
+- **Los datos privados del usuario no van en el código**: perfil, empresas y rutas del vault viven en `USER.md`, no en `prompt.py` ni en los tests.
+- **Fotos**: se envían a Gemini sin redacción y no se guardan en el historial (solo el texto del turno).

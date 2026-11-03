@@ -21,6 +21,7 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - Aunque el orquestador, la base de datos, las herramientas MCP y el motor de voz corren localmente en tu ordenador, **el razonamiento del LLM depende de la API de Google Gemini**.
 - **No funciona 100% offline**: Si no hay conexión a internet, los comandos locales básicos funcionan, pero no la conversación libre ni el razonamiento de herramientas.
 - **Privacidad**: Todos los textos intercambiados viajan a la API de Gemini (con datos bancarios enmascarados previamente mediante `redact_sensitive_data()`).
+- **Cuota del free tier**: el límite es de peticiones por día y por modelo (20/día en `gemini-2.5-flash`), y cada iteración del bucle de herramientas cuenta como una petición. Un día de uso normal (briefings, heartbeat, Hevy y conversación) puede agotar el modelo principal. La cadena de respaldo lo cubre con otros modelos de calidad algo distinta hasta el reinicio de las 09:00 (hora de Madrid).
 
 ### B. Dependencia del Entorno Gráfico para Obsidian UI
 - Las herramientas de lectura/escritura en ficheros markdown del Vault acceden directamente al sistema de archivos local (`~/SegundoCerebro`).

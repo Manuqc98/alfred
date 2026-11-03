@@ -394,3 +394,26 @@ def test_progress_labels():
     assert progress_label("vault_append") == "✍️ Guardando en el vault…"
     assert progress_label("vault_search") == "🔎 Consultando el vault…"
     assert progress_label("desconocida").startswith("⚙️")
+
+
+@pytest.mark.asyncio
+async def test_quota_error_is_reported_without_raw_dump():
+    from alfred.gateway.handlers import text_message_handler
+
+    orchestrator = MagicMock()
+    orchestrator.process_user_message = AsyncMock(
+        side_effect=Exception(
+            "429 RESOURCE_EXHAUSTED. {'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'}"
+        )
+    )
+    context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()
+    context.bot_data = {"orchestrator": orchestrator, "timezone": "Europe/Madrid"}
+    update = _text_update("¿Qué correos tengo?")
+    update.message.reply_text = AsyncMock(return_value=MagicMock(delete=AsyncMock()))
+
+    await text_message_handler(update, context)
+
+    reply = update.message.reply_text.call_args.args[0]
+    assert "cuota diaria" in reply and "09:00" in reply
+    assert "quotaId" not in reply
