@@ -35,3 +35,15 @@ def test_build_system_prompt_tones():
     # Tono personalizado
     p_custom = build_system_prompt(tone="Irónico y extremadamente sarcástico")
     assert "Tono activo: Irónico y extremadamente sarcástico" in p_custom
+
+
+def test_build_system_prompt_gmail_is_read_only():
+    prompt = build_system_prompt()
+    assert "gmail_list_unread" in prompt
+    assert "NO puedes enviar" in prompt
+
+
+def test_morning_briefing_includes_unread_email():
+    from alfred.proactivity.prompts import MORNING_BRIEFING_PROMPT
+
+    assert "gmail_list_unread" in MORNING_BRIEFING_PROMPT

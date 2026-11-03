@@ -385,3 +385,12 @@ async def test_tone_command_persists(tmp_path):
 
     await tone_command(update, context)
     assert await get_state(db, "tone") == "mentor"
+
+
+def test_progress_labels():
+    from alfred.gateway.handlers import progress_label
+
+    assert progress_label("gmail_list_unread") == "📧 Consultando el correo…"
+    assert progress_label("vault_append") == "✍️ Guardando en el vault…"
+    assert progress_label("vault_search") == "🔎 Consultando el vault…"
+    assert progress_label("desconocida").startswith("⚙️")

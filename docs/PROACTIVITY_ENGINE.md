@@ -42,7 +42,7 @@ sequenceDiagram
 
 | `system_key` | Cuándo | Contenido |
 |---|---|---|
-| `morning_briefing` | `0 8 * * *` | Eventos de hoy, tareas pendientes/vencidas, notas del inbox. También bajo demanda con `/briefing`. |
+| `morning_briefing` | `0 8 * * *` | Eventos de hoy, tareas pendientes/vencidas, correos sin leer de la bandeja principal, notas del inbox. También bajo demanda con `/briefing`. |
 | `evening_review` | `30 21 * * *` | Balance del día y primer evento de mañana. |
 | `weekly_finance` | `0 10 * * sat` | Valor neto, posiciones y rentabilidad frente a cost basis. |
 | `weekly_review` | `0 19 * * sun` | Entrenos de la semana, agenda destacada, tareas y notas nuevas; 3 focos para la siguiente. |
@@ -69,7 +69,7 @@ Comportamiento:
 
 ## 4. Heartbeat (proactividad sin ruido)
 
-Cada hora (configurable) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: eventos en las próximas 2 horas que requieran preparación y tareas vencidas). Recibe además los 3 últimos avisos enviados para no repetirlos.
+Cada hora (configurable) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: eventos en las próximas 2 horas que requieran preparación, correos sin leer que requieran acción hoy y tareas vencidas). Recibe además los 3 últimos avisos enviados para no repetirlos.
 
 - Si nada requiere atención responde `[SILENT]` y no se envía nada.
 - Respeta `QUIET_HOURS_START`/`QUIET_HOURS_END` (por defecto 23:00–07:30) y la hibernación.

@@ -145,6 +145,12 @@ flowchart LR
 - [x] Fotos (Gemini multimodal) y documentos (`markitdown`).
 - [x] Reacción 👀, typing continuo y mensaje de progreso en vivo.
 
+### Fase 10: Gmail (solo lectura)
+- [x] Scope `gmail.readonly` en el cliente OAuth de Google de `segundo-cerebro` sin invalidar tokens anteriores.
+- [x] Herramientas `gmail_list_unread`, `gmail_search`, `gmail_read_thread` (🟢).
+- [x] Correos sin leer en el Morning Briefing y en la checklist del heartbeat.
+- [ ] Siguiente paso: borradores (🟢), envío y respuesta (🟡), archivar/etiquetar y papelera (🟠) con scope `gmail.modify`.
+
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).
 - [ ] Temas de foro de Telegram por dominio (Gym, Dinero, Notas) con sesiones separadas.

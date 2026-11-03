@@ -3,9 +3,11 @@
 MORNING_BRIEFING_PROMPT = (
     "Genera el Morning Briefing de hoy. "
     "Consulta los eventos de hoy en Google Calendar (gcal_list_events), las tareas pendientes o "
-    "vencidas en Google Tasks (gtasks_list_tasks) y las notas sin procesar de la carpeta de inbox "
-    "del vault. "
-    "Presenta un resumen ejecutivo con viñetas y emojis: horarios, prioridades y enfoque del día."
+    "vencidas en Google Tasks (gtasks_list_tasks), los correos sin leer de la bandeja principal "
+    "(gmail_list_unread) y las notas sin procesar de la carpeta de inbox del vault. "
+    "Presenta un resumen ejecutivo con viñetas y emojis: horarios, prioridades, correos que "
+    "requieren atención (remitente y asunto, sin copiar su contenido) y enfoque del día. "
+    "Si alguna fuente no está disponible, indícalo en una línea y continúa con el resto."
 )
 
 EVENING_REVIEW_PROMPT = (

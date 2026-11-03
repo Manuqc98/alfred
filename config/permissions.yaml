@@ -43,6 +43,11 @@ tools:
   gcal_list_events: auto
   gtasks_list_tasks: auto
 
+  # Gmail (solo lectura: scope gmail.readonly)
+  gmail_search: auto
+  gmail_list_unread: auto
+  gmail_read_thread: auto
+
   finance_get_summary: auto
   finance_list_positions: auto
 

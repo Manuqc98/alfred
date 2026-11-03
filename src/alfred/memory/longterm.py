@@ -27,6 +27,7 @@ _TEMPLATES: Dict[str, str] = {
         "<!-- Alfred revisa esta lista cada hora en horario despierto y solo escribe si algo "
         "requiere atención. -->\n\n"
         "- Eventos de Google Calendar en las próximas 2 horas que requieran preparación o desplazamiento.\n"
+        "- Correos sin leer importantes que requieran respuesta o acción hoy (gmail_list_unread).\n"
         "- Tareas de Google Tasks vencidas o que vencen hoy.\n"
     ),
 }

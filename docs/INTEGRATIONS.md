@@ -140,6 +140,13 @@ Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cere
 - `gtasks_update_task(task_id, title=None, notes=None, status=None, due=None, tasklist_id='@default')`: 🟢 Actualiza o completa una tarea en Google Tasks.
 - `gcal_delete_event(event_id)` / `gtasks_delete_task(task_id)`: 🟠 **Borrado** (doble confirmación).
 
+### 4.3b. Correo (Gmail, solo lectura)
+Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAuth de Google Calendar con el scope `gmail.readonly`.
+- `gmail_list_unread(max_results=15, only_primary=True)`: 🟢 Correos sin leer de la bandeja de entrada (pestaña Principal por defecto).
+- `gmail_search(query, max_results=10)`: 🟢 Búsqueda con la sintaxis de Gmail (`from:`, `subject:`, `newer_than:7d`, `is:important`, `has:attachment`…).
+- `gmail_read_thread(thread_id, max_chars=8000)`: 🟢 Hilo completo en texto plano, sin citas de mensajes anteriores.
+- Sin envío, borradores, etiquetado ni borrado (el scope no lo permite). Activación: habilitar la Gmail API en el proyecto de Google Cloud y reautorizar con `setup_gcal_oauth.py`.
+
 ### 4.4. Finanzas e Inversiones
 - `finance_get_summary()`: 🟢 Resumen patrimonial consolidado (posiciones de inversión, cuentas bancarias y efectivo).
 - `finance_list_positions()`: 🟢 Desglose de posiciones actuales con ticker, ISIN, títulos y valor de mercado.

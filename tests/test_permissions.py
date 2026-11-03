@@ -82,8 +82,13 @@ def test_default_permissions_file():
             "schedule_create",
             "schedule_list",
             "schedule_cancel",
+            "gmail_search",
+            "gmail_list_unread",
+            "gmail_read_thread",
         ):
             assert gate.get_level(name) == PermissionLevel.AUTO, name
+        # Gmail es solo lectura: no hay herramientas de envío registradas como auto
+        assert gate.get_level("gmail_send") == PermissionLevel.CONFIRM
         assert gate.get_level("broker_live_login") == PermissionLevel.DENY
         assert gate.get_level("hevy_delete_account") == PermissionLevel.DENY
 

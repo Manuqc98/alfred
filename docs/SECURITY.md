@@ -40,6 +40,7 @@ El agente las invoca de forma autónoma:
 - **Finanzas y sincronizaciones:** `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync`.
 - **Lectura y Cine:** `books_search`, `books_get_summary`, `books_sync`, `letterboxd_search`, `letterboxd_get_summary`, `letterboxd_sync`.
 - **Web:** `web_search`, `web_browse`.
+- **Gmail (solo lectura, scope `gmail.readonly`):** `gmail_list_unread`, `gmail_search`, `gmail_read_thread`. El correo es la vía más probable de inyección de prompts (cualquiera puede escribirte): su contenido llega siempre como `<untrusted_external_content>` y Alfred no tiene herramientas para enviar, modificar ni borrar correo.
 - **Herramientas internas de Alfred:** `vault_append` (append-only, solo inbox y notas de captura), `memory_add`, `memory_replace`, `memory_remove` (ficheros de memoria del vault), `conversation_search`, `schedule_create`, `schedule_list`, `schedule_cancel`.
 
 ### 🟡 Nivel 2: `confirm` (Sobrescritura de notas)
@@ -112,6 +113,7 @@ Para proteger la privacidad financiera y personal, el módulo `alfred.security.r
 La redacción se aplica a: salidas de herramientas (internas y MCP), documentos adjuntos convertidos a texto y ficheros de memoria a largo plazo inyectados en el prompt.
 
 **Límites conocidos:**
+- El contenido de los correos que Alfred lee se envía a Gemini (con IBAN, tarjetas y DNI/NIE enmascarados).
 - Las **fotos** que envías se mandan a Gemini tal cual (no hay redacción de imágenes).
 - El texto que escribes o dictas tú no se enmascara.
 

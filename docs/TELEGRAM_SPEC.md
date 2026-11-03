@@ -35,6 +35,7 @@ Puedes hablarle a Alfred en lenguaje natural en cualquier momento:
 - *"¿Con qué peso hice press militar en la última sesión?"*
 - *"Acuérdate de que los viernes trabajo en remoto"* → memoria a largo plazo (`memory_add`, pie "📌 Anotado").
 - *"¿Qué te dije la semana pasada sobre el pasaporte?"* → `conversation_search`.
+- *"¿Tengo algún correo del banco esta semana?"* → `gmail_search` (Gmail en solo lectura: no envía ni modifica correo).
 
 Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…" y muestra un mensaje de estado que se va editando con las herramientas en curso ("🔎 Consultando el vault…", "📅 Consultando el calendario…", "🌐 Leyendo la página web…"); se borra al llegar la respuesta.
 

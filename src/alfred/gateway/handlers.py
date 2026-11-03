@@ -74,6 +74,7 @@ _PROGRESS_LABELS = [
     ("obsidian_", "🔎 Consultando Obsidian…"),
     ("gcal_", "📅 Consultando el calendario…"),
     ("gtasks_", "✅ Revisando tareas…"),
+    ("gmail_", "📧 Consultando el correo…"),
     ("hevy_", "🏋️ Consultando Hevy…"),
     ("finance_", "📈 Consultando finanzas…"),
     ("broker", "📈 Consultando finanzas…"),
