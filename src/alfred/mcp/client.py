@@ -17,6 +17,8 @@ from alfred.system.obsidian import is_obsidian_running
 
 logger = logging.getLogger("alfred.mcp.client")
 
+OBSIDIAN_SERVER = "mcp-obsidian"
+
 
 def _expand_env_vars(val: str, env_source: Dict[str, str]) -> str:
     """Sustituye variables de entorno con formato ${VAR} o $VAR."""
@@ -46,20 +48,16 @@ class MCPManager:
         self._tools: Dict[str, ToolSpec] = {}
         self._tool_to_server: Dict[str, str] = {}
 
-    async def start(self) -> None:
-        """Inicializa las conexiones a todos los servidores MCP configurados."""
+    def _load_servers_config(self) -> Dict[str, Any]:
         if not self.config_path.exists():
             logger.warning("Archivo de configuración MCP '%s' no encontrado.", self.config_path)
-            return
-
+            return {}
         with open(self.config_path, "r", encoding="utf-8") as f:
-            config_data = json.load(f)
+            return json.load(f).get("mcpServers", {})
 
-        servers = config_data.get("mcpServers", {})
-        self._exit_stack = AsyncExitStack()
-
-        # Diccionario para resolución de variables de entorno
-        env_map = {
+    def _env_map(self) -> Dict[str, str]:
+        """Diccionario para la resolución de variables ${VAR} en mcp_servers.json."""
+        return {
             "HOME": str(Path.home()),
             "VAULT_PATH": str(self.settings.vault_path),
             "OBSIDIAN_API_KEY": (
@@ -72,71 +70,95 @@ class MCPManager:
             "OBSIDIAN_PROTOCOL": self.settings.obsidian_protocol,
         }
 
+    def _obsidian_running(self) -> bool:
+        return is_obsidian_running(self.settings.obsidian_host, self.settings.obsidian_port)
+
+    async def start(self) -> None:
+        """Inicializa las conexiones a todos los servidores MCP configurados."""
+        servers = self._load_servers_config()
+        self._exit_stack = AsyncExitStack()
+
         for s_name, s_conf in servers.items():
             if s_conf.get("disabled", False):
                 logger.info("Servidor MCP '%s' deshabilitado en configuración.", s_name)
                 continue
 
             # Si es mcp-obsidian y Obsidian no está activo, omitir inicio silenciosamente
-            if s_name == "mcp-obsidian" and not is_obsidian_running():
+            if s_name == OBSIDIAN_SERVER and not self._obsidian_running():
                 logger.info(
                     "Obsidian cerrado. Se omitirá '%s' en el arranque (vault_* directo disponible).",
                     s_name,
                 )
                 continue
 
-            raw_command = s_conf.get("command", "")
-            raw_args = s_conf.get("args", [])
-            custom_env = s_conf.get("env", {})
+            await self._connect(s_name, s_conf)
 
-            # Preparar entorno del subproceso
-            merged_env = os.environ.copy()
-            for k, v in custom_env.items():
-                merged_env[k] = _expand_env_vars(str(v), env_map)
+    async def connect_server(self, name: str) -> bool:
+        """Conecta en caliente un servidor configurado (p. ej. mcp-obsidian tras abrir Obsidian)."""
+        if name in self._sessions:
+            return True
+        conf = self._load_servers_config().get(name)
+        if not conf or conf.get("disabled", False):
+            return False
+        if self._exit_stack is None:
+            self._exit_stack = AsyncExitStack()
+        return await self._connect(name, conf)
 
-            command = (
-                _expand_env_vars(os.path.expanduser(str(raw_command)), env_map)
-                if raw_command
-                else ""
+    async def _connect(self, s_name: str, s_conf: Dict[str, Any]) -> bool:
+        assert self._exit_stack is not None
+        env_map = self._env_map()
+        raw_command = s_conf.get("command", "")
+        raw_args = s_conf.get("args", [])
+        custom_env = s_conf.get("env", {})
+
+        # Preparar entorno del subproceso
+        merged_env = os.environ.copy()
+        for k, v in custom_env.items():
+            merged_env[k] = _expand_env_vars(str(v), env_map)
+
+        command = (
+            _expand_env_vars(os.path.expanduser(str(raw_command)), env_map) if raw_command else ""
+        )
+        args = [_expand_env_vars(os.path.expanduser(str(arg)), env_map) for arg in raw_args]
+
+        server_params = StdioServerParameters(
+            command=command,
+            args=args,
+            env=merged_env,
+        )
+
+        try:
+            logger.info("Conectando con servidor MCP '%s'...", s_name)
+            read_stream, write_stream = await self._exit_stack.enter_async_context(
+                stdio_client(server_params)
             )
-            args = [_expand_env_vars(os.path.expanduser(str(arg)), env_map) for arg in raw_args]
-
-            server_params = StdioServerParameters(
-                command=command,
-                args=args,
-                env=merged_env,
+            session = await self._exit_stack.enter_async_context(
+                ClientSession(read_stream, write_stream)
             )
+            await session.initialize()
+            self._sessions[s_name] = session
 
-            try:
-                logger.info("Conectando con servidor MCP '%s'...", s_name)
-                read_stream, write_stream = await self._exit_stack.enter_async_context(
-                    stdio_client(server_params)
+            # Descubrir herramientas
+            tools_res = await session.list_tools()
+            for tool in tools_res.tools:
+                schema = getattr(tool, "input_schema", getattr(tool, "inputSchema", {})) or {}
+                spec = ToolSpec(
+                    name=tool.name,
+                    description=tool.description or "",
+                    parameters=schema,
                 )
-                session = await self._exit_stack.enter_async_context(
-                    ClientSession(read_stream, write_stream)
-                )
-                await session.initialize()
-                self._sessions[s_name] = session
+                self._tools[tool.name] = spec
+                self._tool_to_server[tool.name] = s_name
 
-                # Descubrir herramientas
-                tools_res = await session.list_tools()
-                for tool in tools_res.tools:
-                    schema = getattr(tool, "input_schema", getattr(tool, "inputSchema", {})) or {}
-                    spec = ToolSpec(
-                        name=tool.name,
-                        description=tool.description or "",
-                        parameters=schema,
-                    )
-                    self._tools[tool.name] = spec
-                    self._tool_to_server[tool.name] = s_name
-
-                logger.info(
-                    "Servidor MCP '%s' conectado con éxito (%d herramientas registradas).",
-                    s_name,
-                    len(tools_res.tools),
-                )
-            except Exception as e:
-                logger.error("Error al conectar con servidor MCP '%s': %s", s_name, e)
+            logger.info(
+                "Servidor MCP '%s' conectado con éxito (%d herramientas registradas).",
+                s_name,
+                len(tools_res.tools),
+            )
+            return True
+        except Exception as e:
+            logger.error("Error al conectar con servidor MCP '%s': %s", s_name, e)
+            return False
 
     def get_tools(self) -> List[ToolSpec]:
         """Devuelve la lista de herramientas descubiertas en todos los servidores activos."""
@@ -255,7 +277,7 @@ class MCPManager:
                     path,
                 )
                 return await self._execute_session_tool(
-                    "segundo-cerebro", "vault_read_note", {"path": path}
+                    "segundo-cerebro", "vault_read_note", {"relative_path": path}
                 )
 
         if name in ("obsidian_simple_search", "obsidian_complex_search", "obsidian_search_by_tag"):

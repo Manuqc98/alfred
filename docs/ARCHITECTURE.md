@@ -1,97 +1,78 @@
 # Arquitectura de Alfred
 
-Este documento describe la arquitectura modular y desacoplada del sistema Alfred, diseñado para operar de forma continua y desatendida como un servicio daemon en tu PC local con Linux.
+Este documento describe la arquitectura de Alfred tal y como está implementada: un único proceso Python asíncrono que corre como servicio de usuario de systemd en tu PC Linux.
 
 ---
 
 ## 1. Principios de Diseño
 
-1. **Desacoplamiento Canales-Lógica:** El bot de Telegram es exclusivamente una interfaz de transporte e interacción (I/O). El núcleo del agente no depende de Telegram; interactúa mediante interfaces abstractas.
-2. **Capa LLM Agnóstica del Proveedor:** El núcleo del agente, la memoria y el gestor de herramientas operan sobre tipos de datos neutros (`Message`, `ToolSpec`, `ToolCall`, `LLMResponse`). Los modelos de lenguaje se conectan mediante adaptadores (`LLMProvider`). Cambiar de Gemini a Claude o incorporar LiteLLM no modifica la lógica del agente.
-3. **MCP-First y Control Dual de Obsidian:** Alfred no implementa APIs directas de Hevy, Google Calendar o plataformas financieras; actúa como un cliente MCP estándar por `stdio`. Para Obsidian soporta acceso dual: acceso directo a disco (`vault_*`) y API REST avanzada (`mcp-obsidian`), con capacidad de auto-arrancar Obsidian si está cerrado.
-4. **Permission Gate Estricto:** Toda llamada a herramientas es auditada. Las lecturas son libres, pero cualquier mutación o sincronización (🟡) o borrado (🟠) es interceptada por código antes de ejecutarse y requiere autorización interactiva vía Telegram.
-5. **Seguridad Zero-Trust:** Solo interactúa con el ID único configurado en `TELEGRAM_ALLOWED_USER_ID`. Los mensajes de cualquier otro remitente se descartan silenciosamente en el gateway.
-6. **Long Polling Nativo:** Se utiliza Long Polling bidireccional contra los servidores de Telegram, eliminando la necesidad de abrir puertos entrantes, configurar dominios o certificados SSL en el router doméstico.
+1. **Desacoplamiento Canales-Lógica:** El bot de Telegram es la interfaz de I/O. El orquestador (`AgentOrchestrator`) no depende de Telegram y opera sobre tipos neutros.
+2. **Capa LLM Agnóstica del Proveedor:** El núcleo trabaja con `Message`, `ToolSpec`, `ToolCall` y `LLMResponse`. Los modelos se conectan mediante adaptadores (`LLMProvider`); hoy solo existe `GeminiProvider`.
+3. **MCP-First + herramientas internas:** Las integraciones externas (Hevy, Google Calendar/Tasks, finanzas, vault, web) llegan por MCP vía `stdio`. Lo que depende del propio Alfred (recordatorios, memoria, búsqueda en conversaciones, captura en el vault) son **herramientas internas** registradas en `LocalToolRegistry` y expuestas al LLM igual que las MCP.
+4. **Permission Gate en código:** Cada llamada a herramienta pasa por `PermissionGate` antes de ejecutarse; el LLM no decide si algo requiere confirmación.
+5. **Proactivo pero acotado:** Las tareas de fondo (briefings, heartbeat, recordatorios con prompt) se ejecutan sin historial y **solo con herramientas `auto`**; su resultado se añade a la conversación principal para poder responderlo.
+6. **Seguridad Zero-Trust y Long Polling:** Solo se atiende a `TELEGRAM_ALLOWED_USER_ID`; sin puertos entrantes.
 
 ---
 
-## 2. Diagrama de Capas
+## 2. Diagrama de Componentes
 
 ```mermaid
 graph TD
-    subgraph Layer1 ["1. Capa de I/O y Transporte (Telegram Long Polling)"]
-        TGIn[Telegram Listener: Texto / Audio / Callbacks]
-        TGOut[Telegram Dispatcher: Mensajes / Markdowns / Teclados]
+    subgraph IO ["Gateway Telegram (src/alfred/gateway)"]
+        Auth[auth_guard group=-100]
+        Handlers[Handlers: texto, +captura, enlaces, voz, fotos, documentos, comandos, callbacks]
+        Progress[Reacción 👀 + mensaje de progreso + typing]
     end
 
-    subgraph Layer2 ["2. Seguridad y Middleware"]
-        AuthFilter[Filtro de Autorización: Telegram ID Whitelist]
-        RateLimiter[Control de Flujo & Anti-Spam]
-        VoiceTranscriber[Procesador de Voz: Faster-Whisper Local]
+    subgraph Core ["Orquestador (src/alfred/agent)"]
+        Loop[AgentOrchestrator: bucle tool-use]
+        Prompt[build_system_prompt + memoria USER.md/MEMORY.md]
+        BG[run_background_task: sin historial, solo auto]
     end
 
-    subgraph Layer3 ["3. Orquestador del Agente y Capa LLM Agnóstica"]
-        AgentLoop[Bucle ReAct / Tool-Use sobre Tipos Neutros]
-        LLMFactory[LLM Factory & Registry]
-        LLMAdapter[Adaptador de Proveedor: GeminiProvider]
-        MemoryManager[Gestor de Memoria: Historial 50-100 turnos en SQLite]
+    subgraph LLM ["Capa LLM (src/alfred/llm)"]
+        Gemini[GeminiProvider + modelo de respaldo]
+        Light[Proveedor ligero opcional para heartbeat]
     end
 
-    subgraph Layer4 ["4. Seguridad de Ejecución (Permission Gate)"]
-        PermGate{Permission Gate: config/permissions.yaml}
-        ApprovalQueue[Cola de Acciones Pendientes en SQLite]
-        DestructiveGuard[Guardia de Borrado: Doble Confirmación]
+    subgraph Sec ["Seguridad (src/alfred/security)"]
+        Gate{PermissionGate: permissions.yaml}
+        Registry[ActionRegistry: acciones pendientes en RAM, 10 min]
+        Redact[redact_sensitive_data]
     end
 
-    subgraph Layer5 ["5. Motor Autónomo y Proactivo (Background)"]
-        Scheduler[Planificador Cron: APScheduler]
-        EventBus[Bus de Eventos Internos]
-        BriefingWorker[Worker: Morning Briefing 08:00]
-        HevyWatcher[Watcher: Detección Silenciosa de Entrenos]
-        FinanceWorker[Worker: Resumen Semanal Sábados 10:00]
+    subgraph Tools ["Herramientas"]
+        Local[LocalToolRegistry: schedule_*, memory_*, conversation_search, vault_append]
+        MCP[MCPManager: segundo-cerebro, mcp-obsidian, markitdown]
     end
 
-    subgraph Layer6 ["6. Capa de Integración MCP y Sistema"]
-        MCPClient[Cliente MCP Local stdio]
-        ObsidianManager[Gestor de Ciclo de Vida de Obsidian: X11/Flatpak]
-        ToolSegundoCerebro[segundo-cerebro MCP: Vault, Hevy, GCal, Finanzas]
-        ToolObsidianREST[mcp-obsidian MCP: REST API]
-        ToolMarkitdown[markitdown MCP]
+    subgraph Data ["Persistencia"]
+        DB[(alfred.db: messages + FTS5, kv_state, scheduled_jobs)]
+        Vault[(Vault Obsidian: USER.md, MEMORY.md, HEARTBEAT.md, inbox)]
     end
 
-    TGIn --> AuthFilter
-    AuthFilter --> RateLimiter
-    RateLimiter -->|Audio| VoiceTranscriber
-    VoiceTranscriber --> AgentLoop
-    RateLimiter -->|Texto / Comandos| AgentLoop
+    subgraph Pro ["Motor proactivo (src/alfred/proactivity)"]
+        Sched[APScheduler: jobs de scheduled_jobs, heartbeat, Hevy watcher]
+    end
 
-    AgentLoop <--> MemoryManager
-    AgentLoop <--> LLMFactory
-    LLMFactory <--> LLMAdapter
-
-    AgentLoop -->|Solicita ejecutar Tool| PermGate
-    PermGate -->|🟢 Lectura auto| MCPClient
-    PermGate -->|🟡 Escritura confirm| ApprovalQueue
-    PermGate -->|🟠 Borrado destructivo| DestructiveGuard
-    ApprovalQueue --> TGOut
-    DestructiveGuard --> TGOut
-    TGIn -->|Callback de aprobación| ApprovalQueue
-    ApprovalQueue -->|Aprobado por usuario| MCPClient
-
-    Scheduler --> EventBus
-    EventBus --> BriefingWorker
-    EventBus --> HevyWatcher
-    EventBus --> FinanceWorker
-    BriefingWorker --> AgentLoop
-    HevyWatcher --> AgentLoop
-    FinanceWorker --> AgentLoop
-
-    MCPClient --> ToolSegundoCerebro
-    MCPClient --> ToolObsidianREST
-    MCPClient --> ToolMarkitdown
-    ObsidianManager -.->|Verificar salud / Levantar| ToolObsidianREST
-
-    AgentLoop --> TGOut
+    Auth --> Handlers --> Loop
+    Handlers --> Progress
+    Loop --> Prompt
+    Loop <--> Gemini
+    BG <--> Light
+    Loop --> Gate
+    Gate -->|auto| Local
+    Gate -->|auto| MCP
+    Gate -->|confirm / confirm_destructive| Registry --> Handlers
+    Local --> Redact
+    MCP --> Redact
+    Loop <--> DB
+    Local <--> DB
+    Local <--> Vault
+    Sched --> BG
+    BG --> Loop
+    Sched -->|recordatorio literal| Handlers
 ```
 
 ---
@@ -99,74 +80,61 @@ graph TD
 ## 3. Componentes Clave
 
 ### 3.1. Telegram Gateway (`src/alfred/gateway/`)
-- Implementado con `python-telegram-bot` en modo asíncrono con **Long Polling**.
-- Responsabilidades:
-  - **Recepción segura:** Valida el `update.effective_user.id` contra `TELEGRAM_ALLOWED_USER_ID`. Si no coincide, aborta inmediatamente sin respuesta.
-  - **Gestión de voz:** Descarga el fichero OGG de la nota de voz y lo canaliza a `faster-whisper`.
-  - **Formateo y fragmentación:** Trocea respuestas que superen los 4096 caracteres respetando saltos de párrafo y escapando caracteres especiales de HTML/Markdown.
-  - **Callbacks de confirmación:** Procesa los toques en botones inline para aprobar o rechazar ejecuciones interceptadas por el Permission Gate.
+- `python-telegram-bot` 22 con **Long Polling**; las actualizaciones se procesan secuencialmente.
+- `auth_guard` (grupo `-100`) descarta usuarios no autorizados y mensajes de más de 10 minutos tras un reinicio. Los **callbacks de botones no** se filtran por antigüedad: su caducidad la gestiona `ActionRegistry`.
+- `_run_agent_turn` es el turno común de texto, voz, fotos, documentos y enlaces: reacciona con 👀, mantiene la acción "escribiendo", muestra un mensaje de estado editado con las herramientas en curso (`ProgressReporter`) y entrega la respuesta (con pie "📌 Anotado" si se actualizó la memoria).
+- Entradas especiales: `+texto` y `/nota` (captura directa sin LLM), URL sola (resumen + guardado en "Leer después"), fotos (adjunto multimodal), documentos (conversión con `markitdown` o lectura directa de texto plano).
+- Formateo: `split_long_message` (antes de convertir) + `markdown_to_telegram_html` + `send_safe_reply` con fallback a texto plano.
 
-### 3.2. Capa LLM Agnóstica (`src/alfred/llm/`)
-Para garantizar que Alfred no quede acoplado a un único proveedor ni SDK:
-- **Tipos Neutros:**
-  - `Message`: Rol (`user`, `assistant`, `system`, `tool`), contenido textual, llamadas a herramientas asociadas y metadatos opacos del proveedor (`provider_meta`).
-  - `ToolSpec`: Definición neutra de nombre, descripción y parámetros en formato JSON Schema estándar.
-  - `ToolCall` y `ToolResult`: Representación desacoplada de la invocación y retorno de herramientas.
-  - `LLMResponse`: Respuesta normalizada que incluye texto generado, llamadas a herramientas solicitadas y métricas de uso de tokens.
-- **Interfaz `LLMProvider`:**
-  - `generate(messages: list[Message], tools: list[ToolSpec], options: GenerateOptions) -> LLMResponse`
-- **Adaptadores:**
-  - `GeminiProvider`: Implementa la conexión mediante el SDK oficial `google-genai`, traduciendo los tipos neutros al formato nativo de Gemini y limpiando los esquemas JSON de herramientas a la sintaxis soportada.
-  - Futuros adaptadores (`AnthropicProvider`, `LiteLLMProvider`) implementarán la misma interfaz sin alterar el bucle del agente.
-- **Configuración:** Selección en tiempo de arranque mediante `LLM_PROVIDER` (ej. `gemini`) y `LLM_MODEL` (ej. `gemini-flash-latest` o `gemini-2.5-pro`).
+### 3.2. Orquestador (`src/alfred/agent/loop.py`)
+- `process_user_message`: carga la ventana de historial (`MEMORY_WINDOW_SIZE`), la recorta para que empiece en un turno de usuario (`_trim_to_turn_boundary`), cierra llamadas huérfanas del turno anterior e invalida sus botones, y ejecuta `_run_tool_loop`.
+- `_run_tool_loop`: hasta `MAX_TOOL_ITERATIONS` iteraciones. `_execute_call` despacha a herramientas internas o MCP, enmascara (`redact_sensitive_data`), trunca (`MAX_TOOL_OUTPUT_CHARS`) y encapsula en `<untrusted_external_content>`.
+- `run_background_task`: contexto efímero (system + prompt), solo herramientas `auto` (sin `schedule_*` ni `memory_*`), nada persistido salvo el resultado final, que `record_proactive_message` añade a la sesión principal como par usuario/asistente. `[SILENT]` = no enviar nada.
+- `consolidate_session`: antes de `/clear`, pasa la conversación al LLM con solo `memory_*` disponibles.
 
-### 3.3. Gestor de Memoria Persistente (`src/alfred/memory/`)
-- Base de datos local SQLite (`alfred.db`).
-- **Historial conversacional:**
-  - Almacena el historial íntegro estructurado en los tipos neutros de Alfred.
-  - Al generar un nuevo turno, recupera una **ventana activa configurable de 50 a 100 mensajes** (o presupuesto equivalente a ~64.000 tokens), garantizando contexto amplio y continuidad conversacional.
-- **Comando `/clear`:** Permite archivar la sesión activa y comenzar una conversación limpia sin borrar el histórico de auditoría.
+### 3.3. Capa LLM (`src/alfred/llm/`)
+- Tipos neutros; `Message.attachments` lleva imágenes del turno actual (no se persisten).
+- `GeminiProvider`: SDK `google-genai`, reintentos con backoff ante 429/503 y cambio a `LLM_FALLBACK_MODEL`.
+- `get_light_llm_provider`: instancia opcional con `LLM_LIGHT_MODEL` para el heartbeat.
 
-### 3.4. Permission Gate y Seguridad (`src/alfred/security/`)
-- Intercepta toda llamada a herramientas devuelta por el LLM antes de enviarla al cliente MCP.
-- Consulta las reglas definidas en `config/permissions.yaml`:
-  - 🟢 **auto**: Se ejecuta al instante.
-  - 🟡 **confirm**: Genera un ID efímero de acción en SQLite, detiene la ejecución del agente y despacha un mensaje con teclado inline a Telegram mostrando los parámetros reales. Al pulsar `[Aprobar]`, la acción se ejecuta y el agente reanuda su respuesta.
-  - 🟠 **confirm_destructive**: Flujo de confirmación reforzado en dos toques con alerta visual de borrado (`obsidian_delete_file`, `hevy_delete_routine`).
-  - 🔴 **deny**: La herramienta jamás es registrada en los esquemas enviados al modelo.
+### 3.4. Memoria (`src/alfred/memory/`)
+- `db.py` — `alfred.db`:
+  - `messages`: historial de todas las sesiones (`/clear` renombra la sesión a `archived_*`, no borra).
+  - `messages_fts`: índice FTS5 sobre el contenido, alimentado por trigger; base de `conversation_search`.
+  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados).
+- `schedules.py` — tabla `scheduled_jobs` (recordatorios y tareas; las de sistema llevan `system_key`).
+- `longterm.py` — `USER.md`, `MEMORY.md` y `HEARTBEAT.md` en `ALFRED_VAULT_DIR` del vault: editables por el usuario, inyectados en el prompt, con límite de tamaño para forzar la consolidación.
 
-### 3.5. Gestor de Ciclo de Vida de Obsidian (`src/alfred/system/obsidian.py`)
-- Monitorea periódicamente la disponibilidad del plugin Local REST API en `http://127.0.0.1:27124`.
-- Si Obsidian no está en ejecución:
-  - Las herramientas `vault_*` (acceso directo a disco) permanecen siempre operativas.
-  - Alfred puede arrancar Obsidian en la sesión gráfica del usuario (`DISPLAY=:0 flatpak run md.obsidian.Obsidian &`), esperar a la apertura del socket y habilitar dinámicamente las herramientas de `mcp-obsidian`.
+### 3.5. Herramientas internas (`src/alfred/tools/`)
+| Herramienta | Módulo | Función |
+|---|---|---|
+| `schedule_create` / `schedule_list` / `schedule_cancel` | `schedule.py` | Recordatorios y tareas programadas (ISO 8601 o crontab) |
+| `memory_add` / `memory_replace` / `memory_remove` | `memory.py` | Memoria a largo plazo en el vault |
+| `conversation_search` | `memory.py` | Búsqueda FTS5 en todas las conversaciones |
+| `vault_append` | `capture.py` | Añadir al inbox o a notas de captura (append-only) |
 
-### 3.6. Motor Proactivo (`src/alfred/proactivity/`)
-- Bucle autónomo mediante `APScheduler` (`AsyncIOScheduler`) acoplado al loop de `asyncio`.
-- Tareas programadas principales:
-  - **08:00 (Diario):** *Morning Briefing* (Google Calendar, pendientes de Obsidian).
-  - **18:00–22:00 (Cada 30 min):** *Vigilante de Hevy* (comprobación ligera no invasiva vía `hevy_check_new_workouts`; solo alerta si hay entreno completado).
-  - **Sábados 10:00:** *Resumen Financiero Semanal* (evolución semanal consolidada de posiciones y rentabilidad acumulada contra el precio medio de compra).
-  - **21:30 (Diario):** *Evening Review*.
-- **Restricción de seguridad:** Las tareas autónomas solo tienen acceso a herramientas de nivel 🟢. Cualquier propuesta de modificación requiere confirmación del usuario.
+### 3.6. Permission Gate (`src/alfred/security/`)
+- `config/permissions.yaml`: `auto`, `confirm` (1 toque), `confirm_destructive` (2 toques), `deny` (oculta). No listada → `confirm`; fichero ausente/inválido → `deny` a todo.
+- `ActionRegistry`: acciones pendientes en memoria con caducidad de 10 minutos.
+- Ver [`SECURITY.md`](SECURITY.md).
 
-### 3.7. Capa de Integración MCP (`src/alfred/mcp/`)
-- Conexión cliente mediante el SDK oficial de Python `mcp` vía subprocesos `stdio`.
-- Servidores integrados:
-  - `segundo-cerebro`: 35 herramientas que cubren Vault, Hevy, Google Calendar, Finanzas y Cultura.
-  - `mcp-obsidian`: 15 herramientas de manipulación de notas vía REST API.
-  - `markitdown`: 1 herramienta de conversión de documentos.
+### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
+- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas, el heartbeat y el vigilante de Hevy.
+- Ver [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md).
+
+### 3.8. Vault y Obsidian (`src/alfred/vault/`, `src/alfred/system/obsidian.py`)
+- `VaultWriter`: escritura append-only con rutas canonicalizadas, sin carpetas ocultas, limitada al inbox y a las notas de captura (`config/capture_routes.yaml` + nota de lectura).
+- `start_obsidian` lanza Obsidian (Flatpak, `DISPLAY=:0`); tras arrancarlo desde `/status`, `MCPManager.connect_server("mcp-obsidian")` lo conecta en caliente.
+
+### 3.9. Integración MCP (`src/alfred/mcp/client.py`)
+- `segundo-cerebro`, `mcp-obsidian` (solo si Obsidian está abierto) y `markitdown`, configurados en `config/mcp_servers.json` con variables `${VAR}` resueltas desde `Settings`.
+- `vault_search` se descompone en subconsultas si no hay resultados; las lecturas de `mcp-obsidian` caen a `vault_*` si la API REST no responde.
 
 ---
 
 ## 4. Despliegue y Ciclo de Vida (`systemd`)
 
-Alfred opera como un servicio de usuario en Linux:
-- **Unidad de servicio:** `~/.config/systemd/user/alfred.service`.
-- **Persistencia sin sesión activa:** Se habilita la persistencia del gestor de usuario mediante:
-  ```bash
-  loginctl enable-linger $USER
-  ```
-  Esto permite que el servicio arranque con el sistema operativo y continúe ejecutándose en segundo plano aunque no haya una sesión gráfica iniciada.
+- **Unidad de servicio:** `~/.config/systemd/user/alfred.service` (ver [`OPERATIONS.md`](OPERATIONS.md)).
+- **Persistencia sin sesión activa:** `loginctl enable-linger $USER`.
 - **Reinicio ante fallos:** `Restart=on-failure`, `RestartSec=5s`.
-- **Logs unificados:** Consulta centralizada mediante `journalctl --user -u alfred -f`.
+- **Logs:** `journalctl --user -u alfred -f`.

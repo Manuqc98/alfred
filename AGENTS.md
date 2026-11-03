@@ -40,7 +40,8 @@ Antes de inspeccionar ficheros al azar o proponer refactorizaciones, **consulta 
 - [`docs/OPERATIONS.md`](docs/OPERATIONS.md): Operación como servicio systemd de usuario, logs con journald, comandos `/sleep`, `/wake`, `/shutdown` y scripts auxiliares.
 - [`docs/DECISIONS.md`](docs/DECISIONS.md): Registro de decisiones de arquitectura (ADRs: Gemini 2.5 Flash, av pin, Whisper en CPU, HTML nativo de Telegram, fail-closed).
 - [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md): "A lo que no se llega", gotchas, dependencias externas y restricciones conocidas.
-- [`docs/ROADMAP.md`](docs/ROADMAP.md): Estado de fases completadas (1, 2, 3, 3b, 5) y pendientes (4: Motor Proactivo).
+- [`docs/ROADMAP.md`](docs/ROADMAP.md): Estado de fases del proyecto.
+- [`docs/PROACTIVITY_ENGINE.md`](docs/PROACTIVITY_ENGINE.md): Recordatorios, tareas programadas, heartbeat y vigilante de Hevy.
 - [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md): Catálogo de las 54 herramientas MCP integradas.
 - [`docs/TELEGRAM_SPEC.md`](docs/TELEGRAM_SPEC.md): Especificación de comandos y callbacks de Telegram.
 
@@ -50,7 +51,9 @@ Antes de inspeccionar ficheros al azar o proponer refactorizaciones, **consulta 
 
 1. **Seguridad Zero-Trust estricta**:
    - Jamás relajar `auth_guard` (`group=-100`). Todo update que no proceda de `telegram_allowed_user_id` se descarta silenciosamente.
-   - Si una herramienta no está listada en `config/permissions.yaml`, el Permission Gate aplica `CONFIRM` por defecto. Si el archivo no existe o falla, aplica `DENY` a todo (**fail-closed**).
+   - Si una herramienta no está listada en `config/permissions.yaml`, el Permission Gate aplica `CONFIRM` por defecto. Las herramientas internas (`src/alfred/tools/`) también deben listarse ahí.
+   - Las tareas de fondo (`run_background_task`) solo usan herramientas `AUTO` y nunca `schedule_*`/`memory_*`.
+   - Las escrituras sin confirmación al vault pasan por `VaultWriter` (append-only, limitado al inbox y notas de captura). Si el archivo no existe o falla, aplica `DENY` a todo (**fail-closed**).
    - Las herramientas con nivel `DENY` están estrictamente bloqueadas en el orquestador y en `MCPManager.call_tool`.
 2. **Privacidad de Datos**:
    - Todo resultado de herramienta que viaje hacia Gemini pasa obligatoriamente por `redact_sensitive_data()` para enmascarar IBANs, números de cuenta y tarjetas.

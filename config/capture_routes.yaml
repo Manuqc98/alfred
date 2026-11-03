@@ -1,0 +1,12 @@
+# ========================================================
+# Alfred - Rutas de captura rápida por hashtag
+# ========================================================
+# Un mensaje que empiece por '+' (o /nota) se añade a la nota diaria del inbox
+# (CAPTURE_NOTE_TEMPLATE). Si contiene uno de estos hashtags, va a la nota indicada.
+# Las rutas son relativas al vault y siempre se escriben en modo append (nunca sobrescriben).
+# ========================================================
+
+routes:
+  "#idea": "00_Inbox/Ideas.md"
+  "#gasto": "00_Inbox/Gastos.md"
+  "#leer": "03_Resources/Leer_despues.md"

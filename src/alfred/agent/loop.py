@@ -1,23 +1,42 @@
 """Orquestador conversacional principal de Alfred con integración MCP y Permission Gate."""
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import Awaitable, Callable, FrozenSet, List, Optional
 
-from alfred.agent.prompt import build_system_prompt
+from alfred.agent.prompt import CONSOLIDATION_PROMPT, build_system_prompt
 from alfred.config import Settings
 from alfred.llm.base import LLMProvider
-from alfred.llm.types import Message, Role, ToolResult, ToolSpec
+from alfred.llm.types import (
+    Attachment,
+    GenerateOptions,
+    Message,
+    Role,
+    ToolCall,
+    ToolResult,
+    ToolSpec,
+)
 from alfred.mcp.client import MCPManager
 from alfred.memory.db import get_recent_messages, save_message
+from alfred.memory.longterm import LongTermMemory
 from alfred.security.approval import ActionRegistry, PendingAction
 from alfred.security.permissions import PermissionGate, PermissionLevel
-from alfred.security.redaction import redact_sensitive_data
+from alfred.security.redaction import parse_allowlist, redact_sensitive_data
+from alfred.tools.registry import LocalToolRegistry
 
 logger = logging.getLogger("alfred.agent.loop")
 
 MAX_TOOL_OUTPUT_CHARS: int = 4000
+SILENT_TOKEN = "[SILENT]"
+STEP_LIMIT_REPLY = "He completado las consultas pero alcancé el límite de pasos operativos."
+
+MEMORY_TOOLS: FrozenSet[str] = frozenset({"memory_add", "memory_replace", "memory_remove"})
+# Herramientas que una tarea de fondo no debe usar por su cuenta (evita tareas que se
+# reprograman a sí mismas o que reescriben la memoria sin que el usuario esté presente).
+BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = MEMORY_TOOLS | {"schedule_create", "schedule_cancel"}
+
+ProgressCallback = Callable[[str], Awaitable[None]]
 
 
 def _truncate_output(text: str, max_chars: int = MAX_TOOL_OUTPUT_CHARS) -> str:
@@ -28,12 +47,29 @@ def _truncate_output(text: str, max_chars: int = MAX_TOOL_OUTPUT_CHARS) -> str:
     return text
 
 
+def _trim_to_turn_boundary(history: List[Message]) -> List[Message]:
+    """Descarta los mensajes iniciales hasta el primer turno de usuario.
+
+    La ventana de memoria puede cortar a mitad de un par llamada/resultado de herramienta;
+    Gemini rechaza un `function_response` sin su `function_call` previo.
+    """
+    for i, msg in enumerate(history):
+        if msg.role == Role.USER:
+            return history[i:]
+    return []
+
+
+def _wrap_untrusted(source: str, body: str, extra_attrs: str = "") -> str:
+    return f'<untrusted_external_content source="{source}"{extra_attrs}>\n{body}\n</untrusted_external_content>'
+
+
 @dataclass
 class ProcessResult:
     """Resultado devuelto por el orquestador tras procesar un turno."""
 
     text: Optional[str] = None
     pending_action: Optional[PendingAction] = None
+    executed_calls: List[ToolCall] = field(default_factory=list)
 
     @property
     def requires_approval(self) -> bool:
@@ -51,72 +87,169 @@ class AgentOrchestrator:
         permission_gate: Optional[PermissionGate] = None,
         action_registry: Optional[ActionRegistry] = None,
         db_path: Optional[Path] = None,
-        max_tool_iterations: int = 5,
+        max_tool_iterations: Optional[int] = None,
+        local_tools: Optional[LocalToolRegistry] = None,
+        long_term_memory: Optional[LongTermMemory] = None,
+        light_provider: Optional[LLMProvider] = None,
     ) -> None:
         self.settings = settings
         self.provider = provider
+        self.light_provider = light_provider
         self.mcp_manager = mcp_manager
         self.permission_gate = permission_gate or PermissionGate()
         self.action_registry = action_registry or ActionRegistry()
+        self.local_tools = local_tools or LocalToolRegistry()
+        self.long_term_memory = long_term_memory
         self.db_path = db_path or settings.database_path
-        self.max_tool_iterations = max_tool_iterations
+        self.max_tool_iterations = max_tool_iterations or settings.max_tool_iterations
+        self._redaction_allowlist = parse_allowlist(settings.redaction_allowlist)
+
+    # ------------------------------------------------------------------
+    # Utilidades internas
+    # ------------------------------------------------------------------
+
+    def redact(self, text: str) -> str:
+        return redact_sensitive_data(text, self._redaction_allowlist)
+
+    def _resolve_tone(self, tone: Optional[str]) -> str:
+        return str(tone or self.settings.alfred_tone or "jarvis")
+
+    def _system_prompt(self, tone: str) -> str:
+        profile = memory = ""
+        if self.long_term_memory:
+            profile = self.redact(self.long_term_memory.read("user"))
+            memory = self.redact(self.long_term_memory.read("memory"))
+        return build_system_prompt(
+            timezone_str=self.settings.timezone,
+            tone=tone,
+            user_profile=profile,
+            long_term_memory=memory,
+        )
+
+    def _available_tools(
+        self,
+        only_auto: bool = False,
+        include: Optional[FrozenSet[str]] = None,
+        exclude: FrozenSet[str] = frozenset(),
+    ) -> List[ToolSpec]:
+        """Herramientas internas + MCP, sin las DENY y opcionalmente solo las AUTO."""
+        specs: List[ToolSpec] = list(self.local_tools.get_tools())
+        if self.mcp_manager:
+            specs.extend(self.mcp_manager.get_tools())
+        specs = list(self.permission_gate.filter_tools_for_llm(specs))
+        if include is not None:
+            specs = [s for s in specs if s.name in include]
+        if only_auto:
+            specs = [
+                s for s in specs if self.permission_gate.get_level(s.name) == PermissionLevel.AUTO
+            ]
+        return [s for s in specs if s.name not in exclude]
+
+    async def _load_history(self, session_id: str) -> List[Message]:
+        history = await get_recent_messages(
+            self.db_path,
+            limit=self.settings.memory_window_size,
+            session_id=session_id,
+        )
+        return _trim_to_turn_boundary(history)
+
+    async def _close_orphan_calls(self, history: List[Message], session_id: str) -> None:
+        """Invariante de Tool Calling: cierra llamadas sin resultado del turno previo.
+
+        Ocurre si el usuario ignoró un botón de confirmación y envió un mensaje nuevo. Las
+        acciones pendientes de esa sesión se invalidan para que un toque tardío no inserte
+        resultados duplicados en el historial.
+        """
+        if not (history and history[-1].role == Role.ASSISTANT and history[-1].tool_calls):
+            return
+        orphan_calls = history[-1].tool_calls
+        logger.info(
+            "Detectadas %d llamadas a herramientas sin resolver en el turno previo; cerrando con resultado de cancelación.",
+            len(orphan_calls),
+        )
+        cancellation_results = [
+            ToolResult(
+                call_id=c.id,
+                name=c.name,
+                content="Acción cancelada o ignorada por el usuario al enviar una nueva solicitud.",
+                is_error=True,
+            )
+            for c in orphan_calls
+        ]
+        close_tool_msg = Message.tool(cancellation_results)
+        await save_message(self.db_path, close_tool_msg, session_id=session_id)
+        history.append(close_tool_msg)
+        self.action_registry.discard_session(session_id)
+
+    def _denied_result(self, call: ToolCall) -> ToolResult:
+        logger.warning("Intento de ejecución bloqueado (DENY): '%s'", call.name)
+        return ToolResult(
+            call_id=call.id,
+            name=call.name,
+            content=_wrap_untrusted(
+                call.name,
+                f"Error de seguridad: La herramienta '{call.name}' está denegada por política de permisos y no puede ejecutarse.",
+                ' security_block="true"',
+            ),
+            is_error=True,
+        )
+
+    async def _execute_call(self, call: ToolCall, authorized: bool = False) -> ToolResult:
+        """Ejecuta una herramienta (interna o MCP), enmascara, trunca y encapsula su salida."""
+        is_error = False
+        try:
+            if self.local_tools.has(call.name):
+                raw_output = await self.local_tools.call(call.name, call.arguments)
+            elif self.mcp_manager:
+                raw_output = await self.mcp_manager.call_tool(call.name, call.arguments)
+            else:
+                raw_output = "Error: Gestor MCP no inicializado."
+                is_error = True
+        except Exception as e:
+            logger.error("Error al ejecutar '%s': %s", call.name, e)
+            raw_output = f"Error de ejecución: {e}"
+            is_error = True
+
+        # S6: Enmascarar datos financieros y personales sensibles
+        # B3: Truncar salidas gigantes para no saturar tokens
+        body = _truncate_output(self.redact(raw_output), self.settings.max_tool_output_chars)
+        extra = ' user_authorized="true"' if authorized else ""
+        return ToolResult(
+            call_id=call.id,
+            name=call.name,
+            content=_wrap_untrusted(call.name, body, extra),
+            is_error=is_error,
+        )
+
+    # ------------------------------------------------------------------
+    # Turnos conversacionales
+    # ------------------------------------------------------------------
 
     async def process_user_message(
         self,
         text: str,
         session_id: str = "default",
         tone: Optional[str] = None,
+        attachments: Optional[List[Attachment]] = None,
+        progress: Optional[ProgressCallback] = None,
     ) -> ProcessResult:
         """Procesa un mensaje de usuario recuperando contexto, evaluando herramientas y permisos."""
-        # 1. Recuperar ventana activa de mensajes anteriores
-        history = await get_recent_messages(
-            self.db_path,
-            limit=self.settings.memory_window_size,
-            session_id=session_id,
-        )
+        history = await self._load_history(session_id)
+        await self._close_orphan_calls(history, session_id)
 
-        # Invariante de Tool Calling: Sanear posibles llamadas a herramientas huérfanas
-        # (ej. si el usuario ignoró un botón de confirmación anterior y envió un nuevo mensaje)
-        if history and history[-1].role == Role.ASSISTANT and history[-1].tool_calls:
-            orphan_calls = history[-1].tool_calls
-            logger.info(
-                "Detectadas %d llamadas a herramientas sin resolver en el turno previo; cerrando con resultado de cancelación.",
-                len(orphan_calls),
-            )
-            cancellation_results = [
-                ToolResult(
-                    call_id=c.id,
-                    name=c.name,
-                    content="Acción cancelada o ignorada por el usuario al enviar una nueva solicitud.",
-                    is_error=True,
-                )
-                for c in orphan_calls
-            ]
-            close_tool_msg = Message.tool(cancellation_results)
-            await save_message(self.db_path, close_tool_msg, session_id=session_id)
-            history.append(close_tool_msg)
-
-        # 2. Guardar el nuevo mensaje del usuario en memoria
-        user_msg = Message.user(text)
+        # Los adjuntos se envían al LLM en este turno pero solo el texto se persiste
+        user_msg = Message.user(text, attachments=attachments)
         await save_message(self.db_path, user_msg, session_id=session_id)
 
-        # 3. Filtrar herramientas disponibles excluyendo aquellas con nivel DENY
-        available_tools = []
-        if self.mcp_manager:
-            all_tools = self.mcp_manager.get_tools()
-            available_tools = self.permission_gate.filter_tools_for_llm(all_tools)
+        active_tone = self._resolve_tone(tone)
+        messages_to_send = [Message.system(self._system_prompt(active_tone))] + history + [user_msg]
 
-        # 4. Construir lista de mensajes con system instruction y tono activo
-        active_tone: str = str(tone or getattr(self.settings, "alfred_tone", "jarvis") or "jarvis")
-        system_instruction = build_system_prompt(tone=active_tone)
-        messages_to_send = [Message.system(system_instruction)] + history + [user_msg]
-
-        # 5. Bucle de razonamiento y ejecución de herramientas
         return await self._run_tool_loop(
             messages_to_send=messages_to_send,
-            available_tools=available_tools,
+            available_tools=self._available_tools(),
             session_id=session_id,
             active_tone=active_tone,
+            progress=progress,
         )
 
     async def _run_tool_loop(
@@ -125,214 +258,162 @@ class AgentOrchestrator:
         available_tools: List[ToolSpec],
         session_id: str,
         active_tone: str,
+        *,
+        persist: bool = True,
+        interactive: bool = True,
+        progress: Optional[ProgressCallback] = None,
+        provider: Optional[LLMProvider] = None,
     ) -> ProcessResult:
-        """Ejecuta el ciclo de razonamiento y despacho de herramientas hasta respuesta final o confirmación."""
-        iterations = 0
-        while iterations < self.max_tool_iterations:
-            iterations += 1
+        """Ejecuta el ciclo de razonamiento y despacho de herramientas hasta respuesta final o confirmación.
+
+        En modo no interactivo (tareas de fondo) no se persiste nada, las herramientas que
+        requieren confirmación devuelven error en lugar de pausar y solo se aceptan las
+        herramientas ofrecidas.
+        """
+        llm = provider or self.provider
+        options = GenerateOptions(temperature=self.settings.llm_temperature)
+        offered = {t.name for t in available_tools}
+        executed: List[ToolCall] = []
+
+        for iteration in range(1, self.max_tool_iterations + 1):
             logger.info(
                 "Invocando LLM (iteración %d, %d mensajes, %d herramientas disponibles)...",
-                iterations,
+                iteration,
                 len(messages_to_send),
                 len(available_tools),
             )
-            response = await self.provider.generate(
+            response = await llm.generate(
                 messages=messages_to_send,
                 tools=available_tools if available_tools else None,
+                options=options,
             )
 
             # Si el modelo no pide herramientas, es la respuesta final
             if not response.has_tool_calls:
-                reply_text = response.content or "Entendido."
-                assistant_msg = Message.assistant(
-                    text=reply_text,
-                    provider_meta=response.provider_meta,
-                )
-                await save_message(self.db_path, assistant_msg, session_id=session_id)
-                return ProcessResult(text=reply_text)
+                reply_text = response.content or ("Entendido." if interactive else None)
+                if persist:
+                    await save_message(
+                        self.db_path,
+                        Message.assistant(text=reply_text, provider_meta=response.provider_meta),
+                        session_id=session_id,
+                    )
+                return ProcessResult(text=reply_text, executed_calls=executed)
 
-            # Si el modelo propone herramientas:
             logger.info("El LLM solicitó %d llamadas a herramientas.", len(response.tool_calls))
             assistant_msg = Message.assistant(
                 text=response.content,
                 tool_calls=response.tool_calls,
                 provider_meta=response.provider_meta,
             )
-            await save_message(self.db_path, assistant_msg, session_id=session_id)
+            if persist:
+                await save_message(self.db_path, assistant_msg, session_id=session_id)
             messages_to_send.append(assistant_msg)
 
-            # Evaluar permisos de cada herramienta solicitada
             tool_results: List[ToolResult] = []
             for i, call in enumerate(response.tool_calls):
                 level = self.permission_gate.get_level(call.name)
                 logger.info("Herramienta solicitada: '%s' (Nivel: %s)", call.name, level.value)
 
-                # S1: Si es DENY, bloquear terminantemente la ejecución
-                if level == PermissionLevel.DENY:
-                    logger.warning("Intento de ejecución bloqueado (DENY): '%s'", call.name)
-                    safe_wrapped = (
-                        f'<untrusted_external_content source="{call.name}" security_block="true">\n'
-                        f"Error de seguridad: La herramienta '{call.name}' está denegada por política de permisos y no puede ejecutarse.\n"
-                        f"</untrusted_external_content>"
-                    )
-                    tool_results.append(
-                        ToolResult(
-                            call_id=call.id,
-                            name=call.name,
-                            content=safe_wrapped,
-                            is_error=True,
-                        )
-                    )
+                # S1: Si es DENY (o no se ofreció en una tarea de fondo), bloquear la ejecución
+                if level == PermissionLevel.DENY or (not interactive and call.name not in offered):
+                    tool_results.append(self._denied_result(call))
                     continue
 
                 # B1: Si requiere confirmación interactiva (🟡 o 🟠):
                 if level in (PermissionLevel.CONFIRM, PermissionLevel.CONFIRM_DESTRUCTIVE):
-                    remaining = response.tool_calls[i + 1 :]
+                    if not interactive:
+                        tool_results.append(
+                            ToolResult(
+                                call_id=call.id,
+                                name=call.name,
+                                content="Error: esta acción requiere confirmación del usuario y no está disponible en tareas de segundo plano.",
+                                is_error=True,
+                            )
+                        )
+                        continue
                     action = self.action_registry.register(
                         tool_call=call,
                         permission=level,
                         session_id=session_id,
                         tone=active_tone,
                         completed_results=tool_results,
-                        remaining_calls=remaining,
+                        remaining_calls=response.tool_calls[i + 1 :],
                     )
                     logger.info("Acción '%s' pausada a la espera de autorización.", action.id)
                     return ProcessResult(
                         text=response.content,
                         pending_action=action,
+                        executed_calls=executed,
                     )
 
-                # Si es de ejecución automática libre (🟢 AUTO):
-                try:
-                    if self.mcp_manager:
-                        raw_output = await self.mcp_manager.call_tool(call.name, call.arguments)
-                    else:
-                        raw_output = "Error: Gestor MCP no inicializado."
-                except Exception as e:
-                    logger.error("Error al ejecutar '%s': %s", call.name, e)
-                    raw_output = f"Error de ejecución: {e}"
-
-                # S6: Enmascarar datos financieros y personales sensibles
-                # B3: Truncar salidas gigantes para no saturar tokens
-                redacted_output = _truncate_output(redact_sensitive_data(raw_output))
-
-                # Encapsular en delimitadores de seguridad para mitigar inyecciones
-                safe_wrapped = (
-                    f'<untrusted_external_content source="{call.name}">\n'
-                    f"{redacted_output}\n"
-                    f"</untrusted_external_content>"
-                )
-                tool_results.append(
-                    ToolResult(
-                        call_id=call.id,
-                        name=call.name,
-                        content=safe_wrapped,
-                    )
-                )
+                # 🟢 AUTO: ejecución autónoma
+                if progress:
+                    try:
+                        await progress(call.name)
+                    except Exception as err:
+                        logger.debug("Error notificando progreso: %s", err)
+                tool_results.append(await self._execute_call(call))
+                executed.append(call)
 
             # Inyectar resultados de herramientas para la siguiente iteración
             tool_msg = Message.tool(tool_results)
-            await save_message(self.db_path, tool_msg, session_id=session_id)
+            if persist:
+                await save_message(self.db_path, tool_msg, session_id=session_id)
             messages_to_send.append(tool_msg)
 
         # Si supera el número de iteraciones máximas:
-        fallback_reply = "He completado las consultas pero alcancé el límite de pasos operativos."
-        await save_message(
-            self.db_path, Message.assistant(text=fallback_reply), session_id=session_id
-        )
-        return ProcessResult(text=fallback_reply)
+        logger.warning("Límite de %d iteraciones alcanzado.", self.max_tool_iterations)
+        if not interactive:
+            return ProcessResult(text=None, executed_calls=executed)
+        if persist:
+            await save_message(
+                self.db_path, Message.assistant(text=STEP_LIMIT_REPLY), session_id=session_id
+            )
+        return ProcessResult(text=STEP_LIMIT_REPLY, executed_calls=executed)
 
-    async def execute_approved_action(self, action: PendingAction) -> str:
+    async def execute_approved_action(
+        self, action: PendingAction, progress: Optional[ProgressCallback] = None
+    ) -> str:
         """Ejecuta una acción autorizada por el usuario y completa el ciclo conversacional."""
         call = action.tool_call
         session_id = action.session_id
         logger.info("Ejecutando acción aprobada por el usuario: %s (%s)", call.name, action.id)
 
-        try:
-            if self.mcp_manager:
-                raw_output = await self.mcp_manager.call_tool(call.name, call.arguments)
-            else:
-                raw_output = "Error: Gestor MCP no disponible."
-        except Exception as e:
-            logger.error("Error en ejecución de acción aprobada '%s': %s", call.name, e)
-            raw_output = f"Error al ejecutar la acción aprobada: {e}"
-
-        # S6: Enmascarar datos sensibles
-        # B3: Truncar salidas si exceden el límite de contexto
-        redacted_output = _truncate_output(redact_sensitive_data(raw_output))
-
-        safe_wrapped = (
-            f'<untrusted_external_content source="{call.name}" user_authorized="true">\n'
-            f"{redacted_output}\n"
-            f"</untrusted_external_content>"
-        )
-
-        current_result = ToolResult(call_id=call.id, name=call.name, content=safe_wrapped)
-        all_results = list(action.completed_results) + [current_result]
+        all_results = list(action.completed_results) + [
+            await self._execute_call(call, authorized=True)
+        ]
 
         # B1: Procesar cualquier llamada restante tras la aprobada
         for rem_call in action.remaining_calls:
             rem_level = self.permission_gate.get_level(rem_call.name)
             if rem_level == PermissionLevel.DENY:
-                rem_wrapped = (
-                    f'<untrusted_external_content source="{rem_call.name}" security_block="true">\n'
-                    f"Error de seguridad: La herramienta '{rem_call.name}' está denegada por política de permisos.\n"
-                    f"</untrusted_external_content>"
-                )
-                all_results.append(
-                    ToolResult(
-                        call_id=rem_call.id, name=rem_call.name, content=rem_wrapped, is_error=True
-                    )
-                )
+                all_results.append(self._denied_result(rem_call))
             elif rem_level == PermissionLevel.AUTO:
-                try:
-                    if self.mcp_manager:
-                        r_out = await self.mcp_manager.call_tool(rem_call.name, rem_call.arguments)
-                    else:
-                        r_out = "Error: Gestor MCP no disponible."
-                except Exception as e:
-                    r_out = f"Error de ejecución: {e}"
-                r_redacted = _truncate_output(redact_sensitive_data(r_out))
-                r_wrapped = (
-                    f'<untrusted_external_content source="{rem_call.name}">\n'
-                    f"{r_redacted}\n"
-                    f"</untrusted_external_content>"
-                )
-                all_results.append(
-                    ToolResult(call_id=rem_call.id, name=rem_call.name, content=r_wrapped)
-                )
+                all_results.append(await self._execute_call(rem_call))
             else:
-                rem_content = f"Operación '{rem_call.name}' requiere confirmación independiente y ha sido omitida."
                 all_results.append(
                     ToolResult(
-                        call_id=rem_call.id, name=rem_call.name, content=rem_content, is_error=True
+                        call_id=rem_call.id,
+                        name=rem_call.name,
+                        content=f"Operación '{rem_call.name}' requiere confirmación independiente y ha sido omitida.",
+                        is_error=True,
                     )
                 )
 
         # Guardar todos los resultados combinados en la base de datos
-        tool_msg = Message.tool(all_results)
-        await save_message(self.db_path, tool_msg, session_id=session_id)
+        await save_message(self.db_path, Message.tool(all_results), session_id=session_id)
 
         # Reconstruir contexto y continuar el bucle con herramientas disponibles
-        history = await get_recent_messages(
-            self.db_path,
-            limit=self.settings.memory_window_size,
-            session_id=session_id,
-        )
-        active_tone = action.tone or getattr(self.settings, "alfred_tone", "jarvis") or "jarvis"
-        system_instruction = build_system_prompt(tone=active_tone)
-        prompt_messages = [Message.system(system_instruction)] + history
-
-        available_tools = []
-        if self.mcp_manager:
-            all_tools = self.mcp_manager.get_tools()
-            available_tools = self.permission_gate.filter_tools_for_llm(all_tools)
+        history = await self._load_history(session_id)
+        active_tone = self._resolve_tone(action.tone)
+        prompt_messages = [Message.system(self._system_prompt(active_tone))] + history
 
         result = await self._run_tool_loop(
             messages_to_send=prompt_messages,
-            available_tools=available_tools,
+            available_tools=self._available_tools(),
             session_id=session_id,
             active_tone=active_tone,
+            progress=progress,
         )
         return result.text or f"Acción '{call.name}' ejecutada con éxito."
 
@@ -369,3 +450,84 @@ class AgentOrchestrator:
             self.db_path, Message.assistant(text=notification), session_id=session_id
         )
         return notification
+
+    # ------------------------------------------------------------------
+    # Tareas en segundo plano (motor proactivo, /briefing, consolidación)
+    # ------------------------------------------------------------------
+
+    async def run_background_task(
+        self,
+        prompt: str,
+        *,
+        tone: Optional[str] = None,
+        deliver_session_id: Optional[str] = None,
+        title: str = "Tarea programada",
+        light: bool = False,
+        include_tools: Optional[FrozenSet[str]] = None,
+    ) -> Optional[str]:
+        """Ejecuta un prompt autocontenido sin historial y solo con herramientas AUTO.
+
+        Devuelve None si el modelo responde `[SILENT]` o no produce texto. Si se indica
+        `deliver_session_id`, la respuesta se añade a esa conversación para que el usuario
+        pueda contestarla con contexto.
+        """
+        active_tone = self._resolve_tone(tone)
+        tools = self._available_tools(
+            only_auto=True,
+            include=include_tools,
+            exclude=BACKGROUND_EXCLUDED_TOOLS if include_tools is None else frozenset(),
+        )
+        messages = [Message.system(self._system_prompt(active_tone)), Message.user(prompt)]
+        llm = self.light_provider if (light and self.light_provider) else self.provider
+
+        result = await self._run_tool_loop(
+            messages_to_send=messages,
+            available_tools=tools,
+            session_id="background",
+            active_tone=active_tone,
+            persist=False,
+            interactive=False,
+            provider=llm,
+        )
+        text = (result.text or "").strip()
+        if not text or SILENT_TOKEN in text:
+            logger.info("Tarea de fondo '%s' sin nada que comunicar.", title)
+            return None
+        if deliver_session_id:
+            await self.record_proactive_message(deliver_session_id, title, text)
+        return text
+
+    async def record_proactive_message(self, session_id: str, title: str, text: str) -> None:
+        """Añade un mensaje proactivo a la conversación principal como par usuario/asistente."""
+        last = await get_recent_messages(self.db_path, limit=1, session_id=session_id)
+        if last and last[-1].role == Role.ASSISTANT and last[-1].tool_calls:
+            # Hay una confirmación pendiente: no romper el par llamada/resultado
+            logger.info("Sesión con acción pendiente; '%s' no se añade al historial.", title)
+            return
+        await save_message(
+            self.db_path,
+            Message.user(f"[Mensaje automático de Alfred — {title}]"),
+            session_id=session_id,
+        )
+        await save_message(self.db_path, Message.assistant(text=text), session_id=session_id)
+
+    async def consolidate_session(self, session_id: str) -> Optional[str]:
+        """Extrae hechos duraderos de la sesión activa a la memoria a largo plazo."""
+        if not self.long_term_memory:
+            return None
+        history = await get_recent_messages(
+            self.db_path, limit=self.settings.memory_window_size, session_id=session_id
+        )
+        lines = [
+            f"{'Usuario' if m.role == Role.USER else 'Alfred'}: {m.content}"
+            for m in history
+            if m.role in (Role.USER, Role.ASSISTANT) and m.content
+        ]
+        if not lines:
+            return None
+        transcript = "\n".join(lines)[-12000:]
+        return await self.run_background_task(
+            CONSOLIDATION_PROMPT.format(transcript=transcript),
+            title="Consolidación de memoria",
+            include_tools=MEMORY_TOOLS,
+        )

@@ -30,45 +30,55 @@ flowchart TD
 ### 2.1. Mensajes de Texto Libre (Conversación Natural)
 Puedes hablarle a Alfred en lenguaje natural en cualquier momento:
 - *"Alfred, ¿qué tengo hoy en la agenda?"*
-- *"Apunta en una nota en Obsidian que debo llamar al fontanero el martes a las 11:00"*
+- *"Recuérdame mañana a las 9 llamar al fontanero"* → recordatorio en Telegram (`schedule_create`).
+- *"Cada lunes a las 8 revisa mis tareas vencidas"* → tarea recurrente con prompt.
 - *"¿Con qué peso hice press militar en la última sesión?"*
-- *"¿Cómo va el desglose patrimonial de la cartera?"*
+- *"Acuérdate de que los viernes trabajo en remoto"* → memoria a largo plazo (`memory_add`, pie "📌 Anotado").
+- *"¿Qué te dije la semana pasada sobre el pasaporte?"* → `conversation_search`.
 
-### 2.2. Notas de Voz (Voice-First)
-- **Flujo:** Envías una nota de voz desde la aplicación móvil de Telegram.
-- **Procesamiento:**
-  1. Telegram emite la acción visual `record_voice` o `typing`.
-  2. El bot descarga el fichero `.oga`/`.ogg` en memoria temporal.
-  3. Pasa por el modelo local `faster-whisper` (privado, ultrarrápido y sin coste de tokens).
-  4. La transcripción se inyecta en el orquestador como si fuera un mensaje de texto del usuario.
-  5. Alfred procesa la petición y responde con texto formateado.
+Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…" y muestra un mensaje de estado que se va editando con las herramientas en curso ("🔎 Consultando el vault…", "📅 Consultando el calendario…", "🌐 Leyendo la página web…"); se borra al llegar la respuesta.
 
-### 2.3. Comandos Rápidos (`/commands`)
+### 2.2. Captura Rápida (sin LLM)
+- Un mensaje que empieza por `+` (o `/nota texto`) se añade al instante a la nota diaria del inbox (`CAPTURE_NOTE_TEMPLATE`, por defecto `00_Inbox/AAAA-MM-DD.md`) como `- HH:MM texto`.
+- Si contiene un hashtag de `config/capture_routes.yaml` (`#idea`, `#gasto`, `#leer`…) va a la nota asociada.
+- Confirmación: reacción ✍ (y un mensaje con la ruta si se enrutó por hashtag).
 
-Para consultas recurrentes de alta frecuencia se habilitan comandos directos:
+### 2.3. Enlaces
+- Un mensaje que es **solo una URL** se abre con `web_browse`, se resume en 3 viñetas y se añade como `- [ ] [Título](url) — resumen` a `READ_LATER_NOTE`.
+- `/leer` lista las casillas sin marcar de esa nota (márcalas en Obsidian al leerlas).
 
-| Comando | Descripción | Nivel de Permiso |
-| :--- | :--- | :--- |
-| `/start` | Saludo inicial, chequeo de conectividad y estado de servicios. | 🟢 Lectura |
-| `/ping` | Comprobación de latencia y estado vivo del proceso. | 🟢 Local |
-| `/status` | Estado del daemon (tiempo activo, memoria RAM, CPU, estado MCP y Obsidian). | 🟢 Local |
-| `/sleep` | Activa modo hibernación (descarga Whisper de memoria, ~0.0% CPU, wake-on-message). | 🟢 Local |
-| `/wake` | Despierta a Alfred del modo hibernación. | 🟢 Local |
-| `/shutdown` | Solicita confirmación en dos pasos para apagar el proceso por completo. | 🟡 Control |
-| `/clear` | Archiva la sesión activa y limpia el buffer conversacional en memoria. | 🟢 Local |
-| `/tone` | Consulta o cambia en caliente el tono conversacional (`jarvis`, `cercano`, `ejecutivo`, `mentor`). | 🟢 Local |
-| `/briefing` | Fuerza el envío inmediato del *Morning Briefing* con agenda y notas pendientes. | 🟢 Lectura |
-| `/hevy` | Muestra el estado del último entreno registrado, volumen y récords alcanzados. | 🟢 Lectura |
-| `/finance` | Resumen rápido de valor total del portfolio, desglose por plataformas y liquidez. | 🟢 Lectura |
+### 2.4. Fotos y Documentos
+- **Fotos:** se envían a Gemini como imagen junto al pie de foto. Sin pie, Alfred la describe y propone la acción útil (ticket → registrar gasto con `#gasto`, cartel/captura con fecha → evento, pizarra → nota), preguntando antes de guardar.
+- **Documentos** (PDF, Office, etc., ≤20 MB): se convierten a Markdown con `markitdown` (los de texto plano se leen directamente), se enmascaran y se pasan al LLM como contenido no confiable junto al pie del mensaje (por defecto: resumir y preguntar qué hacer).
+- El historial guarda el texto del turno, no la imagen.
 
-*(Nota: La captura de notas en Obsidian no requiere un comando rígido; se realiza en lenguaje natural pasando por el orquestador con confirmación de escritura).*
+### 2.5. Notas de Voz (Voice-First)
+1. Telegram muestra la acción `record_voice` mientras se descarga y transcribe el `.oga`.
+2. Transcripción local con `faster-whisper` (o Gemini si `VOICE_TRANSCRIBER=gemini`).
+3. El texto entra en el orquestador como `🎤 [Nota de voz transcrita]: …` y sigue el mismo flujo que un mensaje escrito.
 
-### 2.4. Teclados Interactivos y Flujos de Confirmación (Permission Gate)
+### 2.6. Comandos
+
+| Comando | Descripción |
+| :--- | :--- |
+| `/start` | Bienvenida y resumen de lo que se le puede enviar. |
+| `/briefing` | Morning Briefing inmediato (también se añade a la conversación para poder responderlo). |
+| `/reminders` | Lista recordatorios y tareas programadas con botón 🗑 para cancelarlas. |
+| `/nota <texto>` | Captura rápida en el vault (equivale a `+texto`). |
+| `/leer` | Enlaces pendientes de la nota de lectura. |
+| `/tone [nombre]` | Consulta o cambia el tono (`jarvis`, `cercano`, `ejecutivo`, `mentor`); persiste tras reiniciar. |
+| `/status` | Uptime, modelo, herramientas MCP e internas, RAM/CPU, Obsidian (con botón para arrancarlo y conectar su MCP) y próxima tarea. |
+| `/ping` | Latencia. |
+| `/clear` | Guarda en memoria lo importante de la conversación y la archiva. |
+| `/sleep` · `/wake` | Hibernación (pausa rutinas automáticas; tus recordatorios siguen activos) y despertar. Cualquier mensaje también despierta. |
+| `/shutdown` | Apagado completo del proceso tras confirmación. |
+
+### 2.7. Teclados Interactivos y Flujos de Confirmación (Permission Gate)
 
 Cuando el agente necesita ejecutar herramientas que alteran datos o implican borrados, la ejecución se pausa y Alfred despacha un teclado inline:
 
-#### 🟡 Flujo 1: Mutaciones y Sincronizaciones (`confirm`)
-Ejemplo al solicitar crear una nota o registrar un evento en el calendario:
+#### 🟡 Flujo 1: Sobrescritura de notas (`confirm`)
+Ejemplo al pedir que cree o reescriba una nota completa:
 ```text
 📝 Propuesta de acción en Obsidian:
 • Herramienta: vault_write_note
@@ -83,41 +93,37 @@ Ejemplo al solicitar crear una nota o registrar un evento en el calendario:
 [ ✅ Aprobar ]  [ ❌ Rechazar ]
 ```
 
-#### 🟠 Flujo 2: Acciones Destructivas (`confirm_destructive`)
-Para eliminación de notas (`obsidian_delete_file`) o rutinas de gimnasio (`hevy_delete_routine`), se exige confirmación destacada en dos pasos:
+#### 🟠 Flujo 2: Borrados (`confirm_destructive`)
+Para borrar eventos (`gcal_delete_event`), tareas (`gtasks_delete_task`) o rutinas (`hevy_delete_routine`) se exige confirmación en dos pasos:
 ```text
-🚨 ATENCIÓN: SOLICITUD DE BORRADO PERMANENTE
-• Herramienta: obsidian_delete_file
-• Archivo objetivo: 00_Inbox/borrador_antiguo.md
+🚨 ATENCIÓN: SOLICITUD DE ACCIÓN DESTRUCTIVA
+• Herramienta: gcal_delete_event
+• Parámetros: {"event_id": "..."}
 
-Esta acción eliminará el archivo del Vault de forma irreversible.
+⚠️ Esta acción eliminará datos de forma permanente e irreversible.
 [ 🗑️ Proceder al borrado ]  [ ❌ Cancelar ]
 ```
-Al pulsar el primer botón, el mensaje se actualiza exigiendo confirmación final:
+Al pulsar el primer botón, el mensaje exige la confirmación final:
 ```text
-⚠️ ¿Estás absolutamente seguro de eliminar definitivamente 'borrador_antiguo.md'?
+⚠️ CONFIRMACIÓN DEFINITIVA
 [ ⚠️ Confirmar borrado definitivo ]  [ ❌ Cancelar ]
 ```
+Los ficheros del vault no se pueden borrar desde Alfred (`obsidian_delete_file` es `deny`).
+
+Si ignoras un botón y escribes otra cosa, la acción se cancela y el botón queda caducado.
 
 ---
 
 ## 3. Notificaciones Proactivas (Push)
 
-Alfred monitoriza en segundo plano y te contacta de forma autónoma en momentos clave:
+Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 
-1. **Morning Briefing (08:00 Diariamente):**
-   - Saludo matutino.
-   - Citas y eventos de Google Calendar del día con horarios y ubicaciones.
-   - Notas pendientes con prioridad alta en `00_Inbox` del Segundo Cerebro.
-   - Comprobación de si hoy toca entrenamiento según histórico o agenda.
-2. **Vigilante Post-Entrenamiento (18:00–22:00, cada 30 min):**
-   - Comprobación silenciosa (`hevy_check_new_workouts`).
-   - Al detectar un entreno finalizado: envía notificación con tonelaje, duración, récords personales (PRs) batidos y botón interactivo para sincronizar la nota en Obsidian.
-3. **Resumen Financiero Semanal (Sábados 10:00):**
-   - Consolidación del cierre semanal de mercados (incorporando extractos oficiales de inversión y cartera consolidada de activos).
-   - Variación porcentual semanal por posición y rentabilidad acumulada contra el precio medio de compra real.
-4. **Evening Review (21:30 Diariamente):**
-   - Breve balance de compromisos completados en la jornada y primer evento programado para el día siguiente.
+1. **Morning Briefing** (08:00), **Evening Review** (21:30), **Resumen Financiero** (sábado 10:00) y **Revisión Semanal** (domingo 19:00): tareas de sistema editables/cancelables con `/reminders`.
+2. **Recordatorios** que pides por chat, con botones `[✅ Hecho] [⏰ +1h] [🌅 Mañana]`.
+3. **Heartbeat** horario en horario despierto: solo escribe si hay algo accionable (checklist editable `HEARTBEAT.md`).
+4. **Vigilante post-entreno** (18:00–22:00): al detectar un entreno nuevo en Hevy lo sincroniza y te resume volumen y PRs.
+
+Todos estos mensajes se añaden a la conversación, así que puedes responderlos directamente.
 
 ---
 
@@ -168,10 +174,12 @@ ping - Comprobar latencia y conectividad
 status - Diagnóstico del daemon, memoria y Obsidian
 sleep - Entrar en modo hibernación (standby de bajo consumo)
 wake - Despertar del modo hibernación
-clear - Reiniciar sesión y archivar contexto activo
+clear - Guardar lo importante en memoria y archivar la conversación
 shutdown - Apagar completamente el proceso en el PC
-briefing - Forzar envío inmediato del Morning Briefing
-hevy - Resumen del último entrenamiento y marcas
-finance - Estado patrimonial consolidado
+briefing - Generar el Morning Briefing bajo demanda
+reminders - Ver y cancelar recordatorios y tareas programadas
+nota - Captura rápida en el vault
+leer - Enlaces pendientes de leer
+tone - Consultar o cambiar el tono de Alfred
 ```
 

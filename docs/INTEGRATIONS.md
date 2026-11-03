@@ -114,7 +114,7 @@ Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cere
 - `obsidian_append_content(filepath, content)`: 🟡 Inserta contenido al final de una nota existente.
 - `obsidian_patch_content(filepath, operation, target_type, target, content)`: 🟡 Edición precisa relativa a un encabezado o bloque.
 - `obsidian_put_content(filepath, content)`: 🟡 Sobrescribe el fichero vía REST.
-- `obsidian_delete_file(filepath)`: 🟠 **Borrado destructivo** (confirmación en 2 pasos destacada).
+- `obsidian_delete_file(filepath)`: 🔴 **Bloqueado** (el vault no se borra desde Alfred).
 - `obsidian_open_in_ui(filename, new_leaf)`: 🟡 Abre una nota en la interfaz visual de Obsidian.
 - `obsidian_get_active_note()` / `obsidian_list_commands()`: 🟢 Consulta de contexto UI activo.
 - `obsidian_execute_command(command_id)`: 🔴 **Bloqueado** (ejecución de comandos arbitrarios en UI).
@@ -124,10 +124,10 @@ Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cere
 - `hevy_exercise_progression(exercise_query, limit)`: 🟢 Historial de cargas y repeticiones de un ejercicio.
 - `hevy_get_folders()` / `hevy_list_routines()` / `hevy_search_exercises(query)`: 🟢 Catálogo de rutinas y ejercicios.
 - `hevy_check_new_workouts()` *(Nueva)*: 🟢 Comprueba en la API de Hevy si existen entrenos posteriores al último registrado en SQLite sin realizar escrituras.
-- `hevy_sync_incremental(limit=15)` *(Nueva)*: 🟡 Sincroniza entrenamientos e incrementa el contador `pending_dashboards_count` en la tabla `sync_metadata`. Solo regenera dashboards Markdown si el contador alcanza 10.
-- `hevy_regenerate_dashboards()` *(Nueva)*: 🟡 Regeneración manual inmediata de dashboards Markdown en Obsidian y puesta a cero del contador.
-- `hevy_sync(limit)` / `hevy_sync_csv(csv_path)`: 🟡 Sincronizaciones completas directas.
-- `hevy_create_routine(...)`: 🟡 Crea una nueva plantilla de entrenamiento.
+- `hevy_sync_incremental(limit=15)` *(Nueva)*: 🟢 Sincroniza entrenamientos e incrementa el contador `pending_dashboards_count` en la tabla `sync_metadata`. Solo regenera dashboards Markdown si el contador alcanza 10.
+- `hevy_regenerate_dashboards()` *(Nueva)*: 🟢 Regeneración manual inmediata de dashboards Markdown en Obsidian y puesta a cero del contador.
+- `hevy_sync(limit)` / `hevy_sync_csv(csv_path)`: 🟢 Sincronizaciones completas directas.
+- `hevy_create_routine(...)`: 🟢 Crea una nueva plantilla de entrenamiento.
 - `hevy_delete_routine(routine_id)`: 🟠 **Borrado destructivo** (requiere doble confirmación con nombre de rutina y ejercicios).
 
 ### 4.3. Agenda y Tareas (`gcal_*`, `gtasks_*`)
@@ -138,25 +138,32 @@ Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cere
 - `gtasks_list_tasks(tasklist_id='@default', show_completed=False, max_results=20)`: 🟢 Lista tareas activas o completadas en Google Tasks (visibles en Google Calendar).
 - `gtasks_create_task(title, notes=None, due=None, tasklist_id='@default')`: 🟢 Crea una nueva tarea en Google Tasks con fecha límite opcional.
 - `gtasks_update_task(task_id, title=None, notes=None, status=None, due=None, tasklist_id='@default')`: 🟢 Actualiza o completa una tarea en Google Tasks.
+- `gcal_delete_event(event_id)` / `gtasks_delete_task(task_id)`: 🟠 **Borrado** (doble confirmación).
 
 ### 4.4. Finanzas e Inversiones
 - `finance_get_summary()`: 🟢 Resumen patrimonial consolidado (posiciones de inversión, cuentas bancarias y efectivo).
 - `finance_list_positions()`: 🟢 Desglose de posiciones actuales con ticker, ISIN, títulos y valor de mercado.
-- `finance_sync(force=False)`: 🟡 Procesa extractos y documentos financieros locales en la carpeta configurada y actualiza `finance.sqlite`.
-- `broker_live_sync()`: 🟡 Sincroniza la cartera en directo y efectivo de la plataforma de inversión asociada.
-- `broker_sync()`: 🟡 Descarga el último extracto de actividad oficial del broker configurado.
-- `openbanking_sync()`: 🟡 Sincroniza cuentas bancarias corrientes mediante PSD2 / Open Banking.
+- `finance_sync(force=False)`: 🟢 Procesa extractos y documentos financieros locales en la carpeta configurada y actualiza `finance.sqlite`.
+- `broker_live_sync()`: 🟢 Sincroniza la cartera en directo y efectivo de la plataforma de inversión asociada.
+- `broker_sync()`: 🟢 Descarga el último extracto de actividad oficial del broker configurado.
+- `openbanking_sync()`: 🟢 Sincroniza cuentas bancarias corrientes mediante PSD2 / Open Banking.
 - `broker_live_login(code, phone_no, pin)`: 🔴 **Bloqueado** (flujo de autenticación 2FA fuera de prompts).
 - `broker_configure(token, query_id)`: 🔴 **Bloqueado** (gestión de credenciales de broker fuera de prompts).
 
 ### 4.5. Lectura, Cine y Conversión
 - `books_search(query, limit)` / `books_get_summary()`: 🟢 Consulta de biblioteca personal y listas de lectura.
-- `books_sync()`: 🟡 Sincronización de lecturas y regeneración de `Biblioteca.md`.
+- `books_sync()`: 🟢 Sincronización de lecturas y regeneración de `Biblioteca.md`.
 - `letterboxd_search(query)` / `letterboxd_get_summary()`: 🟢 Consulta de películas vistas y valoraciones.
-- `letterboxd_sync()`: 🟡 Sincronización de historial cinematográfico.
+- `letterboxd_sync()`: 🟢 Sincronización de historial cinematográfico.
 - `markitdown.convert_to_markdown(source)`: 🟡 Conversión de documentos (PDF, DOCX, XLSX, audio) a Markdown limpio.
 
 ### 4.6. Búsqueda y Navegación Web en Internet (`web_search`, `web_browse`)
 - `web_search(query, max_results=5)`: 🟢 Búsqueda en tiempo real en la web mediante DuckDuckGo / DDGS. Obtiene títulos, snippets y enlaces de fuentes públicas (GitHub, documentación de APIs, especificaciones técnicas, noticias, tiendas), sin requerir API keys de pago ni consumir cuotas externas.
 - `web_browse(url, selector=None, max_chars=4000)`: 🟢 Navegación real con Chromium headless mediante Playwright. Renderiza JavaScript y aplicaciones SPA, elimina etiquetas superfluas (scripts, estilos, SVG, nav, footer) y convierte el bloque principal (o el selector CSS indicado) en Markdown limpio y estructurado. Permite a Alfred leer y analizar el contenido completo de cualquier página web.
 
+
+### 4.7. Herramientas internas de Alfred (no MCP)
+- `schedule_create(title, when, message?, prompt?)` / `schedule_list()` / `schedule_cancel(id)`: 🟢 Recordatorios y tareas programadas (ver `PROACTIVITY_ENGINE.md`).
+- `memory_add` / `memory_replace` / `memory_remove(file, …)`: 🟢 Memoria a largo plazo en `USER.md` / `MEMORY.md` del vault.
+- `conversation_search(query, limit)`: 🟢 Búsqueda FTS5 en todas las conversaciones (incluidas las archivadas).
+- `vault_append(text, note?)`: 🟢 Añade al inbox o a notas de captura sin sobrescribir.

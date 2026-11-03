@@ -51,9 +51,15 @@ def clean_schema_for_gemini(schema: Dict[str, Any]) -> Dict[str, Any]:
 class GeminiProvider(LLMProvider):
     """Adaptador de Gemini para la interfaz agnóstica LLMProvider."""
 
-    def __init__(self, api_key: str, model_name: str = "gemini-2.5-flash") -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str = "gemini-2.5-flash",
+        fallback_model: Optional[str] = None,
+    ) -> None:
         self._api_key = api_key
         self._model_name = model_name
+        self._fallback_model = fallback_model
         self._client = genai.Client(api_key=api_key)
 
     @property
@@ -78,6 +84,8 @@ class GeminiProvider(LLMProvider):
             if msg.role == Role.USER:
                 if msg.content:
                     parts.append(types.Part.from_text(text=msg.content))
+                for att in msg.attachments or []:
+                    parts.append(types.Part.from_bytes(data=att.data, mime_type=att.mime_type))
                 contents.append(types.Content(role="user", parts=parts))
 
             elif msg.role == Role.ASSISTANT:
@@ -189,9 +197,9 @@ class GeminiProvider(LLMProvider):
                     )
                 )
                 if is_transient and attempt < retries:
-                    if model_to_use != "gemini-2.5-flash":
-                        model_to_use = "gemini-2.5-flash"
-                        logger.info("Cambiando modelo a fallback resiliente 'gemini-2.5-flash'.")
+                    if self._fallback_model and model_to_use != self._fallback_model:
+                        model_to_use = self._fallback_model
+                        logger.info("Cambiando a modelo de respaldo '%s'.", model_to_use)
                     logger.warning(
                         "Error transitorio en Gemini (intento %d/%d): %s. Reintentando en %.1fs...",
                         attempt,

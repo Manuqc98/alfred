@@ -1,82 +1,147 @@
 """Motor de Proactividad y Tareas Autónomas en segundo plano con APScheduler."""
 
+import json
 import logging
-from datetime import datetime, timedelta
-from typing import Optional
+from datetime import datetime, time, timedelta
+from typing import Any, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
+from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.ext import Application
 
-from alfred.gateway.formatting import markdown_to_telegram_html, split_long_message, strip_html_tags
+from alfred.config import Settings
+from alfred.gateway.formatting import (
+    escape_html,
+    markdown_to_telegram_html,
+    split_long_message,
+    strip_html_tags,
+)
+from alfred.memory.db import get_state, set_state
+from alfred.memory.longterm import LongTermMemory
+from alfred.memory.schedules import (
+    ScheduledJob,
+    add_job,
+    get_job,
+    list_jobs,
+    set_job_enabled,
+    system_job_exists,
+)
+from alfred.proactivity.prompts import (
+    EVENING_REVIEW_PROMPT,
+    HEARTBEAT_PROMPT,
+    HEVY_WORKOUT_PROMPT,
+    MORNING_BRIEFING_PROMPT,
+    WEEKLY_FINANCE_PROMPT,
+    WEEKLY_REVIEW_PROMPT,
+)
 
 logger = logging.getLogger("alfred.proactivity.engine")
 
-TIMEZONE_MADRID = ZoneInfo("Europe/Madrid")
+# Tareas de sistema sembradas como filas editables/cancelables la primera vez que arranca Alfred
+SYSTEM_JOBS: List[Tuple[str, str, str, str]] = [
+    ("morning_briefing", "Morning Briefing", "0 8 * * *", MORNING_BRIEFING_PROMPT),
+    ("evening_review", "Evening Review", "30 21 * * *", EVENING_REVIEW_PROMPT),
+    ("weekly_finance", "Resumen Financiero Semanal", "0 10 * * sat", WEEKLY_FINANCE_PROMPT),
+    ("weekly_review", "Revisión Semanal", "0 19 * * sun", WEEKLY_REVIEW_PROMPT),
+]
+
+DEFAULT_HEARTBEAT_CHECKLIST = (
+    "- Eventos de Google Calendar en las próximas 2 horas que requieran preparación o desplazamiento.\n"
+    "- Tareas de Google Tasks vencidas o que vencen hoy."
+)
+
+MAX_JOB_RETRIES = 3
+
+
+def is_quiet_time(now: datetime, start: str, end: str) -> bool:
+    """Indica si `now` cae en el horario de silencio [start, end) (admite cruzar medianoche)."""
+    t, s, e = now.time(), time.fromisoformat(start), time.fromisoformat(end)
+    if s <= e:
+        return s <= t < e
+    return t >= s or t < e
+
+
+def parse_when(when: str, tz: ZoneInfo) -> Tuple[str, str]:
+    """Interpreta `when` como fecha ISO 8601 (tarea única) o expresión crontab (recurrente)."""
+    value = when.strip()
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        moment = None
+    if moment is not None:
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=tz)
+        return "once", moment.isoformat()
+    try:
+        CronTrigger.from_crontab(value, timezone=tz)
+    except ValueError as err:
+        raise ValueError(
+            f"Formato de 'when' no válido ('{when}'). Usa fecha ISO 8601 "
+            "(2026-11-04T09:00:00+01:00) o crontab de 5 campos (0 9 * * 1)."
+        ) from err
+    return "cron", value
 
 
 class ProactivityEngine:
-    """Gestiona el planificador autónomo de Alfred (Morning Briefing, Hevy Watcher, etc.)."""
+    """Planificador autónomo de Alfred: tareas programadas, recordatorios, heartbeat y Hevy."""
 
-    def __init__(self, application: Application) -> None:
+    def __init__(
+        self,
+        application: Application,
+        settings: Settings,
+        long_term_memory: Optional[LongTermMemory] = None,
+    ) -> None:
         self.app = application
-        self.scheduler = AsyncIOScheduler(timezone=TIMEZONE_MADRID)
-        self.last_hevy_notified_date: Optional[str] = None
+        self.settings = settings
+        self.long_term_memory = long_term_memory
+        self.db_path = settings.database_path
+        self.tz = ZoneInfo(settings.timezone)
+        self.scheduler = AsyncIOScheduler(timezone=self.tz)
 
-    def start(self) -> None:
-        """Registra los jobs periódicos y arranca el planificador en el bucle asyncio activo."""
-        # 1. Morning Briefing (08:00 diario)
-        self.scheduler.add_job(
-            self.run_morning_briefing,
-            trigger=CronTrigger(hour=8, minute=0, timezone=TIMEZONE_MADRID),
-            id="morning_briefing",
-            name="Morning Briefing Diario (08:00)",
-            misfire_grace_time=3600,
-            coalesce=True,
-            replace_existing=True,
-        )
+    # ------------------------------------------------------------------
+    # Ciclo de vida
+    # ------------------------------------------------------------------
 
-        # 2. Evening Review (21:30 diario)
-        self.scheduler.add_job(
-            self.run_evening_review,
-            trigger=CronTrigger(hour=21, minute=30, timezone=TIMEZONE_MADRID),
-            id="evening_review",
-            name="Evening Review Diario (21:30)",
-            misfire_grace_time=1800,
-            coalesce=True,
-            replace_existing=True,
-        )
+    async def start(self) -> None:
+        """Siembra las tareas de sistema, registra las persistidas y arranca el planificador."""
+        await self._seed_system_jobs()
+        for job in await list_jobs(self.db_path):
+            self._register(job)
 
-        # 3. Vigilante Post-Entreno (Hevy) cada 30 min de 18:00 a 22:00
-        # shortcut: comprobación por prompt en lugar de polling directo de base de datos sqlite, suficiente para uso individual
+        if self.settings.heartbeat_enabled:
+            self.scheduler.add_job(
+                self.run_heartbeat,
+                trigger=IntervalTrigger(
+                    minutes=self.settings.heartbeat_interval_minutes, timezone=self.tz
+                ),
+                id="heartbeat",
+                name="Heartbeat",
+                coalesce=True,
+                replace_existing=True,
+            )
+
+        # Vigilante post-entreno: comprobación directa contra la API de Hevy (sin LLM)
         self.scheduler.add_job(
             self.run_hevy_watcher,
-            trigger=CronTrigger(hour="18-22", minute="0,30", timezone=TIMEZONE_MADRID),
+            trigger=CronTrigger(hour="18-22", minute="0,30", timezone=self.tz),
             id="hevy_watcher",
-            name="Vigilante Post-Entreno Hevy (18:00-22:00)",
+            name="Vigilante Post-Entreno Hevy",
             misfire_grace_time=900,
             coalesce=True,
             replace_existing=True,
         )
 
-        # 4. Resumen Financiero Semanal (Sábados 10:00)
-        self.scheduler.add_job(
-            self.run_weekly_finance,
-            trigger=CronTrigger(day_of_week="sat", hour=10, minute=0, timezone=TIMEZONE_MADRID),
-            id="weekly_finance",
-            name="Resumen Financiero Semanal (Sábados 10:00)",
-            misfire_grace_time=7200,
-            coalesce=True,
-            replace_existing=True,
-        )
-
         self.scheduler.start()
-        next_briefing = self.get_next_run("morning_briefing")
+        upcoming = self.upcoming(limit=1)
         logger.info(
-            "Motor Proactivo iniciado (APScheduler). Próximo Morning Briefing: %s",
-            next_briefing.strftime("%Y-%m-%d %H:%M:%S %Z") if next_briefing else "N/A",
+            "Motor Proactivo iniciado (APScheduler). Próxima tarea: %s",
+            f"{upcoming[0][0]} @ {upcoming[0][1]:%Y-%m-%d %H:%M %Z}" if upcoming else "N/A",
         )
 
     def stop(self) -> None:
@@ -85,12 +150,176 @@ class ProactivityEngine:
             logger.info("Deteniendo Motor Proactivo...")
             self.scheduler.shutdown(wait=False)
 
-    def get_next_run(self, job_id: str = "morning_briefing") -> Optional[datetime]:
+    async def _seed_system_jobs(self) -> None:
+        for key, title, cron, prompt in SYSTEM_JOBS:
+            if not await system_job_exists(self.db_path, key):
+                await add_job(self.db_path, title, "cron", cron, prompt=prompt, system_key=key)
+                logger.info("Tarea de sistema sembrada: %s (%s).", title, cron)
+
+    def _register(self, job: ScheduledJob) -> None:
+        trigger: Any
+        if job.kind == "once":
+            trigger = DateTrigger(run_date=datetime.fromisoformat(job.spec), timezone=self.tz)
+            grace: Optional[int] = None  # Se entrega aunque llegue tarde (PC suspendido)
+        else:
+            trigger = CronTrigger.from_crontab(job.spec, timezone=self.tz)
+            grace = 3600
+        self.scheduler.add_job(
+            self._run_job,
+            trigger=trigger,
+            args=[job.id],
+            id=f"job:{job.id}",
+            name=job.title,
+            misfire_grace_time=grace,
+            coalesce=True,
+            replace_existing=True,
+        )
+
+    # ------------------------------------------------------------------
+    # API de tareas (usada por las herramientas schedule_* y los botones)
+    # ------------------------------------------------------------------
+
+    def get_next_run(self, job_id: str) -> Optional[datetime]:
         """Devuelve la fecha y hora de la próxima ejecución programada para un job."""
         job = self.scheduler.get_job(job_id)
         if job and job.next_run_time:
             return job.next_run_time
         return None
+
+    def upcoming(self, limit: int = 3) -> List[Tuple[str, datetime]]:
+        """Próximas tareas programadas (título, fecha), excluidas las internas."""
+        runs = [
+            (j.name, j.next_run_time)
+            for j in self.scheduler.get_jobs()
+            if j.id.startswith("job:") and ":retry" not in j.id and j.next_run_time
+        ]
+        return sorted(runs, key=lambda r: r[1])[:limit]
+
+    def describe(self, job: ScheduledJob) -> str:
+        next_run = self.get_next_run(f"job:{job.id}")
+        when = next_run.strftime("%d/%m %H:%M") if next_run else "sin próxima ejecución"
+        recurrence = f" (cron {job.spec})" if job.kind == "cron" else ""
+        return f"#{job.id} {job.title} — {when}{recurrence}"
+
+    async def create_job(
+        self,
+        title: str,
+        when: str,
+        prompt: Optional[str] = None,
+        message: Optional[str] = None,
+    ) -> ScheduledJob:
+        kind, spec = parse_when(when, self.tz)
+        if kind == "once" and datetime.fromisoformat(spec) <= datetime.now(self.tz):
+            raise ValueError("La fecha indicada ya ha pasado.")
+        if not (prompt or message):
+            message = title
+        job = await add_job(self.db_path, title, kind, spec, prompt=prompt, message=message)
+        self._register(job)
+        logger.info("Tarea programada creada: #%d %s (%s %s).", job.id, title, kind, spec)
+        return job
+
+    async def list_jobs(self) -> List[ScheduledJob]:
+        return await list_jobs(self.db_path)
+
+    async def cancel_job(self, job_id: int) -> bool:
+        found = await set_job_enabled(self.db_path, job_id, False)
+        try:
+            self.scheduler.remove_job(f"job:{job_id}")
+        except JobLookupError:
+            pass
+        return found
+
+    async def snooze(self, job_id: int, minutes: int) -> Optional[ScheduledJob]:
+        """Reprograma un recordatorio como nueva tarea única dentro de `minutes` minutos."""
+        job = await get_job(self.db_path, job_id)
+        if not job:
+            return None
+        when = (datetime.now(self.tz) + timedelta(minutes=minutes)).isoformat(timespec="minutes")
+        return await self.create_job(job.title, when, prompt=job.prompt, message=job.message)
+
+    # ------------------------------------------------------------------
+    # Ejecución
+    # ------------------------------------------------------------------
+
+    def _is_sleeping(self) -> bool:
+        return bool(self.app.bot_data.get("is_sleeping", False))
+
+    def _context(self) -> Tuple[Any, Optional[int], str]:
+        orchestrator = self.app.bot_data.get("orchestrator")
+        user_id = self.app.bot_data.get("allowed_user_id")
+        tone = str(self.app.bot_data.get("alfred_tone", self.settings.alfred_tone))
+        return orchestrator, user_id, tone
+
+    async def _run_job(self, job_id: int, attempt: int = 0) -> Optional[str]:
+        job = await get_job(self.db_path, job_id)
+        if not job or not job.enabled:
+            return None
+        # La hibernación silencia las rutinas automáticas, no los avisos que pidió el usuario
+        if job.system_key and self._is_sleeping():
+            logger.info("Tarea '%s' omitida: Alfred se encuentra en modo hibernación.", job.title)
+            return None
+
+        orchestrator, user_id, tone = self._context()
+        if not user_id:
+            return None
+
+        text: Optional[str] = None
+        try:
+            if job.message:
+                await self.send_reminder(job)
+                text = job.message
+            elif orchestrator:
+                text = await orchestrator.run_background_task(
+                    job.prompt or job.title,
+                    tone=tone,
+                    deliver_session_id=str(user_id),
+                    title=job.title,
+                )
+                if text:
+                    await self._send_proactive_message(chat_id=user_id, text=text)
+        except Exception as e:
+            logger.error("Error en la tarea '%s' (intento %d): %s", job.title, attempt + 1, e)
+            if attempt < MAX_JOB_RETRIES:
+                delay = 120 * (attempt + 1)
+                self.scheduler.add_job(
+                    self._run_job,
+                    trigger=DateTrigger(
+                        run_date=datetime.now(self.tz) + timedelta(seconds=delay), timezone=self.tz
+                    ),
+                    args=[job.id, attempt + 1],
+                    id=f"job:{job.id}:retry",
+                    misfire_grace_time=None,
+                    replace_existing=True,
+                )
+            return None
+
+        if job.kind == "once":
+            await set_job_enabled(self.db_path, job.id, False)
+        return text
+
+    async def send_reminder(self, job: ScheduledJob) -> None:
+        """Envía un recordatorio literal con botones de Hecho / Posponer."""
+        _, user_id, _ = self._context()
+        orchestrator = self.app.bot_data.get("orchestrator")
+        body = f"⏰ <b>{escape_html(job.title)}</b>"
+        if job.message and job.message.strip() != job.title.strip():
+            body += f"\n{escape_html(job.message)}"
+        keyboard = InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton("✅ Hecho", callback_data=f"rem_done:{job.id}"),
+                    InlineKeyboardButton("⏰ +1h", callback_data=f"rem_snooze:{job.id}:60"),
+                    InlineKeyboardButton("🌅 Mañana", callback_data=f"rem_snooze:{job.id}:1440"),
+                ]
+            ]
+        )
+        await self.app.bot.send_message(
+            chat_id=user_id, text=body, parse_mode=ParseMode.HTML, reply_markup=keyboard
+        )
+        if orchestrator and user_id:
+            await orchestrator.record_proactive_message(
+                str(user_id), job.title, f"⏰ Recordatorio enviado: {job.message or job.title}"
+            )
 
     async def _send_proactive_message(self, chat_id: int, text: str) -> None:
         """Envía un mensaje proactivo al usuario formateado en HTML nativo con fallback seguro."""
@@ -115,155 +344,87 @@ class ProactivityEngine:
                 except Exception as critical_err:
                     logger.error("Error crítico enviando mensaje proactivo: %s", critical_err)
 
-    async def run_morning_briefing(self, retry_count: int = 0) -> Optional[str]:
-        """Genera y despacha el Morning Briefing diario matutino."""
-        if self.app.bot_data.get("is_sleeping", False):
-            logger.info("Morning Briefing omitido: Alfred se encuentra en modo hibernación.")
-            return None
-
-        orchestrator = self.app.bot_data.get("orchestrator")
-        user_id = self.app.bot_data.get("allowed_user_id")
-        if not orchestrator or not user_id:
-            logger.warning(
-                "Morning Briefing omitido: orquestador o usuario autorizado no disponible."
-            )
-            return None
-
-        tone = self.app.bot_data.get("alfred_tone", "jarvis")
-        prompt = (
-            "Genera el Morning Briefing oficial de hoy. "
-            "Consulta los eventos y compromisos de hoy en Google Calendar (gcal_list_events), "
-            "y verifica si hay notas o tareas prioritarias para hoy en Obsidian. "
-            "Presenta un resumen ejecutivo estructurado con viñetas y emojis, destacando prioridades, horarios y enfoque."
+    def _in_unsolicited_window(self, now: datetime) -> bool:
+        """Horario en el que se permiten avisos no solicitados (heartbeat, Hevy)."""
+        return not is_quiet_time(
+            now, self.settings.quiet_hours_start, self.settings.quiet_hours_end
         )
 
-        logger.info("Generando Morning Briefing proactivo (intento %d)...", retry_count + 1)
+    async def run_heartbeat(self) -> Optional[str]:
+        """Revisa la checklist del usuario y solo escribe si hay algo accionable."""
+        orchestrator, user_id, tone = self._context()
+        if self._is_sleeping() or not orchestrator or not user_id:
+            return None
+        now = datetime.now(self.tz)
+        in_hours = self.settings.heartbeat_start_hour <= now.hour < self.settings.heartbeat_end_hour
+        if not in_hours or not self._in_unsolicited_window(now):
+            return None
+
+        checklist = self.long_term_memory.read_heartbeat() if self.long_term_memory else ""
+        recent: List[str] = json.loads(await get_state(self.db_path, "heartbeat_recent") or "[]")
+        prompt = HEARTBEAT_PROMPT.format(
+            checklist=checklist.strip() or DEFAULT_HEARTBEAT_CHECKLIST,
+            recent="\n".join(f"- {r}" for r in recent) or "(ninguno)",
+        )
         try:
-            result = await orchestrator.process_user_message(
-                text=prompt,
-                session_id="morning_briefing",
-                tone=tone,
+            text = await orchestrator.run_background_task(
+                prompt, tone=tone, deliver_session_id=str(user_id), title="Heartbeat", light=True
             )
-            await self._send_proactive_message(chat_id=user_id, text=result.text)
-            logger.info("Morning Briefing despachado con éxito al usuario %s.", user_id)
-            return result.text
         except Exception as e:
-            logger.error("Error al generar o enviar Morning Briefing: %s", e)
-            if retry_count < 3:
-                retry_delay = 120 * (retry_count + 1)
-                logger.info(
-                    "Programando reintento de Morning Briefing en %ds (intento %d/3)...",
-                    retry_delay,
-                    retry_count + 1,
-                )
-                self.scheduler.add_job(
-                    self.run_morning_briefing,
-                    trigger="date",
-                    run_date=datetime.now(TIMEZONE_MADRID) + timedelta(seconds=retry_delay),
-                    args=[retry_count + 1],
-                    id=f"morning_briefing_retry_{retry_count + 1}",
-                    replace_existing=True,
-                )
+            logger.warning("Error silencioso en heartbeat: %s", e)
+            return None
+        if not text:
             return None
 
-    async def run_evening_review(self) -> Optional[str]:
-        """Genera y despacha el Evening Review diario de cierre de jornada."""
-        if self.app.bot_data.get("is_sleeping", False):
-            logger.info("Evening Review omitido: Alfred se encuentra en modo hibernación.")
+        await self._send_proactive_message(chat_id=user_id, text=text)
+        recent = (recent + [f"{now:%d/%m %H:%M} {text[:200]}"])[-3:]
+        await set_state(self.db_path, "heartbeat_recent", json.dumps(recent, ensure_ascii=False))
+        return text
+
+    async def run_hevy_watcher(self) -> Optional[str]:
+        """Detecta entrenos nuevos de hoy en Hevy sin LLM; solo los resume si hay novedad."""
+        orchestrator, user_id, tone = self._context()
+        mcp_manager = self.app.bot_data.get("mcp_manager")
+        if self._is_sleeping() or not orchestrator or not user_id or not mcp_manager:
+            return None
+        now = datetime.now(self.tz)
+        if not self._in_unsolicited_window(now):
             return None
 
-        orchestrator = self.app.bot_data.get("orchestrator")
-        user_id = self.app.bot_data.get("allowed_user_id")
-        if not orchestrator or not user_id:
-            return None
-
-        tone = self.app.bot_data.get("alfred_tone", "jarvis")
-        prompt = (
-            "Genera el Evening Review de cierre de jornada. "
-            "Revisa los compromisos del día de hoy y consulta en Google Calendar el primer evento o cita de mañana por la mañana. "
-            "Presenta un balance conciso y elegante para dejar la jornada cerrada y el día de mañana enfocado."
-        )
-
-        logger.info("Generando Evening Review proactivo...")
         try:
-            result = await orchestrator.process_user_message(
-                text=prompt,
-                session_id="evening_review",
-                tone=tone,
-            )
-            await self._send_proactive_message(chat_id=user_id, text=result.text)
-            logger.info("Evening Review despachado con éxito.")
-            return result.text
+            raw = await mcp_manager.call_tool("hevy_check_new_workouts", {"limit": 5})
+            data = json.loads(raw)
         except Exception as e:
-            logger.error("Error en Evening Review: %s", e)
+            logger.debug("Hevy watcher: comprobación no disponible (%s).", e)
+            return None
+        if not data.get("has_new_workouts"):
             return None
 
-    async def run_hevy_watcher(self) -> None:
-        """Comprueba silenciosamente si hay un nuevo entrenamiento completado hoy en Hevy."""
-        if self.app.bot_data.get("is_sleeping", False):
-            return
+        today = now.strftime("%Y-%m-%d")
+        notified: List[str] = json.loads(await get_state(self.db_path, "hevy_notified") or "[]")
+        fresh = [
+            w
+            for w in data.get("new_workouts", [])
+            if w.get("date") == today and f"{w.get('start_time')}|{w.get('title')}" not in notified
+        ]
+        if not fresh:
+            return None
 
-        orchestrator = self.app.bot_data.get("orchestrator")
-        user_id = self.app.bot_data.get("allowed_user_id")
-        if not orchestrator or not user_id:
-            return
-
-        today_str = datetime.now(TIMEZONE_MADRID).strftime("%Y-%m-%d")
-        if self.last_hevy_notified_date == today_str:
-            return
-
-        tone = self.app.bot_data.get("alfred_tone", "jarvis")
-        prompt = (
-            "Comprueba con hevy_query_sql si he completado algún entrenamiento hoy (date(start_time) = date('now', 'localtime')). "
-            "Si NO hay ningún entrenamiento registrado hoy, responde únicamente con la palabra exacta 'NO_WORKOUT'. "
-            "Si SÍ hay un entrenamiento hoy, resume en 3-4 líneas los datos clave: título, duración, volumen total y mejores marcas (PRs), "
-            "felicitándome por la sesión con energía."
-        )
-
+        workouts = ", ".join(f"{w.get('title')} ({w.get('start_time')})" for w in fresh)
         try:
-            result = await orchestrator.process_user_message(
-                text=prompt,
-                session_id="hevy_watcher",
+            text = await orchestrator.run_background_task(
+                HEVY_WORKOUT_PROMPT.format(workouts=workouts),
                 tone=tone,
+                deliver_session_id=str(user_id),
+                title="Entreno en Hevy",
             )
-            if "NO_WORKOUT" in result.text.strip():
-                logger.debug("Hevy watcher: sin nuevo entreno hoy.")
-                return
-
-            self.last_hevy_notified_date = today_str
-            await self._send_proactive_message(chat_id=user_id, text=result.text)
-            logger.info("Hevy watcher: notificación de entrenamiento enviada.")
         except Exception as e:
             logger.warning("Error silencioso en hevy_watcher: %s", e)
-
-    async def run_weekly_finance(self) -> Optional[str]:
-        """Genera y envía el Resumen Financiero Semanal los sábados a las 10:00."""
-        if self.app.bot_data.get("is_sleeping", False):
             return None
 
-        orchestrator = self.app.bot_data.get("orchestrator")
-        user_id = self.app.bot_data.get("allowed_user_id")
-        if not orchestrator or not user_id:
-            return None
-
-        tone = self.app.bot_data.get("alfred_tone", "jarvis")
-        prompt = (
-            "Genera el Resumen Financiero Semanal consolidado de cierre de semana. "
-            "Consulta con finance_get_summary y finance_list_positions el valor neto total, "
-            "las posiciones abiertas y su rentabilidad respecto al precio medio de compra (cost basis). "
-            "Presenta un informe patrimonial ejecutivo, estructurado y claro."
-        )
-
-        logger.info("Generando Resumen Financiero Semanal proactivo...")
-        try:
-            result = await orchestrator.process_user_message(
-                text=prompt,
-                session_id="weekly_finance",
-                tone=tone,
-            )
-            await self._send_proactive_message(chat_id=user_id, text=result.text)
-            logger.info("Resumen Financiero Semanal despachado con éxito.")
-            return result.text
-        except Exception as e:
-            logger.error("Error en Resumen Financiero Semanal: %s", e)
-            return None
+        notified = (notified + [f"{w.get('start_time')}|{w.get('title')}" for w in fresh])[-50:]
+        await set_state(self.db_path, "hevy_notified", json.dumps(notified, ensure_ascii=False))
+        if text:
+            await self._send_proactive_message(chat_id=user_id, text=text)
+            logger.info("Hevy watcher: notificación de entrenamiento enviada.")
+        return text

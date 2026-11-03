@@ -70,6 +70,7 @@ async def test_auth_guard_drops_stale_messages():
     allowed_id = 424242
     update = MagicMock()
     update.effective_user.id = allowed_id
+    update.callback_query = None
     update.effective_message.date = datetime.now(timezone.utc) - timedelta(minutes=15)
 
     context = MagicMock()
@@ -93,4 +94,25 @@ async def test_auth_guard_processes_recent_messages():
     context.bot_data = {"allowed_user_id": allowed_id}
 
     # No debe levantar ApplicationHandlerStop
+    await auth_guard(update, context)
+
+
+@pytest.mark.asyncio
+async def test_auth_guard_lets_old_button_callbacks_through():
+    """B3: un toque en un botón de un mensaje antiguo no se descarta en silencio.
+
+    La fecha de `effective_message` en un callback es la del mensaje con el teclado; la
+    caducidad de las acciones la gestiona el ActionRegistry, que responde "expirada".
+    """
+    from datetime import datetime, timedelta, timezone
+
+    allowed_id = 424242
+    update = MagicMock()
+    update.effective_user.id = allowed_id
+    update.callback_query = MagicMock()
+    update.effective_message.date = datetime.now(timezone.utc) - timedelta(hours=3)
+
+    context = MagicMock()
+    context.bot_data = {"allowed_user_id": allowed_id}
+
     await auth_guard(update, context)

@@ -1,9 +1,10 @@
 """Gestión de memoria conversacional y auditoría en SQLite local con aiosqlite."""
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import aiosqlite
 
@@ -32,6 +33,61 @@ async def init_db(db_path: Path) -> None:
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
             """
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS kv_state (
+                key TEXT PRIMARY KEY,
+                value TEXT,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scheduled_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                spec TEXT NOT NULL,
+                prompt TEXT,
+                message TEXT,
+                system_key TEXT UNIQUE,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+
+        # Índice de texto completo sobre el contenido conversacional (user/assistant)
+        cursor = await db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts';"
+        )
+        fts_exists = await cursor.fetchone() is not None
+        await db.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
+            USING fts5(content, content='messages', content_rowid='id');
+            """
+        )
+        await db.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages
+            WHEN new.content IS NOT NULL BEGIN
+                INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+            END;
+            """
+        )
+        await db.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages
+            WHEN old.content IS NOT NULL BEGIN
+                INSERT INTO messages_fts(messages_fts, rowid, content)
+                VALUES ('delete', old.id, old.content);
+            END;
+            """
+        )
+        if not fts_exists:
+            await db.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');")
         await db.commit()
 
 
@@ -191,3 +247,63 @@ async def clear_history(db_path: Path, session_id: str = "default") -> int:
         )
         await db.commit()
         return cursor.rowcount
+
+
+async def get_state(db_path: Path, key: str) -> Optional[str]:
+    """Lee un valor persistente del almacén clave-valor."""
+    async with aiosqlite.connect(db_path) as db:
+        cursor = await db.execute("SELECT value FROM kv_state WHERE key = ?;", (key,))
+        row = await cursor.fetchone()
+    return row[0] if row else None
+
+
+async def set_state(db_path: Path, key: str, value: str) -> None:
+    """Guarda (o sobrescribe) un valor persistente en el almacén clave-valor."""
+    async with aiosqlite.connect(db_path) as db:
+        await db.execute(
+            """
+            INSERT INTO kv_state (key, value, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
+            """,
+            (key, value, datetime.now(timezone.utc).isoformat()),
+        )
+        await db.commit()
+
+
+def _to_fts_query(query: str) -> str:
+    """Convierte texto libre en una consulta FTS5 segura (términos entrecomillados unidos por OR)."""
+    terms = re.findall(r"\w{2,}", query.lower())
+    return " OR ".join(f'"{t}"' for t in terms[:12])
+
+
+async def search_messages(db_path: Path, query: str, limit: int = 8) -> List[Dict[str, Any]]:
+    """Busca en todo el historial conversacional (incluidas sesiones archivadas)."""
+    fts_query = _to_fts_query(query)
+    if not fts_query:
+        return []
+
+    async with aiosqlite.connect(db_path) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT m.created_at, m.role, m.session_id,
+                   snippet(messages_fts, 0, '«', '»', '…', 24) AS fragment
+            FROM messages_fts
+            JOIN messages m ON m.id = messages_fts.rowid
+            WHERE messages_fts MATCH ? AND m.role IN ('user', 'assistant')
+            ORDER BY bm25(messages_fts)
+            LIMIT ?;
+            """,
+            (fts_query, limit),
+        )
+        rows = await cursor.fetchall()
+
+    return [
+        {
+            "date": row["created_at"][:16].replace("T", " "),
+            "role": row["role"],
+            "archived": row["session_id"].startswith("archived_"),
+            "fragment": row["fragment"],
+        }
+        for row in rows
+    ]

@@ -76,6 +76,13 @@ class ActionRegistry:
         self._cleanup_expired()
         return self._actions.pop(action_id, None)
 
+    def discard_session(self, session_id: str) -> int:
+        """Invalida todas las acciones pendientes de una sesión (p. ej. botones ignorados)."""
+        stale = [aid for aid, act in self._actions.items() if act.session_id == session_id]
+        for aid in stale:
+            self._actions.pop(aid, None)
+        return len(stale)
+
     def get_by_session(self, session_id: str) -> Optional[PendingAction]:
         """Recupera la acción pendiente más reciente para una sesión específica."""
         self._cleanup_expired()

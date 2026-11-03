@@ -14,6 +14,10 @@ flowchart LR
     F3 --> F3b["Fase 3b: Hevy Incremental en Segundo-Cerebro"]
     F3b --> F4["Fase 4: Motor Proactivo & Resumen Financiero"]
     F4 --> F5["Fase 5: Servicio Daemon systemd"]
+    F5 --> F6["Fase 6: Endurecimiento y coherencia"]
+    F6 --> F7["Fase 7: Recordatorios y heartbeat"]
+    F7 --> F8["Fase 8: Memoria a largo plazo"]
+    F8 --> F9["Fase 9: Captura y nuevos canales"]
 ```
 
 ---
@@ -69,9 +73,9 @@ flowchart LR
 - [x] Implementar el **Permission Gate**:
   - [x] Clasificación estricta (🟢 `auto`, 🟡 `confirm`, 🟠 `confirm_destructive`, 🔴 `deny`).
   - [x] Interceptación y renderizado de teclados inline en Telegram con los argumentos reales.
-  - [x] Flujo de doble confirmación destacada para acciones destructivas (`obsidian_delete_file`, `hevy_delete_routine`).
+  - [x] Flujo de doble confirmación destacada para acciones destructivas (hoy: `gcal_delete_event`, `gtasks_delete_task`, `hevy_delete_routine`; `obsidian_delete_file` está denegada).
 - [x] Defensas contra Prompt Injection (encapsulación XML `<untrusted_external_content>`, validación canónica de rutas en Vault y tests de red-team).
-- **Criterio de éxito:** Alfred consulta datos reales de tus herramientas y exige confirmación explícita con botón antes de escribir o borrar cualquier archivo o evento.
+- **Criterio de éxito:** Alfred consulta datos reales de tus herramientas y exige confirmación explícita antes de sobrescribir notas o borrar datos (modelo de permisos revisado en la Fase 6, ver ADR-009).
 
 
 ---
@@ -113,3 +117,36 @@ flowchart LR
 - [x] Scripts rápidos locales `bin/alfred-start`, `bin/alfred-stop`, `bin/alfred-status`.
 - **Criterio de éxito:** Alfred opera de forma fiable como servicio de usuario de systemd y permite control remoto desde Telegram.
 
+
+---
+
+### Fase 6: Endurecimiento y Coherencia Documentación ↔ Código
+- [x] Ventana de historial recortada al primer turno de usuario (evita errores 400 de Gemini con pares herramienta incompletos).
+- [x] Botones ignorados se invalidan al enviar otro mensaje; los callbacks antiguos ya no se descartan en silencio en `auth_guard`.
+- [x] Ejecución de herramientas unificada (`_execute_call`) con redacción, truncado configurable y `MAX_TOOL_ITERATIONS`.
+- [x] Tono persistente (`kv_state`), conexión en caliente de `mcp-obsidian`, fallback `vault_read_note(relative_path)`.
+- [x] `REDACTION_ALLOWLIST` para DNI/NIE propios; modelo de respaldo y temperatura configurables.
+- [x] Permisos revisados (ADR-009) y documentación alineada con el código.
+
+### Fase 7: Recordatorios, Tareas Programadas y Heartbeat
+- [x] Tabla `scheduled_jobs` y herramientas `schedule_create/list/cancel`; rutinas de sistema sembradas como filas cancelables.
+- [x] Recordatorios con botones Hecho / +1h / Mañana y comando `/reminders`.
+- [x] `run_background_task` sin historial, solo `auto`, `[SILENT]` y entrega en la sesión principal.
+- [x] Heartbeat con `HEARTBEAT.md`, horario de silencio y modelo ligero opcional; vigilante de Hevy determinista; revisión semanal.
+
+### Fase 8: Memoria a Largo Plazo
+- [x] `USER.md` / `MEMORY.md` en el vault inyectados en el prompt; `memory_add/replace/remove` con límite de tamaño.
+- [x] Consolidación automática antes de `/clear`.
+- [x] Búsqueda FTS5 en todas las conversaciones (`conversation_search`).
+
+### Fase 9: Captura Rápida y Nuevos Canales
+- [x] `+texto` / `/nota` con enrutado por hashtag (`config/capture_routes.yaml`) y herramienta `vault_append`.
+- [x] Enlaces → resumen + "Leer después" (`/leer`).
+- [x] Fotos (Gemini multimodal) y documentos (`markitdown`).
+- [x] Reacción 👀, typing continuo y mensaje de progreso en vivo.
+
+### Ideas pendientes
+- [ ] Respuestas por nota de voz (TTS).
+- [ ] Temas de foro de Telegram por dominio (Gym, Dinero, Notas) con sesiones separadas.
+- [ ] Vigilantes por condición (p. ej. caída de un valor > 5 %).
+- [ ] Procedimientos guardados ("recetas") reutilizables.

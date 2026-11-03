@@ -56,3 +56,15 @@ def test_redact_dni_and_nie():
 def test_preserve_normal_text_and_numbers():
     text = "El entrenamiento de press banca fue de 4 series de 10 repeticiones con 80 kg el 2026-11-02."
     assert redact_sensitive_data(text) == text
+
+
+def test_redact_allowlist_keeps_own_document_ids():
+    from alfred.security.redaction import parse_allowlist
+
+    allow = parse_allowlist(" 12345678-z , X1234567L ")
+    text = "Yo, con DNI 12345678Z y NIE X1234567L; el arrendador 87654321X."
+    redacted = redact_sensitive_data(text, allow)
+    assert "12345678Z" in redacted
+    assert "X1234567L" in redacted
+    assert "87654321X" not in redacted
+    assert "[DNI ENMASCARADO]" in redacted

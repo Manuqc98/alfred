@@ -76,5 +76,5 @@ async def test_handle_obsidian_fallback():
     )
     assert res_note == "content on disk"
     manager._execute_session_tool.assert_called_with(
-        "segundo-cerebro", "vault_read_note", {"path": "Notas/Test.md"}
+        "segundo-cerebro", "vault_read_note", {"relative_path": "Notas/Test.md"}
     )

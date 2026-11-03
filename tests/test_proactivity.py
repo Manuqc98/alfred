@@ -1,12 +1,35 @@
-"""Tests para el motor de proactividad y tareas autónomas (Fase 4)."""
+"""Tests para el motor de proactividad: tareas persistentes, recordatorios, heartbeat y Hevy."""
 
+import asyncio
+import json
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 from telegram.constants import ParseMode
 
-from alfred.agent.loop import ProcessResult
-from alfred.proactivity.engine import TIMEZONE_MADRID, ProactivityEngine
+from alfred.config import Settings
+from alfred.memory.db import get_state, init_db
+from alfred.memory.schedules import get_job, list_jobs
+from alfred.proactivity.engine import ProactivityEngine, is_quiet_time, parse_when
+
+TZ = ZoneInfo("Europe/Madrid")
+
+
+@pytest.fixture
+async def settings(tmp_path):
+    db_file = tmp_path / "proactivity.db"
+    await init_db(db_file)
+    return Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123456789,
+        database_path=db_file,
+        heartbeat_start_hour=0,
+        heartbeat_end_hour=24,
+        quiet_hours_start="03:00",
+        quiet_hours_end="03:01",
+    )
 
 
 @pytest.fixture
@@ -14,60 +37,83 @@ def mock_app():
     app = MagicMock()
     app.bot = MagicMock()
     app.bot.send_message = AsyncMock()
+    orchestrator = MagicMock()
+    orchestrator.run_background_task = AsyncMock(return_value="**Buenos días**, su briefing.")
+    orchestrator.record_proactive_message = AsyncMock()
     app.bot_data = {
         "allowed_user_id": 123456789,
         "alfred_tone": "jarvis",
         "is_sleeping": False,
-        "orchestrator": MagicMock(),
+        "orchestrator": orchestrator,
     }
     return app
 
 
+def test_parse_when_formats():
+    kind, spec = parse_when("2030-01-02T09:30:00", TZ)
+    assert kind == "once"
+    assert datetime.fromisoformat(spec).tzinfo is not None
+
+    assert parse_when("0 9 * * 1", TZ) == ("cron", "0 9 * * 1")
+
+    with pytest.raises(ValueError):
+        parse_when("mañana a las 9", TZ)
+
+
+def test_is_quiet_time_wraps_midnight():
+    day = datetime(2026, 11, 3, tzinfo=TZ)
+    assert is_quiet_time(day.replace(hour=23, minute=30), "23:00", "07:30")
+    assert is_quiet_time(day.replace(hour=6), "23:00", "07:30")
+    assert not is_quiet_time(day.replace(hour=12), "23:00", "07:30")
+    assert is_quiet_time(day.replace(hour=14), "13:00", "15:00")
+
+
 @pytest.mark.asyncio
-async def test_proactivity_engine_lifecycle_and_next_run(mock_app):
-    """Verifica el arranque, registro de jobs y parada limpia del scheduler."""
-    engine = ProactivityEngine(mock_app)
-    engine.start()
+async def test_start_seeds_system_jobs_once(mock_app, settings):
+    """Las rutinas de sistema se siembran como filas editables una sola vez."""
+    engine = ProactivityEngine(mock_app, settings)
+    await engine.start()
 
-    # Comprobar que los 4 jobs de la Fase 4 están registrados
-    jobs = {job.id for job in engine.scheduler.get_jobs()}
-    assert "morning_briefing" in jobs
-    assert "evening_review" in jobs
-    assert "hevy_watcher" in jobs
-    assert "weekly_finance" in jobs
+    jobs = await list_jobs(settings.database_path)
+    keys = {j.system_key for j in jobs}
+    assert {"morning_briefing", "evening_review", "weekly_finance", "weekly_review"} <= keys
 
-    # Comprobar próxima ejecución del Morning Briefing (08:00 en Madrid)
-    next_run = engine.get_next_run("morning_briefing")
-    assert next_run is not None
-    assert next_run.hour == 8
-    assert next_run.minute == 0
-    assert next_run.tzinfo == TIMEZONE_MADRID
+    scheduler_ids = {j.id for j in engine.scheduler.get_jobs()}
+    assert "heartbeat" in scheduler_ids
+    assert "hevy_watcher" in scheduler_ids
+
+    briefing = next(j for j in jobs if j.system_key == "morning_briefing")
+    next_run = engine.get_next_run(f"job:{briefing.id}")
+    assert next_run is not None and next_run.hour == 8 and next_run.minute == 0
 
     engine.stop()
-    import asyncio
-
     await asyncio.sleep(0)
     assert not engine.scheduler.running
 
+    # Un segundo arranque no duplica las tareas, aunque el usuario haya cancelado alguna
+    engine2 = ProactivityEngine(mock_app, settings)
+    await engine2.cancel_job(briefing.id)
+    await engine2.start()
+    assert len(await list_jobs(settings.database_path, enabled_only=False)) == len(jobs)
+    assert engine2.get_next_run(f"job:{briefing.id}") is None
+    engine2.stop()
+
 
 @pytest.mark.asyncio
-async def test_run_morning_briefing_success(mock_app):
-    """Verifica que el Morning Briefing invoca al orquestador y despacha el mensaje a Telegram."""
-    orchestrator = mock_app.bot_data["orchestrator"]
-    orchestrator.process_user_message = AsyncMock(
-        return_value=ProcessResult(text="**Buenos días**, aquí está su briefing.")
+async def test_system_job_runs_in_background_and_is_delivered(mock_app, settings):
+    engine = ProactivityEngine(mock_app, settings)
+    await engine._seed_system_jobs()
+    briefing = next(
+        j for j in await list_jobs(settings.database_path) if j.system_key == "morning_briefing"
     )
 
-    engine = ProactivityEngine(mock_app)
-    result_text = await engine.run_morning_briefing()
+    text = await engine._run_job(briefing.id)
 
-    assert result_text == "**Buenos días**, aquí está su briefing."
-    orchestrator.process_user_message.assert_awaited_once()
-    assert "Morning Briefing" in orchestrator.process_user_message.call_args.kwargs["text"]
-    assert orchestrator.process_user_message.call_args.kwargs["session_id"] == "morning_briefing"
-
-    # Verificación de envío a Telegram
-    mock_app.bot.send_message.assert_awaited_once()
+    assert text == "**Buenos días**, su briefing."
+    orchestrator = mock_app.bot_data["orchestrator"]
+    kwargs = orchestrator.run_background_task.call_args.kwargs
+    assert kwargs["deliver_session_id"] == "123456789"
+    assert kwargs["title"] == "Morning Briefing"
     call_kwargs = mock_app.bot.send_message.call_args.kwargs
     assert call_kwargs["chat_id"] == 123456789
     assert "<b>Buenos días</b>" in call_kwargs["text"]
@@ -75,71 +121,149 @@ async def test_run_morning_briefing_success(mock_app):
 
 
 @pytest.mark.asyncio
-async def test_run_morning_briefing_skips_when_sleeping(mock_app):
-    """Verifica que si Alfred está en modo hibernación, no envía el briefing proactivo."""
+async def test_system_job_skipped_when_sleeping(mock_app, settings):
     mock_app.bot_data["is_sleeping"] = True
-    orchestrator = mock_app.bot_data["orchestrator"]
-    orchestrator.process_user_message = AsyncMock()
+    engine = ProactivityEngine(mock_app, settings)
+    await engine._seed_system_jobs()
+    briefing = (await list_jobs(settings.database_path))[0]
 
-    engine = ProactivityEngine(mock_app)
-    result_text = await engine.run_morning_briefing()
-
-    assert result_text is None
-    orchestrator.process_user_message.assert_not_called()
+    assert await engine._run_job(briefing.id) is None
+    mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
     mock_app.bot.send_message.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_run_evening_review_success(mock_app):
-    """Verifica la generación y despacho del Evening Review."""
-    orchestrator = mock_app.bot_data["orchestrator"]
-    orchestrator.process_user_message = AsyncMock(
-        return_value=ProcessResult(text="Buenas noches. Mañana primera reunión a las 09:30.")
+async def test_silent_background_result_sends_nothing(mock_app, settings):
+    mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(return_value=None)
+    engine = ProactivityEngine(mock_app, settings)
+    engine.scheduler.start(paused=True)
+    job = await engine.create_job("Revisar gastos", "0 18 * * 5", prompt="Revisa mis gastos")
+
+    assert await engine._run_job(job.id) is None
+    mock_app.bot.send_message.assert_not_called()
+    engine.stop()
+
+
+@pytest.mark.asyncio
+async def test_reminder_once_sends_buttons_and_disables(mock_app, settings):
+    """Un recordatorio literal se envía sin LLM, con botones, aunque Alfred hiberne."""
+    mock_app.bot_data["is_sleeping"] = True
+    engine = ProactivityEngine(mock_app, settings)
+    engine.scheduler.start(paused=True)
+    when = (datetime.now(TZ) + timedelta(hours=1)).isoformat()
+    job = await engine.create_job("Llamar al banco", when, message="Llamar al banco")
+    assert engine.get_next_run(f"job:{job.id}") is not None
+
+    await engine._run_job(job.id)
+
+    mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
+    kwargs = mock_app.bot.send_message.call_args.kwargs
+    assert "Llamar al banco" in kwargs["text"]
+    buttons = [b.callback_data for row in kwargs["reply_markup"].inline_keyboard for b in row]
+    assert f"rem_done:{job.id}" in buttons
+    assert f"rem_snooze:{job.id}:60" in buttons
+    mock_app.bot_data["orchestrator"].record_proactive_message.assert_awaited_once()
+
+    stored = await get_job(settings.database_path, job.id)
+    assert stored is not None and stored.enabled is False
+    engine.stop()
+
+
+@pytest.mark.asyncio
+async def test_create_job_rejects_past_dates_and_snooze_creates_new_job(mock_app, settings):
+    engine = ProactivityEngine(mock_app, settings)
+    engine.scheduler.start(paused=True)
+    with pytest.raises(ValueError):
+        await engine.create_job("Tarde", "2020-01-01T10:00:00")
+
+    when = (datetime.now(TZ) + timedelta(minutes=5)).isoformat()
+    job = await engine.create_job("Agua", when)
+    assert job.message == "Agua"
+
+    snoozed = await engine.snooze(job.id, 60)
+    assert snoozed is not None and snoozed.id != job.id
+    next_run = engine.get_next_run(f"job:{snoozed.id}")
+    assert next_run is not None
+    assert next_run > datetime.now(TZ) + timedelta(minutes=55)
+
+    assert await engine.cancel_job(snoozed.id)
+    assert engine.get_next_run(f"job:{snoozed.id}") is None
+    engine.stop()
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_sends_and_remembers_recent(mock_app, settings):
+    mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(
+        return_value="Tienes reunión en 30 min."
     )
+    engine = ProactivityEngine(mock_app, settings)
 
-    engine = ProactivityEngine(mock_app)
-    result_text = await engine.run_evening_review()
-
-    assert result_text is not None
-    orchestrator.process_user_message.assert_awaited_once()
-    assert "Evening Review" in orchestrator.process_user_message.call_args.kwargs["text"]
+    assert await engine.run_heartbeat() == "Tienes reunión en 30 min."
+    assert mock_app.bot_data["orchestrator"].run_background_task.call_args.kwargs["light"] is True
     mock_app.bot.send_message.assert_awaited_once()
+    recent = json.loads(await get_state(settings.database_path, "heartbeat_recent") or "[]")
+    assert len(recent) == 1 and "reunión" in recent[0]
+
+    # El siguiente latido recibe el aviso previo para no repetirlo
+    await engine.run_heartbeat()
+    prompt = mock_app.bot_data["orchestrator"].run_background_task.call_args.args[0]
+    assert "reunión en 30 min" in prompt
 
 
 @pytest.mark.asyncio
-async def test_run_hevy_watcher_silent_when_no_workout(mock_app):
-    """Verifica que el vigilante de Hevy no envía mensajes si no hay entreno hoy."""
-    orchestrator = mock_app.bot_data["orchestrator"]
-    orchestrator.process_user_message = AsyncMock(return_value=ProcessResult(text="NO_WORKOUT"))
+async def test_heartbeat_respects_quiet_hours(mock_app, settings):
+    settings.quiet_hours_start = "00:00"
+    settings.quiet_hours_end = "23:59"
+    engine = ProactivityEngine(mock_app, settings)
 
-    engine = ProactivityEngine(mock_app)
-    await engine.run_hevy_watcher()
+    assert await engine.run_heartbeat() is None
+    mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
 
-    orchestrator.process_user_message.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_hevy_watcher_without_new_workouts_skips_llm(mock_app, settings):
+    mcp = MagicMock()
+    mcp.call_tool = AsyncMock(return_value=json.dumps({"has_new_workouts": False}))
+    mock_app.bot_data["mcp_manager"] = mcp
+    engine = ProactivityEngine(mock_app, settings)
+
+    assert await engine.run_hevy_watcher() is None
+    mcp.call_tool.assert_awaited_once_with("hevy_check_new_workouts", {"limit": 5})
+    mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
     mock_app.bot.send_message.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_run_hevy_watcher_notifies_and_deduplicates(mock_app):
-    """Verifica que si hay entreno se notifica una vez y no se repite el mismo día."""
-    orchestrator = mock_app.bot_data["orchestrator"]
-    orchestrator.process_user_message = AsyncMock(
-        return_value=ProcessResult(text="¡Enhorabuena por el entreno de hoy! Nuevo PR en banca.")
+async def test_hevy_watcher_notifies_once_per_workout(mock_app, settings):
+    today = datetime.now(TZ).strftime("%Y-%m-%d")
+    payload = {
+        "has_new_workouts": True,
+        "new_workouts": [
+            {"title": "Pierna", "date": today, "start_time": f"{today} 19:00:00"},
+            {"title": "Antiguo", "date": "2020-01-01", "start_time": "2020-01-01 10:00:00"},
+        ],
+    }
+    mcp = MagicMock()
+    mcp.call_tool = AsyncMock(return_value=json.dumps(payload))
+    mock_app.bot_data["mcp_manager"] = mcp
+    mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(
+        return_value="¡Enhorabuena! Nuevo PR en sentadilla."
     )
+    engine = ProactivityEngine(mock_app, settings)
 
-    engine = ProactivityEngine(mock_app)
     await engine.run_hevy_watcher()
-
+    prompt = mock_app.bot_data["orchestrator"].run_background_task.call_args.args[0]
+    assert "Pierna" in prompt and "Antiguo" not in prompt
     assert mock_app.bot.send_message.await_count == 1
 
-    # Segunda comprobación el mismo día: debe omitirse silenciosamente
-    await engine.run_hevy_watcher()
+    # El mismo entreno no se vuelve a notificar (estado persistido en SQLite)
+    await ProactivityEngine(mock_app, settings).run_hevy_watcher()
     assert mock_app.bot.send_message.await_count == 1
 
 
 @pytest.mark.asyncio
 async def test_briefing_command_manual_execution():
-    """Verifica la ejecución manual del comando /briefing desde Telegram."""
+    """El comando /briefing usa una tarea de fondo entregada en la sesión del usuario."""
     from alfred.gateway.handlers import briefing_command
 
     update = MagicMock()
@@ -148,17 +272,16 @@ async def test_briefing_command_manual_execution():
     status_msg.delete = AsyncMock()
     msg.reply_text = AsyncMock(return_value=status_msg)
     update.effective_message = msg
+    update.effective_user.id = 42
 
     context = MagicMock()
-    context.bot_data = {
-        "alfred_tone": "jarvis",
-        "orchestrator": MagicMock(),
-    }
-    context.bot_data["orchestrator"].process_user_message = AsyncMock(
-        return_value=ProcessResult(text="Briefing manual generado.")
+    context.bot_data = {"alfred_tone": "jarvis", "orchestrator": MagicMock()}
+    context.bot_data["orchestrator"].run_background_task = AsyncMock(
+        return_value="Briefing manual generado."
     )
 
     await briefing_command(update, context)
 
-    context.bot_data["orchestrator"].process_user_message.assert_awaited_once()
+    kwargs = context.bot_data["orchestrator"].run_background_task.call_args.kwargs
+    assert kwargs["deliver_session_id"] == "42"
     assert msg.reply_text.call_count >= 2

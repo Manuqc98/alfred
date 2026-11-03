@@ -41,7 +41,8 @@ async def test_start_command():
     args, kwargs = update.message.reply_text.call_args
     assert "Alfred" in args[0]
     assert "/tone" in args[0]
-    assert "/briefing" not in args[0]
+    for command in ("/briefing", "/reminders", "/nota", "/leer"):
+        assert command in args[0]
     assert kwargs.get("parse_mode") == ParseMode.HTML
 
 
@@ -205,11 +206,11 @@ async def test_voice_message_handler_no_transcription_reply():
 
     await voice_message_handler(update, context)
 
-    orchestrator.process_user_message.assert_called_once_with(
-        text="🎤 [Nota de voz transcrita]: Texto de prueba transcrito",
-        session_id="12345",
-        tone=None,
-    )
+    orchestrator.process_user_message.assert_called_once()
+    kwargs = orchestrator.process_user_message.call_args.kwargs
+    assert kwargs["text"] == "🎤 [Nota de voz transcrita]: Texto de prueba transcrito"
+    assert kwargs["session_id"] == "12345"
+    assert kwargs["tone"] is None
     # Debe enviar la respuesta y NUNCA el mensaje previo con la transcripción
     sent_texts = [call.args[0] for call in update.message.reply_text.call_args_list]
     assert any("Respuesta directa del bot" in t for t in sent_texts)
@@ -225,3 +226,162 @@ def test_default_commands_include_tone():
     assert "start" in command_names
     assert "status" in command_names
     assert "shutdown" in command_names
+
+
+def _text_update(text: str):
+    update = MagicMock()
+    update.message.text = text
+    update.message.reply_text = AsyncMock()
+    update.message.set_reaction = AsyncMock()
+    update.effective_message = update.message
+    update.effective_chat.id = 1
+    update.effective_user.id = 7
+    return update
+
+
+@pytest.mark.asyncio
+async def test_plus_prefix_captures_without_llm(tmp_path):
+    from alfred.gateway.handlers import text_message_handler
+    from alfred.vault.capture import VaultWriter
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    writer = VaultWriter(vault, routes={"#idea": "00_Inbox/Ideas.md"})
+    orchestrator = MagicMock()
+    orchestrator.process_user_message = AsyncMock()
+    context = MagicMock()
+    context.bot_data = {"vault_writer": writer, "orchestrator": orchestrator}
+
+    update = _text_update("+ comprar pilas")
+    await text_message_handler(update, context)
+    update.message.set_reaction.assert_awaited_once_with("✍")
+    update.message.reply_text.assert_not_called()  # Destino por defecto: solo reacción
+    assert "comprar pilas" in (vault / writer.inbox_path()).read_text()
+
+    routed = _text_update("+app de recetas #idea")
+    await text_message_handler(routed, context)
+    assert "00_Inbox/Ideas.md" in routed.message.reply_text.call_args.args[0]
+    orchestrator.process_user_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_bare_url_becomes_read_later_prompt_with_progress():
+    from alfred.agent.loop import ProcessResult
+    from alfred.gateway.handlers import text_message_handler
+
+    async def fake_process(**kwargs):
+        await kwargs["progress"]("web_browse")
+        await kwargs["progress"]("vault_append")
+        return ProcessResult(text="Guardado: Título")
+
+    orchestrator = MagicMock()
+    orchestrator.process_user_message = AsyncMock(side_effect=fake_process)
+    status = MagicMock()
+    status.edit_text = AsyncMock()
+    status.delete = AsyncMock()
+    context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()
+    context.bot_data = {"orchestrator": orchestrator, "read_later_note": "Leer.md"}
+
+    update = _text_update("https://example.com/post")
+    update.message.reply_text = AsyncMock(return_value=status)
+    await text_message_handler(update, context)
+
+    sent_text = orchestrator.process_user_message.call_args.kwargs["text"]
+    assert "https://example.com/post" in sent_text and "Leer.md" in sent_text
+    update.message.set_reaction.assert_awaited_with("👀")
+    first_status = update.message.reply_text.call_args_list[0].args[0]
+    assert "Leyendo la página web" in first_status
+    assert "Guardando en el vault" in status.edit_text.call_args.args[0]
+    status.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_photo_is_sent_as_attachment():
+    from alfred.agent.loop import ProcessResult
+    from alfred.gateway.handlers import photo_message_handler
+
+    photo_file = MagicMock()
+    photo_file.download_as_bytearray = AsyncMock(return_value=bytearray(b"jpeg-bytes"))
+    update = _text_update("")
+    update.message.photo = [MagicMock(), MagicMock()]
+    update.message.photo[-1].get_file = AsyncMock(return_value=photo_file)
+    update.message.caption = "¿Cuánto gasté?"
+    orchestrator = MagicMock()
+    orchestrator.process_user_message = AsyncMock(return_value=ProcessResult(text="12,50 €"))
+    context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()
+    context.bot_data = {"orchestrator": orchestrator}
+
+    await photo_message_handler(update, context)
+
+    kwargs = orchestrator.process_user_message.call_args.kwargs
+    assert kwargs["text"] == "[📷 Imagen adjunta] ¿Cuánto gasté?"
+    assert kwargs["attachments"][0].data == b"jpeg-bytes"
+    assert kwargs["attachments"][0].mime_type == "image/jpeg"
+
+
+@pytest.mark.asyncio
+async def test_memory_footer_is_appended():
+    from alfred.agent.loop import ProcessResult
+    from alfred.gateway.handlers import _deliver_result
+    from alfred.llm.types import ToolCall
+
+    update = _text_update("")
+    result = ProcessResult(
+        text="Perfecto.",
+        executed_calls=[ToolCall(id="1", name="memory_add", arguments={"text": "Le gusta el té"})],
+    )
+    await _deliver_result(update, result)
+    assert "📌" in update.message.reply_text.call_args.args[0]
+    assert "Le gusta el té" in update.message.reply_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_reminder_buttons_snooze_and_done():
+    from alfred.gateway.handlers import callback_query_handler
+
+    engine = MagicMock()
+    new_job = MagicMock(id=9)
+    engine.snooze = AsyncMock(return_value=new_job)
+    engine.get_next_run.return_value = datetime(2026, 11, 3, 18, 30)
+
+    def _cb(data):
+        upd = MagicMock()
+        upd.callback_query.data = data
+        upd.callback_query.answer = AsyncMock()
+        upd.callback_query.edit_message_text = AsyncMock()
+        upd.callback_query.message.text = "⏰ Agua"
+        upd.callback_query.message.text_html = "⏰ <b>Agua</b>"
+        return upd
+
+    context = MagicMock()
+    context.bot_data = {"proactivity_engine": engine, "orchestrator": None}
+
+    snooze = _cb("rem_snooze:4:60")
+    await callback_query_handler(snooze, context)
+    engine.snooze.assert_awaited_once_with(4, 60)
+    assert (
+        "Pospuesto hasta 03/11 18:30" in snooze.callback_query.edit_message_text.call_args.args[0]
+    )
+
+    done = _cb("rem_done:4")
+    await callback_query_handler(done, context)
+    assert "Hecho" in done.callback_query.edit_message_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_tone_command_persists(tmp_path):
+    from alfred.gateway.handlers import tone_command
+    from alfred.memory.db import get_state, init_db
+
+    db = tmp_path / "tone.db"
+    await init_db(db)
+    update = MagicMock()
+    update.message.reply_text = AsyncMock()
+    context = MagicMock()
+    context.args = ["mentor"]
+    context.bot_data = {"alfred_tone": "jarvis", "db_path": db}
+
+    await tone_command(update, context)
+    assert await get_state(db, "tone") == "mentor"

@@ -90,3 +90,30 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   4. Enriquecer el System Prompt con la **Regla de Oro de Consulta Proactiva**: búsqueda obligatoria en el Segundo Cerebro ante menciones de personas, empresas, acuerdos o notas, y resiliencia ante pequeñas discrepancias fonéticas de voz.
 - **Consecuencias**: Respuestas directas sin duplicar mensajes en Telegram, transcripciones con alta precisión en nombres propios y contextualización profunda inmediata consultando el vault antes de responder.
 
+
+---
+
+## ADR-009: Modelo de Permisos "Capturar sin Fricción, Borrar con Doble Confirmación"
+
+- **Estado**: Aceptado (sustituye la clasificación anterior de `permissions.yaml`).
+- **Contexto**: El YAML real dejaba en `auto` borrados de eventos, tareas y rutinas, mientras que guardar una idea en el vault exigía un botón. La acción más frecuente tenía más fricción que la más peligrosa, y el flujo `confirm_destructive` no lo usaba ninguna herramienta.
+- **Decisión**: `gcal_delete_event`, `gtasks_delete_task` y `hevy_delete_routine` pasan a `confirm_destructive`. Crear/editar eventos y tareas sigue `auto`. Se añade `vault_append` (`auto`, append-only, limitado al inbox y a las notas de captura); `vault_write_note` (sobrescribe) sigue en `confirm`.
+- **Consecuencias**: Captura en ~2 s sin botones; los borrados vuelven a requerir dos toques; la documentación de seguridad refleja el YAML real.
+
+---
+
+## ADR-010: Tareas Programadas Persistentes y Ejecución en Segundo Plano sin Historial
+
+- **Estado**: Aceptado.
+- **Contexto**: Los cuatro crons estaban fijados en código, sin posibilidad de crear recordatorios por chat. Cada rutina escribía en su propia sesión SQLite (el LLM releía briefings de días anteriores) y sus mensajes no formaban parte de la conversación principal, por lo que no se podían responder.
+- **Decisión**: Tabla `scheduled_jobs` (fecha ISO o crontab) cargada por `ProactivityEngine`; las rutinas de sistema se siembran una vez como filas cancelables. Herramientas internas `schedule_*`. Toda tarea de fondo usa `AgentOrchestrator.run_background_task`: sin historial, solo herramientas `auto` (sin `schedule_*`/`memory_*`), supresión con `[SILENT]` y entrega del resultado en la sesión principal. Heartbeat con checklist editable y vigilante de Hevy determinista (sin LLM salvo entreno nuevo).
+- **Consecuencias**: Proactividad configurable hablando, sin ruido y sin coste de LLM innecesario; los mensajes proactivos tienen contexto conversacional.
+
+---
+
+## ADR-011: Memoria a Largo Plazo en Ficheros Markdown del Vault
+
+- **Estado**: Aceptado.
+- **Contexto**: Alfred solo recordaba una ventana de 50 mensajes y `/clear` lo olvidaba todo. Datos del perfil del usuario estaban codificados en el system prompt del repositorio.
+- **Decisión**: `USER.md` y `MEMORY.md` (y `HEARTBEAT.md`) en `ALFRED_VAULT_DIR`, editables desde Obsidian, inyectados (redactados) en cada prompt, con límite de tamaño que obliga a consolidar. Herramientas `memory_add/replace/remove`, consolidación automática antes de `/clear` y búsqueda FTS5 sobre todo el historial (`conversation_search`). Se descartó una base vectorial/Mem0 por complejidad frente al tamaño del caso de uso.
+- **Consecuencias**: Memoria transparente y auditable por el usuario; los datos personales salen del repositorio.

@@ -7,7 +7,11 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 ## 1. Alcance y Supuestos de Diseño
 
 - **Monousuario Estricto**: Alfred está diseñado como un asistente personal privado para **un único usuario autorizado** (`telegram_allowed_user_id`). No soporta sesiones multiusuario concurrentes ni gestión de permisos por roles diferenciados.
-- **Acciones Pendientes Efímeras**: Las propuestas de acción supervisada (`CONFIRM` y `CONFIRM_DESTRUCTIVE`) se almacenan en la memoria RAM del proceso con una expiración de 10 minutos. Si el servicio se reinicia mientras hay un botón interactivo sin pulsar, al pulsarlo responderá que la acción ha expirado.
+- **Acciones Pendientes Efímeras**: Las propuestas de acción supervisada (`CONFIRM` y `CONFIRM_DESTRUCTIVE`) se almacenan en la memoria RAM del proceso con una expiración de 10 minutos. Si el servicio se reinicia, pasan los 10 minutos o se envía otro mensaje sin pulsar el botón, al pulsarlo responderá que la acción ha expirado.
+- **Procesamiento Secuencial**: Las actualizaciones de Telegram se procesan una a una; mientras Alfred ejecuta un turno largo (p. ej. navegación web), los siguientes mensajes esperan.
+- **Adjuntos no Persistidos**: Las fotos se envían a Gemini solo en el turno en que llegan; el historial guarda el texto, así que preguntas posteriores sobre la imagen dependen de lo que Alfred respondió. Las imágenes no pasan por la redacción de datos sensibles.
+- **Memoria a Largo Plazo Acotada**: `USER.md` y `MEMORY.md` tienen un límite (`LONG_TERM_MEMORY_MAX_CHARS`, 2500 por defecto) para que quepan en cada prompt; al llenarse, Alfred debe consolidar o el usuario editarlos.
+- **Fechas Relativas en Recordatorios**: El LLM convierte "en 2 horas" o "el jueves" a fecha ISO usando la hora del system prompt; un cálculo erróneo del modelo produce un recordatorio a destiempo (se puede revisar con `/reminders`).
 
 ---
 

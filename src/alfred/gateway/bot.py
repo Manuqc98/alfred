@@ -14,13 +14,19 @@ from telegram.ext import (
 )
 
 from alfred.agent.loop import AgentOrchestrator
+from alfred.agent.prompt import TONOS_DISPONIBLES
 from alfred.config import Settings
 from alfred.gateway.auth import auth_guard
 from alfred.gateway.handlers import (
     briefing_command,
     callback_query_handler,
     clear_command,
+    document_message_handler,
+    leer_command,
+    nota_command,
+    photo_message_handler,
     ping_command,
+    reminders_command,
     shutdown_command,
     sleep_command,
     start_command,
@@ -31,8 +37,10 @@ from alfred.gateway.handlers import (
     wake_command,
 )
 from alfred.mcp.client import MCPManager
-from alfred.memory.db import init_db
+from alfred.memory.db import get_state, init_db
+from alfred.memory.longterm import LongTermMemory
 from alfred.proactivity.engine import ProactivityEngine
+from alfred.vault.capture import VaultWriter
 from alfred.voice.transcriber import GeminiTranscriber, WhisperTranscriber
 
 logger = logging.getLogger("alfred.gateway.bot")
@@ -42,6 +50,9 @@ DEFAULT_COMMANDS = [
     BotCommand("ping", "Comprobar latencia y conectividad"),
     BotCommand("status", "Diagnóstico del daemon, memoria y Obsidian"),
     BotCommand("briefing", "Generar el Morning Briefing bajo demanda"),
+    BotCommand("reminders", "Ver y cancelar recordatorios y tareas programadas"),
+    BotCommand("nota", "Captura rápida en el vault"),
+    BotCommand("leer", "Enlaces pendientes de leer"),
     BotCommand("tone", "Consultar o cambiar el tono de Alfred"),
     BotCommand("sleep", "Entrar en modo hibernación"),
     BotCommand("wake", "Despertar del modo hibernación"),
@@ -55,6 +66,8 @@ def create_bot_application(
     orchestrator: Optional[AgentOrchestrator] = None,
     transcriber: Optional[WhisperTranscriber | GeminiTranscriber] = None,
     mcp_manager: Optional[MCPManager] = None,
+    long_term_memory: Optional[LongTermMemory] = None,
+    vault_writer: Optional[VaultWriter] = None,
 ) -> Application:
     """Construye y configura la instancia de Application de python-telegram-bot."""
     token = settings.telegram_bot_token.get_secret_value()
@@ -63,6 +76,13 @@ def create_bot_application(
         """Inicialización asíncrona dentro del bucle de eventos activo."""
         logger.info("Ejecutando post_init: inicializando base de datos SQLite...")
         await init_db(settings.database_path)
+
+        saved_tone = await get_state(settings.database_path, "tone")
+        if saved_tone in TONOS_DISPONIBLES:
+            app.bot_data["alfred_tone"] = saved_tone
+
+        if long_term_memory:
+            long_term_memory.ensure_files()
 
         if mcp_manager:
             logger.info("Iniciando conexiones con servidores MCP...")
@@ -80,7 +100,7 @@ def create_bot_application(
 
         if "proactivity_engine" in app.bot_data:
             logger.info("Iniciando Motor Proactivo...")
-            app.bot_data["proactivity_engine"].start()
+            await app.bot_data["proactivity_engine"].start()
 
     async def on_post_shutdown(app: Application) -> None:
         """Cierre ordenado de subprocesos, motor proactivo y sesiones MCP."""
@@ -105,11 +125,15 @@ def create_bot_application(
     application.bot_data["obsidian_port"] = settings.obsidian_port
     application.bot_data["db_path"] = settings.database_path
     application.bot_data["llm_model"] = f"{settings.llm_provider}:{settings.llm_model}"
-    application.bot_data["alfred_tone"] = getattr(settings, "alfred_tone", "jarvis")
+    application.bot_data["alfred_tone"] = settings.alfred_tone
+    application.bot_data["read_later_note"] = settings.read_later_note
     application.bot_data["orchestrator"] = orchestrator
     application.bot_data["transcriber"] = transcriber
     application.bot_data["mcp_manager"] = mcp_manager
-    application.bot_data["proactivity_engine"] = ProactivityEngine(application)
+    application.bot_data["vault_writer"] = vault_writer
+    application.bot_data["proactivity_engine"] = ProactivityEngine(
+        application, settings, long_term_memory=long_term_memory
+    )
 
     # 1. Zero-Trust Auth Guard (group=-100)
     application.add_handler(TypeHandler(Update, auth_guard), group=-100)
@@ -119,6 +143,9 @@ def create_bot_application(
     application.add_handler(CommandHandler("ping", ping_command))
     application.add_handler(CommandHandler("status", status_command))
     application.add_handler(CommandHandler("briefing", briefing_command))
+    application.add_handler(CommandHandler("reminders", reminders_command))
+    application.add_handler(CommandHandler("nota", nota_command))
+    application.add_handler(CommandHandler("leer", leer_command))
     application.add_handler(CommandHandler("tone", tone_command))
     application.add_handler(CommandHandler("sleep", sleep_command))
     application.add_handler(CommandHandler("wake", wake_command))
@@ -128,8 +155,10 @@ def create_bot_application(
     # 3. Callbacks interactivos (Permission Gate y control de Obsidian)
     application.add_handler(CallbackQueryHandler(callback_query_handler))
 
-    # 4. Mensajes de Voz y Audio
+    # 4. Mensajes de Voz y Audio, fotos y documentos
     application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, voice_message_handler))
+    application.add_handler(MessageHandler(filters.PHOTO, photo_message_handler))
+    application.add_handler(MessageHandler(filters.Document.ALL, document_message_handler))
 
     # 5. Mensajes de Texto Libre
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message_handler))

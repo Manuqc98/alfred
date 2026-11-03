@@ -9,14 +9,15 @@ Alfred es un agente personal diseñado para operar de forma continua como un ser
 ## 🎯 Visión y Objetivos
 
 1. **Ubicuo y accesible:** Accesible desde el teléfono móvil mediante Telegram (texto, notas de voz transcritas en local, botones inline y comandos rápidos).
-2. **Proactivo, no solo reactivo:** No espera únicamente a que le preguntes. Te despierta con tu resumen diario de agenda y notas, te felicita tras un récord en el gimnasio, y envía resúmenes patrimoniales semanales al cierre de mercados los sábados por la mañana.
-3. **Integrado con tu ecosistema actual:** Se conecta a los servidores MCP ya existentes en tu entorno (`segundo-cerebro`, `mcp-obsidian`, `markitdown`), unificando 54 herramientas sin reinventar integraciones:
+2. **Proactivo, no solo reactivo:** Morning briefing, evening review, resumen financiero y revisión semanal; recordatorios y tareas recurrentes que le pides hablando ("recuérdame mañana a las 9…", "cada viernes revisa…"); un heartbeat que solo te escribe si hay algo accionable; y felicitación con PRs al detectar un entreno nuevo en Hevy.
+3. **Memoria y captura sin fricción:** Recuerda tus preferencias y hechos en `USER.md`/`MEMORY.md` dentro de tu vault (editables), busca en conversaciones pasadas, guarda ideas al instante con `+texto`, resume y archiva enlaces, y entiende fotos y documentos.
+4. **Integrado con tu ecosistema actual:** Se conecta a los servidores MCP ya existentes en tu entorno (`segundo-cerebro`, `mcp-obsidian`, `markitdown`), unificando 54 herramientas sin reinventar integraciones:
    - 🏋️‍♂️ **Entrenamientos (Hevy)**: Consultas SQL analíticas, sincronización incremental y control de regeneración de dashboards.
    - 📅 **Calendario (Google Calendar)**: Agenda diaria y creación supervisada de eventos.
    - 🧠 **Segundo Cerebro (Vault de Obsidian)**: Acceso dual (directo a disco mediante `vault_*` y vía API REST con `mcp-obsidian`, con capacidad de auto-levantar Obsidian si está cerrado).
    - 📈 **Finanzas e inversiones (Plataformas de inversión, OpenBanking / PSD2)**: Seguimiento patrimonial consolidado, comparativas periódicas y métricas de cartera.
    - 📚 **Lectura y cine**: Seguimiento de biblioteca personal, listas de deseos y valoraciones culturales.
-4. **Seguro y privado:** Autenticación estricta (whitelist por Telegram User ID), ejecuciones locales, **Permission Gate** que exige confirmación para cualquier escritura o borrado, anonimización automática de datos sensibles (*data redaction*) antes de invocar la API de Gemini, y defensas nativas contra *Prompt Injection*.
+5. **Seguro y privado:** Autenticación estricta (whitelist por Telegram User ID), ejecuciones locales, **Permission Gate** (sobrescribir notas pide confirmación, borrar pide doble confirmación, las capturas append-only se limitan al inbox), anonimización de datos sensibles (*data redaction*) antes de invocar la API de Gemini y defensas contra *Prompt Injection*.
 
 ---
 
@@ -31,11 +32,12 @@ flowchart TD
     subgraph AlfredCore ["🧠 Núcleo de Alfred (Daemon Linux)"]
         Handler["Telegram Gateway & Auth Guard (Long Polling)"]
         LLMDriver["Capa LLM Agnóstica (LLMProvider: Gemini / Claude)"]
-        Memory["Memoria Persistente (SQLite 50-100 turnos)"]
+        Memory["Memoria (SQLite + FTS5, USER.md / MEMORY.md en el vault)"]
         VoiceEngine["Whisper Voice Transcriber (Faster-Whisper)"]
         ObsidianManager["Gestor de Vida de Obsidian (Auto-start X11)"]
         PermGate["Permission Gate (Auto / Confirm / Destructive / Deny)"]
-        ProactivityDaemon["Motor Proactivo (APScheduler Cron & Event Watcher)"]
+        ProactivityDaemon["Motor Proactivo (APScheduler: tareas, recordatorios, heartbeat)"]
+        LocalTools["Herramientas internas (schedule_*, memory_*, vault_append)"]
     end
 
     subgraph MCPBridge ["🔌 Capa de Integraciones (54 Herramientas MCP)"]
@@ -54,6 +56,7 @@ flowchart TD
     
     LLMDriver <--> Memory
     LLMDriver -->|"Petición de Tool Call"| PermGate
+    PermGate -->|"Autorizado"| LocalTools
     PermGate -->|"Requiere confirmación"| Handler
     PermGate -->|"Autorizado"| MCPBridge
     
@@ -84,8 +87,8 @@ Toda la especificación técnica y de diseño se encuentra detallada en la carpe
 
 - **Lenguaje:** Python 3.12+ gestionado con `uv`.
 - **Framework de Telegram:** `python-telegram-bot` en modo asíncrono (`asyncio`) mediante **Long Polling** (sin puertos abiertos ni dependencias de IP pública).
-- **Capa de Razonamiento / LLM:** Arquitectura agnóstica (`LLMProvider`) con adaptador oficial para Google Gemini (`gemini-flash-latest`), con filtro previo de anonimización de identificadores bancarios.
+- **Capa de Razonamiento / LLM:** Arquitectura agnóstica (`LLMProvider`) con adaptador oficial para Google Gemini (`gemini-2.5-flash` por defecto, modelo de respaldo y modelo ligero opcional configurables), con filtro previo de anonimización de identificadores bancarios.
 - **Audio / Transcripción:** `faster-whisper` local con inferencia híbrida CUDA/CPU e `int8` para procesamiento privado e instantáneo de notas de voz.
 - **Protocolo de Herramientas:** Model Context Protocol (MCP) Client oficial en Python consumiendo servidores locales por `stdio`.
-- **Base de Datos / Persistencia:** SQLite local (`alfred.db`) para auditoría de acciones, estado del motor proactivo y memoria conversacional de 50–100 mensajes.
+- **Base de Datos / Persistencia:** SQLite local (`alfred.db`): historial conversacional con índice FTS5, tareas programadas y estado persistente (tono, avisos recientes). Memoria a largo plazo en Markdown dentro del vault.
 - **Servicio:** `systemd --user` daemon con `WantedBy=default.target` y aislamiento endurecido (`UMask=0077`, `NoNewPrivileges=yes`, `PrivateTmp=yes`).

@@ -63,9 +63,39 @@ class Settings(BaseSettings):
         default=None,
         description="Clave de API para el SDK de Google Gemini",
     )
+    llm_fallback_model: Optional[str] = Field(
+        default="gemini-2.5-flash",
+        description="Modelo de respaldo ante errores transitorios (429/503) del modelo principal",
+    )
+    llm_light_model: Optional[str] = Field(
+        default=None,
+        description="Modelo ligero opcional para tareas de fondo baratas (heartbeat)",
+    )
+    llm_temperature: float = Field(
+        default=0.4,
+        description="Temperatura de generación del LLM",
+    )
     alfred_tone: str = Field(
         default="jarvis",
         description="Tono conversacional: 'jarvis', 'cercano', 'ejecutivo', 'mentor'",
+    )
+    timezone: str = Field(
+        default="Europe/Madrid",
+        description="Zona horaria del usuario (prompt, recordatorios y planificador)",
+    )
+
+    # Orquestador
+    max_tool_iterations: int = Field(
+        default=10,
+        description="Número máximo de iteraciones de herramientas por turno",
+    )
+    max_tool_output_chars: int = Field(
+        default=12000,
+        description="Longitud máxima de la salida de una herramienta enviada al LLM",
+    )
+    redaction_allowlist: str = Field(
+        default="",
+        description="Identificadores propios (DNI/NIE) separados por comas que no se enmascaran",
     )
 
     # Obsidian & Vault
@@ -80,6 +110,18 @@ class Settings(BaseSettings):
     obsidian_host: str = Field(default="127.0.0.1")
     obsidian_port: int = Field(default=27124)
     obsidian_protocol: str = Field(default="http")
+    alfred_vault_dir: str = Field(
+        default="02_Areas/Alfred",
+        description="Carpeta del vault con USER.md, MEMORY.md y HEARTBEAT.md",
+    )
+    capture_note_template: str = Field(
+        default="00_Inbox/{date}.md",
+        description="Nota destino de las capturas rápidas ({date} = AAAA-MM-DD)",
+    )
+    read_later_note: str = Field(
+        default="03_Resources/Leer_despues.md",
+        description="Nota donde se guardan los enlaces para leer después",
+    )
 
     # Persistencia & Memoria Conversacional
     database_path: Path = Field(
@@ -90,9 +132,27 @@ class Settings(BaseSettings):
         default=50,
         description="Número de mensajes recientes recuperados para el contexto activo (50-100)",
     )
+    long_term_memory_max_chars: int = Field(
+        default=2500,
+        description="Tamaño máximo de USER.md y MEMORY.md (fuerza a consolidar)",
+    )
     log_level: str = Field(
         default="INFO",
         description="Nivel de logging (DEBUG, INFO, WARNING, ERROR)",
+    )
+
+    # Motor proactivo
+    heartbeat_enabled: bool = Field(default=True)
+    heartbeat_interval_minutes: int = Field(default=60)
+    heartbeat_start_hour: int = Field(default=9)
+    heartbeat_end_hour: int = Field(default=22)
+    quiet_hours_start: str = Field(
+        default="23:00",
+        description="Inicio del horario de silencio para avisos no solicitados (HH:MM)",
+    )
+    quiet_hours_end: str = Field(
+        default="07:30",
+        description="Fin del horario de silencio para avisos no solicitados (HH:MM)",
     )
 
     # Audio & Transcripción

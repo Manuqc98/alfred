@@ -1,0 +1,114 @@
+"""Memoria a largo plazo en ficheros Markdown editables del vault (USER.md, MEMORY.md, HEARTBEAT.md)."""
+
+import logging
+from pathlib import Path
+from typing import Dict
+
+logger = logging.getLogger("alfred.memory.longterm")
+
+MEMORY_FILES: Dict[str, str] = {
+    "user": "USER.md",
+    "memory": "MEMORY.md",
+}
+HEARTBEAT_FILE = "HEARTBEAT.md"
+
+_TEMPLATES: Dict[str, str] = {
+    "USER.md": (
+        "# Perfil del usuario (Alfred)\n\n"
+        "<!-- Alfred lee este fichero en cada conversación. Edítalo libremente: nombre, trabajo, "
+        "rutina, preferencias de formato y rutas útiles del vault. -->\n\n"
+    ),
+    "MEMORY.md": (
+        "# Memoria de Alfred\n\n"
+        "<!-- Hechos duraderos que Alfred ha aprendido. Puede añadir, corregir o borrar líneas. -->\n\n"
+    ),
+    HEARTBEAT_FILE: (
+        "# Checklist del heartbeat\n\n"
+        "<!-- Alfred revisa esta lista cada hora en horario despierto y solo escribe si algo "
+        "requiere atención. -->\n\n"
+        "- Eventos de Google Calendar en las próximas 2 horas que requieran preparación o desplazamiento.\n"
+        "- Tareas de Google Tasks vencidas o que vencen hoy.\n"
+    ),
+}
+
+
+class LongTermMemory:
+    """Gestiona los ficheros de memoria persistente de Alfred dentro del vault."""
+
+    def __init__(self, vault_path: Path, alfred_dir: str, max_chars: int = 2500) -> None:
+        self.vault_path = Path(vault_path)
+        self.base_dir = self.vault_path / alfred_dir
+        self.max_chars = max_chars
+
+    def ensure_files(self) -> None:
+        """Crea la carpeta y las plantillas si no existen (nunca sobrescribe)."""
+        if not self.vault_path.is_dir():
+            logger.warning(
+                "Vault no encontrado en '%s'; memoria a largo plazo desactivada.", self.vault_path
+            )
+            return
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        for filename, template in _TEMPLATES.items():
+            target = self.base_dir / filename
+            if not target.exists():
+                target.write_text(template, encoding="utf-8")
+                logger.info("Creado fichero de memoria '%s'.", target)
+
+    def _path(self, key: str) -> Path:
+        if key not in MEMORY_FILES:
+            raise ValueError(f"Fichero de memoria desconocido '{key}'. Usa 'user' o 'memory'.")
+        return self.base_dir / MEMORY_FILES[key]
+
+    def _read_file(self, path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""
+
+    def read(self, key: str) -> str:
+        return self._read_file(self._path(key))
+
+    def read_heartbeat(self) -> str:
+        return self._read_file(self.base_dir / HEARTBEAT_FILE)
+
+    def _write_checked(self, key: str, content: str) -> str:
+        if len(content) > self.max_chars:
+            return (
+                f"Error: {MEMORY_FILES[key]} superaría el límite ({len(content)}/{self.max_chars} "
+                "caracteres). Consolida primero entradas con memory_replace o memory_remove."
+            )
+        path = self._path(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return f"OK: {MEMORY_FILES[key]} actualizado ({len(content)}/{self.max_chars} caracteres)."
+
+    def add(self, key: str, text: str) -> str:
+        entry = " ".join(text.split())
+        if not entry:
+            return "Error: el texto a memorizar está vacío."
+        current = self.read(key) or _TEMPLATES[MEMORY_FILES[key]]
+        if entry in current:
+            return f"Sin cambios: esa información ya estaba en {MEMORY_FILES[key]}."
+        if not current.endswith("\n"):
+            current += "\n"
+        return self._write_checked(key, f"{current}- {entry}\n")
+
+    def replace(self, key: str, old_text: str, new_text: str) -> str:
+        current = self.read(key)
+        occurrences = current.count(old_text) if old_text else 0
+        if occurrences == 0:
+            return f"Error: no se encontró el texto indicado en {MEMORY_FILES[key]}."
+        if occurrences > 1:
+            return "Error: el texto aparece varias veces; usa un fragmento más específico."
+        return self._write_checked(key, current.replace(old_text, " ".join(new_text.split()), 1))
+
+    def remove(self, key: str, text: str) -> str:
+        current = self.read(key)
+        lines = current.splitlines(keepends=True)
+        matches = [i for i, line in enumerate(lines) if text and text in line]
+        if not matches:
+            return f"Error: no se encontró ninguna línea con ese texto en {MEMORY_FILES[key]}."
+        if len(matches) > 1:
+            return "Error: varias líneas coinciden; usa un fragmento más específico."
+        del lines[matches[0]]
+        return self._write_checked(key, "".join(lines))

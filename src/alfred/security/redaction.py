@@ -6,7 +6,7 @@ se envíen a las APIs de LLMs en la nube (ej. Google Gemini).
 """
 
 import re
-from typing import Pattern
+from typing import Iterable, Optional, Pattern
 
 # 1. IBAN Internacional (ej. ES91 2100 0418 4502 0005 1332 o sin espacios)
 # Formato: 2 letras de país + 2 dígitos de control + hasta 30 caracteres alfanuméricos agrupados
@@ -43,10 +43,33 @@ def _mask_ccc(match: re.Match) -> str:
     return f"****-****-**-******{last4}"
 
 
-def redact_sensitive_data(text: str) -> str:
-    """Enmascara datos sensibles (IBANs, cuentas, tarjetas, documentos) en el texto."""
+def _normalize_id(value: str) -> str:
+    return re.sub(r"[\s\-]", "", value).upper()
+
+
+def parse_allowlist(raw: str) -> frozenset[str]:
+    """Convierte la lista separada por comas de REDACTION_ALLOWLIST en identificadores normalizados."""
+    return frozenset(_normalize_id(v) for v in raw.split(",") if v.strip())
+
+
+def redact_sensitive_data(text: str, allowlist: Optional[Iterable[str]] = None) -> str:
+    """Enmascara datos sensibles (IBANs, cuentas, tarjetas, documentos) en el texto.
+
+    `allowlist` contiene identificadores de documento propios (DNI/NIE normalizados) que el
+    usuario permite enviar al LLM, p. ej. para redactar cartas o contratos con sus datos.
+    """
     if not text:
         return text
+
+    allowed = frozenset(_normalize_id(v) for v in allowlist) if allowlist else frozenset()
+
+    def _mask_document(label: str):
+        def _replace(match: re.Match) -> str:
+            if _normalize_id(match.group(0)) in allowed:
+                return match.group(0)
+            return f"[{label} ENMASCARADO]"
+
+        return _replace
 
     # Enmascarar IBANs
     redacted = _IBAN_REGEX.sub(_mask_iban, text)
@@ -58,7 +81,7 @@ def redact_sensitive_data(text: str) -> str:
     redacted = _CCC_REGEX.sub(_mask_ccc, redacted)
 
     # Enmascarar DNIs y NIEs
-    redacted = _DNI_REGEX.sub("[DNI ENMASCARADO]", redacted)
-    redacted = _NIE_REGEX.sub("[NIE ENMASCARADO]", redacted)
+    redacted = _DNI_REGEX.sub(_mask_document("DNI"), redacted)
+    redacted = _NIE_REGEX.sub(_mask_document("NIE"), redacted)
 
     return redacted

@@ -9,9 +9,15 @@ from pydantic import ValidationError
 from alfred.agent.loop import AgentOrchestrator
 from alfred.config import get_settings
 from alfred.gateway.bot import create_bot_application
-from alfred.llm.factory import get_llm_provider
+from alfred.llm.factory import get_light_llm_provider, get_llm_provider
 from alfred.mcp.client import MCPManager
+from alfred.memory.longterm import LongTermMemory
 from alfred.security.permissions import PermissionGate
+from alfred.tools import LocalToolRegistry
+from alfred.tools.capture import build_capture_tools
+from alfred.tools.memory import build_memory_tools, build_search_tools
+from alfred.tools.schedule import build_schedule_tools
+from alfred.vault.capture import VaultWriter
 from alfred.voice.transcriber import create_transcriber
 
 
@@ -49,13 +55,30 @@ def main() -> None:
 
     setup_logging(settings.log_level)
     logger = logging.getLogger("alfred.main")
-    logger.info("Iniciando Alfred 🎩🤖 (Fase 3: MCP & Permission Gate)...")
+    logger.info("Iniciando Alfred 🎩🤖...")
 
     # 1. Componentes de seguridad y MCP
     permission_gate = PermissionGate()
     mcp_manager = MCPManager(settings=settings, permission_gate=permission_gate)
 
-    # 2. Inicializar Proveedor LLM Agnóstico y Orquestador
+    # 2. Memoria a largo plazo, captura en el vault y herramientas internas
+    long_term_memory = LongTermMemory(
+        settings.vault_path,
+        settings.alfred_vault_dir,
+        max_chars=settings.long_term_memory_max_chars,
+    )
+    vault_writer = VaultWriter(
+        settings.vault_path,
+        inbox_template=settings.capture_note_template,
+        timezone=settings.timezone,
+        extra_notes=[settings.read_later_note],
+    )
+    local_tools = LocalToolRegistry()
+    local_tools.register_many(build_memory_tools(long_term_memory))
+    local_tools.register_many(build_search_tools(settings.database_path))
+    local_tools.register_many(build_capture_tools(vault_writer))
+
+    # 3. Inicializar Proveedor LLM Agnóstico y Orquestador
     orchestrator = None
     try:
         provider = get_llm_provider(settings)
@@ -64,6 +87,9 @@ def main() -> None:
             provider=provider,
             mcp_manager=mcp_manager,
             permission_gate=permission_gate,
+            local_tools=local_tools,
+            long_term_memory=long_term_memory,
+            light_provider=get_light_llm_provider(settings),
         )
         logger.info(
             "Orquestador LLM listo: %s (%s)",
@@ -76,16 +102,20 @@ def main() -> None:
             e,
         )
 
-    # 3. Inicializar Transcriptor de Voz (Whisper local o Gemini multimodal)
+    # 4. Inicializar Transcriptor de Voz (Whisper local o Gemini multimodal)
     transcriber = create_transcriber(settings)
 
-    # 4. Construir y arrancar aplicación de Telegram (gestiona lifecycle de DB y MCP en post_init)
+    # 5. Construir y arrancar aplicación de Telegram (gestiona lifecycle de DB y MCP en post_init)
     application = create_bot_application(
         settings=settings,
         orchestrator=orchestrator,
         transcriber=transcriber,
         mcp_manager=mcp_manager,
+        long_term_memory=long_term_memory,
+        vault_writer=vault_writer,
     )
+    # Las herramientas de recordatorios dependen del motor proactivo creado con la aplicación
+    local_tools.register_many(build_schedule_tools(application.bot_data["proactivity_engine"]))
 
     logger.info("Bot en escucha activa por Long Polling. Esperando mensajes...")
     # B5: Procesar actualizaciones pendientes recientes (los mensajes viejos >10m se descartan en auth_guard)

@@ -45,6 +45,14 @@ class ToolSpec:
 
 
 @dataclass
+class Attachment:
+    """Adjunto binario (p. ej. imagen) enviado al LLM solo en el turno actual; no se persiste."""
+
+    mime_type: str
+    data: bytes
+
+
+@dataclass
 class Message:
     """Mensaje estructurado neutro en la conversación."""
 
@@ -54,10 +62,11 @@ class Message:
     tool_results: Optional[List[ToolResult]] = None
     provider_meta: Optional[Dict[str, Any]] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    attachments: Optional[List[Attachment]] = None
 
     @classmethod
-    def user(cls, text: str) -> "Message":
-        return cls(role=Role.USER, content=text)
+    def user(cls, text: str, attachments: Optional[List[Attachment]] = None) -> "Message":
+        return cls(role=Role.USER, content=text, attachments=attachments)
 
     @classmethod
     def assistant(

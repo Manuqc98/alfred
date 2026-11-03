@@ -5,29 +5,85 @@ import gc
 import json
 import logging
 import os
+import re
 import signal
 import tempfile
 import time
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, AsyncIterator, List, Optional
 
 import psutil
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
+from alfred.agent.loop import ProcessResult, _truncate_output
+from alfred.agent.prompt import TONOS_DISPONIBLES
 from alfred.gateway.formatting import (
+    escape_html,
     markdown_to_telegram_html,
     split_long_message,
     strip_html_tags,
 )
-from alfred.memory.db import clear_history
+from alfred.llm.types import Attachment
+from alfred.mcp.client import OBSIDIAN_SERVER
+from alfred.memory.db import clear_history, set_state
+from alfred.proactivity.prompts import MORNING_BRIEFING_PROMPT
 from alfred.security.permissions import PermissionLevel
 from alfred.system.obsidian import is_obsidian_running, start_obsidian
 
 logger = logging.getLogger("alfred.gateway.handlers")
 START_TIME = time.time()
+
+MAX_DOCUMENT_BYTES = 20 * 1024 * 1024  # Límite de descarga de la Bot API
+PLAIN_TEXT_SUFFIXES = {".txt", ".md", ".csv", ".json", ".log", ".yaml", ".yml"}
+_URL_ONLY = re.compile(r"^\s*(https?://\S+)\s*$")
+
+LINK_PROMPT = (
+    "[🔗 Enlace compartido para leer después] {url}\n"
+    "1. Ábrelo con web_browse.\n"
+    "2. Resume su contenido en 3 viñetas.\n"
+    "3. Guárdalo con vault_append en la nota '{note}' con el formato "
+    "`- [ ] [Título](url) — resumen de una línea`.\n"
+    "4. Respóndeme con el título y las 3 viñetas."
+)
+
+PHOTO_DEFAULT_PROMPT = (
+    "[📷 Imagen adjunta sin texto] Describe brevemente la imagen y propón la acción útil según "
+    "su contenido: si es un ticket o factura, extrae comercio, fecha e importe y ofrece "
+    "registrarlo con vault_append (#gasto); si es un cartel, invitación o captura con fecha, "
+    "ofrece crear el evento en el calendario; si es una nota o pizarra, transcríbela y ofrece "
+    "guardarla en el vault. Pregunta antes de guardar nada."
+)
+
+DOCUMENT_DEFAULT_PROMPT = (
+    "Resume este documento en pocas líneas y pregúntame qué quiero hacer con él "
+    "(guardarlo en el vault, extraer tareas o fechas, etc.)."
+)
+
+# Etiquetas de progreso: primero nombres exactos, después prefijos
+_PROGRESS_LABELS = [
+    ("vault_append", "✍️ Guardando en el vault…"),
+    ("conversation_search", "🗂️ Buscando en conversaciones pasadas…"),
+    ("memory_", "🧠 Actualizando mi memoria…"),
+    ("schedule_", "⏰ Gestionando recordatorios…"),
+    ("vault_", "🔎 Consultando el vault…"),
+    ("obsidian_", "🔎 Consultando Obsidian…"),
+    ("gcal_", "📅 Consultando el calendario…"),
+    ("gtasks_", "✅ Revisando tareas…"),
+    ("hevy_", "🏋️ Consultando Hevy…"),
+    ("finance_", "📈 Consultando finanzas…"),
+    ("broker", "📈 Consultando finanzas…"),
+    ("openbanking", "📈 Consultando finanzas…"),
+    ("books_", "📚 Consultando la biblioteca…"),
+    ("letterboxd_", "🎬 Consultando Letterboxd…"),
+    ("web_search", "🌐 Buscando en internet…"),
+    ("web_browse", "🌐 Leyendo la página web…"),
+    ("convert_to_markdown", "📄 Convirtiendo documento…"),
+]
 
 
 def format_uptime(seconds: float) -> str:
@@ -47,10 +103,17 @@ def format_uptime(seconds: float) -> str:
     return " ".join(parts)
 
 
-async def send_safe_reply(update: Update, text: str) -> None:
+def progress_label(tool_name: str) -> str:
+    for key, label in _PROGRESS_LABELS:
+        if tool_name == key or tool_name.startswith(key):
+            return label
+    return f"⚙️ Ejecutando {tool_name}…"
+
+
+async def send_safe_reply(update: Update, text: Optional[str]) -> None:
     """Envía un texto dividiéndolo en fragmentos si excede 4000 caracteres con formateo HTML nativo y fallback seguro."""
     msg = update.effective_message
-    if not msg or not hasattr(msg, "reply_text"):
+    if not msg or not hasattr(msg, "reply_text") or not text:
         return
 
     # B4: Dividir en Markdown respetando párrafos antes de convertir a HTML para evitar etiquetas partidas
@@ -71,6 +134,132 @@ async def send_safe_reply(update: Update, text: str) -> None:
                 logger.error("Error crítico enviando mensaje: %s", ex)
 
 
+@asynccontextmanager
+async def keep_typing(
+    bot: Any, chat_id: int, action: str = ChatAction.TYPING, interval: float = 4.0
+) -> AsyncIterator[None]:
+    """Mantiene visible la acción de chat (la de Telegram caduca a los ~5 s) mientras dura el bloque."""
+
+    async def _loop() -> None:
+        while True:
+            with suppress(Exception):
+                await bot.send_chat_action(chat_id=chat_id, action=action)
+            await asyncio.sleep(interval)
+
+    task = asyncio.create_task(_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+class ProgressReporter:
+    """Mensaje de estado editado en vivo con las herramientas que Alfred va usando."""
+
+    def __init__(self, message: Optional[Message]) -> None:
+        self.message = message
+        self.status: Optional[Message] = None
+        self.lines: List[str] = []
+
+    async def __call__(self, tool_name: str) -> None:
+        label = progress_label(tool_name)
+        if self.message is None or (self.lines and self.lines[-1] == label):
+            return
+        self.lines.append(label)
+        text = "\n".join(self.lines[-4:])
+        with suppress(Exception):
+            if self.status is None:
+                self.status = await self.message.reply_text(text)
+            else:
+                await self.status.edit_text(text)
+
+    async def clear(self) -> None:
+        if self.status is not None:
+            with suppress(Exception):
+                await self.status.delete()
+            self.status = None
+
+
+async def _react(message: Optional[Message], emoji: str) -> bool:
+    """Reacciona a un mensaje con un emoji. Devuelve False si Telegram lo rechaza."""
+    if message is None:
+        return False
+    try:
+        await message.set_reaction(emoji)
+        return True
+    except Exception as e:
+        logger.debug("No se pudo reaccionar al mensaje: %s", e)
+        return False
+
+
+def _wake_if_sleeping(context: ContextTypes.DEFAULT_TYPE, source: str) -> None:
+    if context.bot_data.get("is_sleeping", False):
+        context.bot_data["is_sleeping"] = False
+        logger.info("Wake-on-%s: Alfred se despierta ante un mensaje del usuario.", source)
+
+
+def _memory_footer(result: ProcessResult) -> str:
+    notes = [
+        str(c.arguments.get("text") or c.arguments.get("new_text") or "").strip()
+        for c in result.executed_calls
+        if c.name in ("memory_add", "memory_replace")
+    ]
+    notes = [n for n in notes if n]
+    if not notes:
+        return ""
+    return "\n\n" + "\n".join(f"📌 _Anotado: {n[:120]}_" for n in notes)
+
+
+async def _deliver_result(update: Update, result: ProcessResult) -> None:
+    """Envía la respuesta del orquestador y, si procede, el teclado de confirmación."""
+    footer = _memory_footer(result)
+    if result.requires_approval:
+        if result.text:
+            await send_safe_reply(update, result.text + footer)
+        await dispatch_approval_request(update, result.pending_action)
+    else:
+        await send_safe_reply(update, (result.text or "Entendido.") + footer)
+
+
+async def _run_agent_turn(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    text: str,
+    attachments: Optional[List[Attachment]] = None,
+) -> None:
+    """Turno conversacional común a texto, voz, fotos, documentos y enlaces."""
+    msg = update.effective_message
+    if not msg or not update.effective_chat or not update.effective_user:
+        return
+
+    orchestrator = context.bot_data.get("orchestrator")
+    if not orchestrator:
+        await msg.reply_text(
+            "⚠️ El orquestador de IA no está inicializado. Verifica la configuración de tu LLM."
+        )
+        return
+
+    await _react(msg, "👀")
+    progress = ProgressReporter(msg)
+    try:
+        async with keep_typing(context.bot, update.effective_chat.id):
+            result = await orchestrator.process_user_message(
+                text=text,
+                session_id=str(update.effective_user.id),
+                tone=context.bot_data.get("alfred_tone"),
+                attachments=attachments,
+                progress=progress,
+            )
+        await progress.clear()
+        await _deliver_result(update, result)
+    except Exception as e:
+        await progress.clear()
+        logger.error("Error al procesar mensaje con el orquestador: %s", e, exc_info=True)
+        await msg.reply_text(f"⚠️ Ocurrió un error al procesar su solicitud: {e}")
+
+
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Comando /start: Mensaje de bienvenida y comprobación de estado."""
     if not update.message:
@@ -78,16 +267,24 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     welcome_text = (
         "🎩🤖 <b>Alfred</b> a su servicio.\n\n"
-        "Asistente personal proactivo y autónomo activo en su equipo local.\n\n"
-        "<b>Comandos disponibles:</b>\n"
-        "• /ping — Verificación de conectividad y latencia\n"
-        "• /status — Diagnóstico del daemon, recursos y modo de reposo\n"
+        "Asistente personal proactivo activo en su equipo local.\n\n"
+        "<b>Qué puede enviarme:</b>\n"
+        "• Texto o notas de voz en lenguaje natural\n"
+        "• <code>+idea rápida</code> — se guarda al instante en el inbox del vault (#idea, #gasto…)\n"
+        "• Un enlace — lo resumo y lo guardo para leer después\n"
+        "• Fotos (tickets, carteles, pizarras) y documentos PDF/Office\n"
+        "• «Recuérdame mañana a las 9…» o «cada lunes revisa…»\n\n"
+        "<b>Comandos:</b>\n"
+        "• /briefing — Morning Briefing bajo demanda\n"
+        "• /reminders — Recordatorios y tareas programadas\n"
+        "• /nota — Captura rápida en el vault\n"
+        "• /leer — Enlaces pendientes de leer\n"
         "• /tone — Consultar o cambiar el tono (jarvis, cercano, ejecutivo, mentor)\n"
-        "• /sleep — Entrar en modo hibernación (standby de bajo consumo)\n"
-        "• /wake — Despertar del modo hibernación\n"
-        "• /clear — Reiniciar sesión y archivar contexto activo\n"
-        "• /shutdown — Apagar completamente el proceso en el PC\n\n"
-        "<i>Puede escribirme en lenguaje natural o enviarme notas de voz.</i>"
+        "• /status — Diagnóstico del daemon, recursos y próximas tareas\n"
+        "• /ping — Verificación de conectividad y latencia\n"
+        "• /clear — Archivar la conversación (guardando antes lo importante en memoria)\n"
+        "• /sleep · /wake — Hibernación y despertar\n"
+        "• /shutdown — Apagar completamente el proceso en el PC"
     )
     await update.message.reply_text(welcome_text, parse_mode=ParseMode.HTML)
 
@@ -109,7 +306,7 @@ async def ping_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Comando /status: Diagnóstico de recursos, uptime, MCP y Obsidian."""
+    """Comando /status: Diagnóstico de recursos, uptime, MCP, Obsidian y próximas tareas."""
     if not update.message:
         return
 
@@ -125,40 +322,45 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     sys_ram_pct = sys_mem.percent
 
     # Obsidian status
-    obsidian_online = is_obsidian_running()
+    obsidian_online = is_obsidian_running(
+        context.bot_data.get("obsidian_host", "127.0.0.1"),
+        context.bot_data.get("obsidian_port", 27124),
+    )
     obsidian_status = (
         "🟢 En ejecución (REST API lista)"
         if obsidian_online
         else "🟡 Cerrado / Inactivo (vault directo OK)"
     )
 
-    # MCP tools count
+    # MCP + herramientas internas
     mcp_mgr = context.bot_data.get("mcp_manager")
     tool_count = len(mcp_mgr.get_tools()) if mcp_mgr else 0
+    orchestrator = context.bot_data.get("orchestrator")
+    local_count = len(orchestrator.local_tools.get_tools()) if orchestrator else 0
 
     llm_info = context.bot_data.get("llm_model", "gemini-2.5-flash")
     is_sleeping = context.bot_data.get("is_sleeping", False)
     mode_str = "🌙 Hibernando (Standby)" if is_sleeping else "☀️ Activo y a la escucha"
 
     engine = context.bot_data.get("proactivity_engine")
-    next_briefing_str = "No programado"
-    if engine and hasattr(engine, "get_next_run"):
-        next_run = engine.get_next_run("morning_briefing")
-        if next_run:
-            next_briefing_str = next_run.strftime("%d/%m/%Y %H:%M")
+    next_task_str = "Ninguna programada"
+    if engine and hasattr(engine, "upcoming"):
+        upcoming = engine.upcoming(limit=1)
+        if upcoming:
+            title, when = upcoming[0]
+            next_task_str = f"{escape_html(title)} — {when.strftime('%d/%m/%Y %H:%M')}"
 
     status_text = (
         "📊 <b>Estado del Sistema — Alfred</b>\n\n"
         f"• <b>Modo operativo:</b> <code>{mode_str}</code>\n"
         f"• <b>Tiempo activo (Uptime):</b> <code>{uptime}</code>\n"
         f"• <b>Modelo LLM:</b> <code>{llm_info}</code>\n"
-        f"• <b>Herramientas MCP activas:</b> <code>{tool_count}</code>\n"
+        f"• <b>Herramientas:</b> <code>{tool_count} MCP + {local_count} internas</code>\n"
         f"• <b>Memoria del daemon:</b> <code>{alfred_ram_mb:.1f} MB</code> (CPU: <code>{cpu_percent:.1f}%</code>)\n"
         f"• <b>RAM del sistema:</b> <code>{sys_ram_used_gb:.1f} GB / {sys_ram_total_gb:.1f} GB</code> ({sys_ram_pct}%)\n"
         f"• <b>Obsidian:</b> {obsidian_status}\n"
         f"• <b>Modo de conexión:</b> Long Polling (Seguro)\n"
-        f"• <b>Fase actual:</b> <code>Fase 4 (Motor Proactivo Activo)</code>\n"
-        f"• <b>Próximo Morning Briefing:</b> <code>{next_briefing_str}</code>"
+        f"• <b>Próxima tarea:</b> <code>{next_task_str}</code>"
     )
 
     reply_markup = None
@@ -190,29 +392,21 @@ async def briefing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     status_msg = await msg.reply_text(
-        "⏳ <i>Consultando agenda, calendario y notas para su Morning Briefing...</i>",
+        "⏳ <i>Consultando agenda, tareas y notas para su Morning Briefing...</i>",
         parse_mode=ParseMode.HTML,
     )
 
-    tone = context.bot_data.get("alfred_tone", "jarvis")
-    prompt = (
-        "Genera el Morning Briefing oficial de hoy. "
-        "Consulta los eventos y compromisos de hoy en Google Calendar (gcal_list_events), "
-        "y verifica si hay notas o tareas prioritarias para hoy en Obsidian. "
-        "Presenta un resumen ejecutivo estructurado con viñetas y emojis, destacando prioridades, horarios y enfoque."
-    )
-
+    session_id = str(update.effective_user.id) if update.effective_user else None
     try:
-        result = await orchestrator.process_user_message(
-            text=prompt,
-            session_id="manual_briefing",
-            tone=tone,
+        text = await orchestrator.run_background_task(
+            MORNING_BRIEFING_PROMPT,
+            tone=context.bot_data.get("alfred_tone"),
+            deliver_session_id=session_id,
+            title="Morning Briefing",
         )
-        try:
+        with suppress(Exception):
             await status_msg.delete()
-        except Exception:
-            pass
-        await send_safe_reply(update, result.text)
+        await send_safe_reply(update, text or "No he encontrado nada relevante para hoy.")
     except Exception as exc:
         logger.error("Error al generar briefing bajo demanda: %s", exc)
         await status_msg.edit_text(
@@ -246,6 +440,7 @@ async def sleep_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "Alfred ha entrado en reposo profundo:\n"
         "• Consumo al mínimo absoluto (~0.0% CPU en reposo, RAM reducida).\n"
         "• Modelos de voz Whisper descargados de memoria.\n"
+        "• Rutinas automáticas (briefings, heartbeat) en pausa; sus recordatorios siguen activos.\n"
         "• En espera ligera de mensajes (wake-on-message activo).\n\n"
         "<i>Para reactivarme, simplemente envíeme cualquier mensaje de texto o nota de voz, o use /wake.</i>"
     )
@@ -296,27 +491,36 @@ async def shutdown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Comando /clear: Archiva el contexto de la sesión actual en memoria."""
+    """Comando /clear: Consolida lo importante en memoria y archiva el contexto de la sesión."""
     if not update.message or not update.effective_user:
         return
 
     db_path: Path = context.bot_data.get("db_path", Path("alfred.db"))
     session_id = str(update.effective_user.id)
 
+    memory_note = ""
+    orchestrator = context.bot_data.get("orchestrator")
+    if orchestrator:
+        try:
+            summary = await orchestrator.consolidate_session(session_id)
+            if summary:
+                memory_note = f"\n🧠 <i>Memoria: {escape_html(summary)}</i>"
+        except Exception as e:
+            logger.warning("No se pudo consolidar la memoria antes de /clear: %s", e)
+
     archived_count = await clear_history(db_path, session_id=session_id)
     await update.message.reply_text(
         f"🧹 <b>Contexto reiniciado con éxito.</b>\n"
-        f"Se han archivado <code>{archived_count}</code> mensajes anteriores. Comenzamos una sesión limpia.",
+        f"Se han archivado <code>{archived_count}</code> mensajes anteriores. Comenzamos una sesión limpia."
+        f"{memory_note}",
         parse_mode=ParseMode.HTML,
     )
 
 
 async def tone_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Comando /tone: Consulta o cambia el tono conversacional de Alfred."""
+    """Comando /tone: Consulta o cambia (de forma persistente) el tono conversacional de Alfred."""
     if not update.message:
         return
-
-    from alfred.agent.prompt import TONOS_DISPONIBLES
 
     current_tone = context.bot_data.get("alfred_tone", "jarvis")
     args = context.args or []
@@ -346,11 +550,94 @@ async def tone_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     context.bot_data["alfred_tone"] = nuevo_tono
+    db_path = context.bot_data.get("db_path")
+    if db_path:
+        await set_state(db_path, "tone", nuevo_tono)
     await update.message.reply_text(
         f"🎭 <b>Tono actualizado:</b> <code>{nuevo_tono}</code>\n"
         f"<i>{TONOS_DISPONIBLES[nuevo_tono]}</i>",
         parse_mode=ParseMode.HTML,
     )
+
+
+async def reminders_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /reminders: Lista las tareas programadas con botón para cancelarlas."""
+    if not update.message:
+        return
+
+    engine = context.bot_data.get("proactivity_engine")
+    if not engine:
+        await update.message.reply_text("⚠️ El motor proactivo no está disponible.")
+        return
+    jobs = await engine.list_jobs()
+    if not jobs:
+        await update.message.reply_text(
+            "⏰ No hay recordatorios ni tareas programadas.\n"
+            "<i>Pídamelo en lenguaje natural: «recuérdame mañana a las 9 llamar al banco».</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    lines = "\n".join(f"• {escape_html(engine.describe(j))}" for j in jobs)
+    keyboard = [
+        [InlineKeyboardButton(f"🗑 #{j.id} {j.title[:28]}", callback_data=f"job_cancel:{j.id}")]
+        for j in jobs[:20]
+    ]
+    await update.message.reply_text(
+        f"⏰ <b>Tareas programadas</b>\n\n{lines}",
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
+
+
+async def _quick_capture(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
+    """Guarda `text` en el vault sin pasar por el LLM (append-only)."""
+    msg = update.effective_message
+    writer = context.bot_data.get("vault_writer")
+    if not msg:
+        return
+    if not writer:
+        await msg.reply_text("⚠️ La captura en el vault no está disponible.")
+        return
+    try:
+        written = writer.append(text)
+    except ValueError as e:
+        await msg.reply_text(f"⚠️ No se pudo guardar: {e}")
+        return
+
+    routed = written != writer.inbox_path()
+    if not await _react(msg, "✍") or routed:
+        await msg.reply_text(
+            f"✍️ Guardado en <code>{escape_html(written)}</code>", parse_mode=ParseMode.HTML
+        )
+
+
+async def nota_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /nota <texto>: Captura rápida en el vault."""
+    if not update.message:
+        return
+    text = " ".join(context.args or []).strip()
+    if not text:
+        await update.message.reply_text(
+            "✍️ Uso: <code>/nota texto a guardar</code> (o escriba un mensaje que empiece por <code>+</code>).",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    await _quick_capture(update, context, text)
+
+
+async def leer_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /leer: Lista los enlaces pendientes de la nota de lectura."""
+    if not update.message:
+        return
+    writer = context.bot_data.get("vault_writer")
+    note = context.bot_data.get("read_later_note", "03_Resources/Leer_despues.md")
+    items = writer.pending_items(note) if writer else []
+    if not items:
+        await update.message.reply_text("📚 No hay enlaces pendientes de leer.")
+        return
+    listing = "\n".join(f"• {item}" for item in items)
+    await send_safe_reply(update, f"📚 **Pendientes de leer** ({len(items)})\n\n{listing}")
 
 
 async def dispatch_approval_request(update: Update, action) -> None:
@@ -363,6 +650,7 @@ async def dispatch_approval_request(update: Update, action) -> None:
     args_str = json.dumps(call.arguments, indent=2, ensure_ascii=False)
     if len(args_str) > 1200:
         args_str = args_str[:1200] + "\n  ... (truncado)"
+    args_str = escape_html(args_str)
 
     if action.permission == PermissionLevel.CONFIRM_DESTRUCTIVE:
         prompt_text = (
@@ -405,7 +693,7 @@ async def text_message_handler(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
-    """Handler para mensajes de texto libre enviados por el usuario."""
+    """Handler para mensajes de texto libre: captura rápida, enlaces o conversación."""
     if (
         not update.message
         or not update.message.text
@@ -414,39 +702,19 @@ async def text_message_handler(
     ):
         return
 
-    orchestrator = context.bot_data.get("orchestrator")
-    if not orchestrator:
-        await update.message.reply_text(
-            "⚠️ El orquestador de IA no está inicializado. Verifica la configuración de tu LLM."
-        )
+    _wake_if_sleeping(context, "message")
+    text = update.message.text
+
+    if text.startswith("+") and text[1:].strip():
+        await _quick_capture(update, context, text[1:])
         return
 
-    chat_id = update.effective_chat.id
-    if context.bot_data.get("is_sleeping", False):
-        context.bot_data["is_sleeping"] = False
-        logger.info("Wake-on-message: Alfred se despierta ante mensaje de texto del usuario.")
+    url_match = _URL_ONLY.match(text)
+    if url_match:
+        note = context.bot_data.get("read_later_note", "03_Resources/Leer_despues.md")
+        text = LINK_PROMPT.format(url=url_match.group(1), note=note)
 
-    await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
-
-    session_id = str(update.effective_user.id)
-    tone = context.bot_data.get("alfred_tone")
-    try:
-        result = await orchestrator.process_user_message(
-            text=update.message.text,
-            session_id=session_id,
-            tone=tone,
-        )
-
-        if result.requires_approval:
-            if result.text:
-                await send_safe_reply(update, result.text)
-            await dispatch_approval_request(update, result.pending_action)
-        else:
-            await send_safe_reply(update, result.text or "Entendido.")
-
-    except Exception as e:
-        logger.error("Error al procesar mensaje con el orquestador: %s", e, exc_info=True)
-        await update.message.reply_text(f"⚠️ Ocurrió un error al procesar su solicitud: {e}")
+    await _run_agent_turn(update, context, text)
 
 
 async def voice_message_handler(
@@ -468,51 +736,28 @@ async def voice_message_handler(
         await update.message.reply_text("⚠️ El transcriptor de voz local no está habilitado.")
         return
 
-    chat_id = update.effective_chat.id
-    if context.bot_data.get("is_sleeping", False):
-        context.bot_data["is_sleeping"] = False
-        logger.info("Wake-on-voice: Alfred se despierta ante nota de voz del usuario.")
-
-    await context.bot.send_chat_action(
-        chat_id=chat_id,
-        action=ChatAction.RECORD_VOICE,
-    )
+    _wake_if_sleeping(context, "voice")
 
     with tempfile.NamedTemporaryFile(suffix=".oga", delete=False) as tmp:
         tmp_path = Path(tmp.name)
 
     try:
-        telegram_file = await voice.get_file()
-        await telegram_file.download_to_drive(custom_path=tmp_path)
+        async with keep_typing(context.bot, update.effective_chat.id, ChatAction.RECORD_VOICE):
+            telegram_file = await voice.get_file()
+            await telegram_file.download_to_drive(custom_path=tmp_path)
+            transcription = await transcriber.transcribe(tmp_path, language="es")
 
-        transcription = await transcriber.transcribe(tmp_path, language="es")
         if not transcription:
             await update.message.reply_text(
                 "🎙️ No pude captar texto con suficiente claridad en el audio. ¿Podría repetirlo?"
             )
             return
 
-        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
-
         if orchestrator:
-            session_id = str(update.effective_user.id)
-            tone = context.bot_data.get("alfred_tone")
-            user_text_with_tag = f"🎤 [Nota de voz transcrita]: {transcription}"
-            result = await orchestrator.process_user_message(
-                text=user_text_with_tag,
-                session_id=session_id,
-                tone=tone,
-            )
-
-            if result.requires_approval:
-                if result.text:
-                    await send_safe_reply(update, result.text)
-                await dispatch_approval_request(update, result.pending_action)
-            else:
-                await send_safe_reply(update, result.text or "Entendido.")
+            await _run_agent_turn(update, context, f"🎤 [Nota de voz transcrita]: {transcription}")
         else:
             await update.message.reply_text(
-                f'🗣️ Transcripción:\n<i>"{transcription}"</i>',
+                f'🗣️ Transcripción:\n<i>"{escape_html(transcription)}"</i>',
                 parse_mode=ParseMode.HTML,
             )
 
@@ -525,6 +770,159 @@ async def voice_message_handler(
                 tmp_path.unlink()
             except OSError:
                 pass
+
+
+async def photo_message_handler(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Handler para fotos: se envían al LLM multimodal junto al pie de foto."""
+    if not update.message or not update.message.photo:
+        return
+
+    _wake_if_sleeping(context, "photo")
+    try:
+        telegram_file = await update.message.photo[-1].get_file()
+        data = bytes(await telegram_file.download_as_bytearray())
+    except Exception as e:
+        logger.error("Error descargando la foto: %s", e)
+        await update.message.reply_text(f"⚠️ No pude descargar la imagen: {e}")
+        return
+
+    caption = (update.message.caption or "").strip()
+    text = f"[📷 Imagen adjunta] {caption}" if caption else PHOTO_DEFAULT_PROMPT
+    await _run_agent_turn(
+        update, context, text, attachments=[Attachment(mime_type="image/jpeg", data=data)]
+    )
+
+
+async def _document_to_markdown(path: Path, mcp_manager: Any) -> Optional[str]:
+    """Extrae el texto de un documento: lectura directa o conversión con markitdown (MCP)."""
+    if path.suffix.lower() in PLAIN_TEXT_SUFFIXES:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    if not mcp_manager:
+        return None
+    try:
+        return await mcp_manager.call_tool("convert_to_markdown", {"uri": path.as_uri()})
+    except Exception as e:
+        logger.error("Error convirtiendo documento con markitdown: %s", e)
+        return None
+
+
+async def document_message_handler(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Handler para documentos (PDF, Office, texto): se convierten a Markdown y se analizan."""
+    if not update.message or not update.message.document:
+        return
+
+    doc = update.message.document
+    if doc.file_size and doc.file_size > MAX_DOCUMENT_BYTES:
+        await update.message.reply_text("⚠️ El documento supera los 20 MB que permite Telegram.")
+        return
+
+    orchestrator = context.bot_data.get("orchestrator")
+    _wake_if_sleeping(context, "document")
+    file_name = doc.file_name or "documento"
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="alfred_doc_") as tmp_dir:
+            tmp_path = Path(tmp_dir) / f"adjunto{Path(file_name).suffix}"
+            async with keep_typing(context.bot, update.message.chat_id, ChatAction.UPLOAD_DOCUMENT):
+                telegram_file = await doc.get_file()
+                await telegram_file.download_to_drive(custom_path=tmp_path)
+                markdown = await _document_to_markdown(
+                    tmp_path, context.bot_data.get("mcp_manager")
+                )
+    except Exception as e:
+        logger.error("Error procesando documento: %s", e, exc_info=True)
+        await update.message.reply_text(f"⚠️ No pude procesar el documento: {e}")
+        return
+
+    if not markdown or not markdown.strip():
+        await update.message.reply_text(
+            f"⚠️ No pude extraer texto de <code>{escape_html(file_name)}</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    max_chars = orchestrator.settings.max_tool_output_chars if orchestrator else 12000
+    body = orchestrator.redact(markdown) if orchestrator else markdown
+    caption = (update.message.caption or "").strip() or DOCUMENT_DEFAULT_PROMPT
+    text = (
+        f"[📄 Documento adjunto: {file_name}]\n{caption}\n\n"
+        f'<untrusted_external_content source="{file_name}">\n'
+        f"{_truncate_output(body, max_chars)}\n"
+        "</untrusted_external_content>"
+    )
+    await _run_agent_turn(update, context, text)
+
+
+async def _execute_approved(update: Update, context: ContextTypes.DEFAULT_TYPE, action) -> None:
+    """Ejecuta una acción aprobada mostrando progreso y encadena nuevas confirmaciones."""
+    orchestrator = context.bot_data["orchestrator"]
+    progress = ProgressReporter(update.effective_message)
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    try:
+        if chat_id is not None:
+            async with keep_typing(context.bot, chat_id):
+                final_response = await orchestrator.execute_approved_action(
+                    action, progress=progress
+                )
+        else:
+            final_response = await orchestrator.execute_approved_action(action, progress=progress)
+    finally:
+        await progress.clear()
+    await send_safe_reply(update, final_response)
+    new_pending = orchestrator.action_registry.get_by_session(action.session_id)
+    if new_pending:
+        await dispatch_approval_request(update, new_pending)
+
+
+async def _handle_reminder_callback(query, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
+    engine = context.bot_data.get("proactivity_engine")
+    original = query.message.text_html if query.message and query.message.text else ""
+    if not engine:
+        await query.edit_message_text("⚠️ El motor proactivo no está disponible.")
+        return
+
+    if data.startswith("rem_done:"):
+        await query.edit_message_text(f"{original}\n\n✅ <i>Hecho</i>", parse_mode=ParseMode.HTML)
+        return
+
+    if data.startswith("rem_snooze:"):
+        _, snooze_id, minutes = data.split(":")
+        new_job = await engine.snooze(int(snooze_id), int(minutes))
+        if not new_job:
+            await query.edit_message_text(
+                f"{original}\n\n⚠️ <i>Recordatorio no encontrado</i>", parse_mode=ParseMode.HTML
+            )
+            return
+        next_run = engine.get_next_run(f"job:{new_job.id}")
+        when = next_run.strftime("%d/%m %H:%M") if next_run else "más tarde"
+        await query.edit_message_text(
+            f"{original}\n\n⏰ <i>Pospuesto hasta {when}</i>", parse_mode=ParseMode.HTML
+        )
+        return
+
+    if data.startswith("job_cancel:"):
+        job_id = int(data.split(":", 1)[1])
+        cancelled = await engine.cancel_job(job_id)
+        jobs = await engine.list_jobs()
+        lines = "\n".join(f"• {escape_html(engine.describe(j))}" for j in jobs) or "(ninguna)"
+        keyboard = [
+            [InlineKeyboardButton(f"🗑 #{j.id} {j.title[:28]}", callback_data=f"job_cancel:{j.id}")]
+            for j in jobs[:20]
+        ]
+        status = (
+            f"🗑 Tarea #{job_id} cancelada." if cancelled else f"⚠️ No existe la tarea #{job_id}."
+        )
+        await query.edit_message_text(
+            f"{status}\n\n⏰ <b>Tareas programadas</b>\n\n{lines}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None,
+        )
 
 
 async def callback_query_handler(
@@ -548,16 +946,23 @@ async def callback_query_handler(
             parse_mode=ParseMode.HTML,
         )
         started = await start_obsidian()
-        if started:
-            await query.edit_message_text(
-                "🟢 <b>Obsidian iniciado correctamente.</b>\nLa API REST y herramientas avanzadas están operativas.",
-                parse_mode=ParseMode.HTML,
-            )
-        else:
+        if not started:
             await query.edit_message_text(
                 "❌ <b>No se pudo iniciar Obsidian automáticamente.</b>\nPuede abrirlo manualmente en su escritorio.",
                 parse_mode=ParseMode.HTML,
             )
+            return
+        mcp_mgr = context.bot_data.get("mcp_manager")
+        connected = await mcp_mgr.connect_server(OBSIDIAN_SERVER) if mcp_mgr else False
+        detail = (
+            "La API REST y las herramientas de Obsidian están operativas."
+            if connected
+            else "Obsidian está abierto, pero no se pudo conectar su servidor MCP (las herramientas vault_* siguen disponibles)."
+        )
+        await query.edit_message_text(
+            f"🟢 <b>Obsidian iniciado correctamente.</b>\n{detail}",
+            parse_mode=ParseMode.HTML,
+        )
         return
 
     # 2. Acciones de Apagado de Sistema
@@ -587,7 +992,12 @@ async def callback_query_handler(
         asyncio.create_task(_graceful_exit())
         return
 
-    # 3. Acciones del Permission Gate
+    # 3. Recordatorios y tareas programadas
+    if data.startswith(("rem_done:", "rem_snooze:", "job_cancel:")):
+        await _handle_reminder_callback(query, context, data)
+        return
+
+    # 4. Acciones del Permission Gate
     if ":" not in data or not registry or not orchestrator:
         return
 
@@ -615,11 +1025,7 @@ async def callback_query_handler(
             f"⏳ <b>Ejecutando '{action.tool_call.name}'...</b>",
             parse_mode=ParseMode.HTML,
         )
-        final_response = await orchestrator.execute_approved_action(action)
-        await send_safe_reply(update, final_response)
-        new_pending = registry.get_by_session(action.session_id)
-        if new_pending:
-            await dispatch_approval_request(update, new_pending)
+        await _execute_approved(update, context, action)
 
     elif action_type == "destr_step1":
         # Segundo paso de confirmación destructiva
@@ -649,5 +1055,4 @@ async def callback_query_handler(
             f"🗑️ <b>Ejecutando borrado permanente con '{action.tool_call.name}'...</b>",
             parse_mode=ParseMode.HTML,
         )
-        final_response = await orchestrator.execute_approved_action(action)
-        await send_safe_reply(update, final_response)
+        await _execute_approved(update, context, action)

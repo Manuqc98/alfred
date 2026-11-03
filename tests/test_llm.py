@@ -182,3 +182,32 @@ def test_factory_unsupported_provider():
     )
     with pytest.raises(ValueError, match="no soportado"):
         get_llm_provider(settings)
+
+
+def test_gemini_user_attachments_become_inline_parts():
+    """Las imágenes adjuntas al mensaje del usuario se envían como partes binarias."""
+    from alfred.llm.types import Attachment
+
+    provider = GeminiProvider(api_key="fake_key", model_name="gemini-2.5-flash")
+    msg = Message.user("¿Qué es esto?", attachments=[Attachment("image/jpeg", b"\xff\xd8jpeg")])
+    contents = provider._convert_messages([msg])
+    assert contents[0].parts[0].text == "¿Qué es esto?"
+    assert contents[0].parts[1].inline_data.mime_type == "image/jpeg"
+    assert contents[0].parts[1].inline_data.data == b"\xff\xd8jpeg"
+
+
+def test_factory_light_provider_and_fallback():
+    from alfred.llm.factory import get_light_llm_provider
+
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=1,
+        gemini_api_key="k",
+        llm_model="gemini-flash-latest",
+        llm_fallback_model="gemini-2.5-flash",
+    )
+    assert get_light_llm_provider(settings) is None
+    settings.llm_light_model = "gemini-2.5-flash-lite"
+    light = get_light_llm_provider(settings)
+    assert light is not None and light.model_name == "gemini-2.5-flash-lite"
+    assert get_llm_provider(settings)._fallback_model == "gemini-2.5-flash"  # type: ignore[attr-defined]

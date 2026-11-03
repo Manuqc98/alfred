@@ -39,7 +39,11 @@ async def auth_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         # Detiene inmediatamente la propagación del update a cualquier otro handler
         raise ApplicationHandlerStop
 
-    # B5: Descartar ráfagas de mensajes obsoletos si el bot estuvo apagado mucho tiempo
+    # B5: Descartar ráfagas de mensajes obsoletos si el bot estuvo apagado mucho tiempo.
+    # Los callbacks de botones se excluyen: su `message.date` es la fecha del mensaje que
+    # contiene el teclado, no la del toque; su caducidad la gestiona el ActionRegistry.
+    if getattr(update, "callback_query", None) is not None:
+        return
     msg = getattr(update, "effective_message", None)
     msg_date = getattr(msg, "date", None)
     if msg and isinstance(msg_date, datetime):

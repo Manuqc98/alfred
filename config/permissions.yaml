@@ -2,10 +2,13 @@
 # Alfred - Reglas de Permisos y Clasificación de Tools
 # ========================================================
 # Niveles:
-#   auto: Ejecución inmediata (solo lectura, sin mutación)
-#   confirm: Requiere confirmación por Telegram (1 toque)
-#   confirm_destructive: Requiere confirmación en dos pasos destacada
+#   auto: Ejecución inmediata sin preguntar (lecturas, sincronizaciones y escrituras
+#         reversibles o append-only: crear/editar eventos y tareas, capturas al vault)
+#   confirm: Requiere confirmación por Telegram (1 toque) — sobrescrituras de notas
+#   confirm_destructive: Requiere confirmación en dos pasos destacada — borrados
 #   deny: Oculto y bloqueado para el LLM
+# Herramientas no listadas: confirm. Fichero ausente o inválido: deny a todo (fail-closed).
+# Las tareas de segundo plano (briefings, heartbeat, recordatorios) solo usan herramientas auto.
 # ========================================================
 
 tools:
@@ -38,13 +41,7 @@ tools:
 
   gcal_status: auto
   gcal_list_events: auto
-  gcal_create_event: auto
-  gcal_update_event: auto
-  gcal_delete_event: auto
   gtasks_list_tasks: auto
-  gtasks_create_task: auto
-  gtasks_update_task: auto
-  gtasks_delete_task: auto
 
   finance_get_summary: auto
   finance_list_positions: auto
@@ -57,6 +54,25 @@ tools:
   web_search: auto
   web_browse: auto
 
+  # Herramientas internas de Alfred (lectura)
+  conversation_search: auto
+  schedule_list: auto
+
+  # ----------------------------------------
+  # 🟢 Escrituras reversibles o append-only (auto)
+  # ----------------------------------------
+  gcal_create_event: auto
+  gcal_update_event: auto
+  gtasks_create_task: auto
+  gtasks_update_task: auto
+
+  vault_append: auto
+  memory_add: auto
+  memory_replace: auto
+  memory_remove: auto
+  schedule_create: auto
+  schedule_cancel: auto
+
   # ----------------------------------------
   # 🟢 Sincronizaciones de Datos y Hevy (auto)
   # ----------------------------------------
@@ -65,7 +81,6 @@ tools:
   hevy_sync_incremental: auto
   hevy_regenerate_dashboards: auto
   hevy_create_routine: auto
-  hevy_delete_routine: auto
 
   finance_sync: auto
   broker_live_sync: auto
@@ -85,6 +100,13 @@ tools:
   obsidian_open_in_ui: confirm
 
   convert_to_markdown: confirm
+
+  # ----------------------------------------
+  # 🟠 Borrados (confirm_destructive, 2 toques)
+  # ----------------------------------------
+  gcal_delete_event: confirm_destructive
+  gtasks_delete_task: confirm_destructive
+  hevy_delete_routine: confirm_destructive
 
   # ----------------------------------------
   # 🔴 Bloqueadas para el LLM (deny)

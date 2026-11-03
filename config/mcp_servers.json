@@ -8,9 +8,9 @@
       "env": {
         "VAULT_PATH": "${VAULT_PATH}",
         "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}",
-        "OBSIDIAN_HOST": "127.0.0.1",
-        "OBSIDIAN_PORT": "27124",
-        "OBSIDIAN_PROTOCOL": "http"
+        "OBSIDIAN_HOST": "${OBSIDIAN_HOST}",
+        "OBSIDIAN_PORT": "${OBSIDIAN_PORT}",
+        "OBSIDIAN_PROTOCOL": "${OBSIDIAN_PROTOCOL}"
       }
     },
     "mcp-obsidian": {
@@ -18,9 +18,9 @@
       "args": [],
       "env": {
         "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}",
-        "OBSIDIAN_HOST": "127.0.0.1",
-        "OBSIDIAN_PORT": "27124",
-        "OBSIDIAN_PROTOCOL": "http"
+        "OBSIDIAN_HOST": "${OBSIDIAN_HOST}",
+        "OBSIDIAN_PORT": "${OBSIDIAN_PORT}",
+        "OBSIDIAN_PROTOCOL": "${OBSIDIAN_PROTOCOL}"
       }
     },
     "markitdown": {

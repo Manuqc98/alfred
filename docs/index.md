@@ -9,15 +9,15 @@ Este documento es el catálogo maestro de lectura progresiva (*Progressive Discl
 | Documento | Descripción / Cuándo consultarlo |
 |---|---|
 | [`AGENTS.md`](../AGENTS.md) | **Instrucciones para agentes de IA**: Stack técnico, comandos canónicos de verificación (`pytest`, `ruff`, `mypy`), reglas críticas e invariantes. |
-| [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | **Arquitectura del sistema**: Capas de la aplicación, orquestador, gateway Telegram, adaptador LLM agnóstico, cliente MCP y motor de memoria SQLite. |
+| [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | **Arquitectura del sistema**: Gateway Telegram, orquestador y tareas de fondo, capa LLM, herramientas internas y MCP, memoria (SQLite + vault) y motor proactivo. |
 | [`docs/SECURITY.md`](SECURITY.md) | **Modelo de seguridad y privacidad**: Zero-Trust Whitelist, niveles de permiso (`auto`, `confirm`, `confirm_destructive`, `deny`), mitigación de inyección de prompts, frontera de confianza de Gemini y módulo de enmascaramiento (*data redaction*). |
 | [`docs/OPERATIONS.md`](OPERATIONS.md) | **Guía de operaciones**: Gestión del daemon con systemd (`alfred.service`), inspección de logs con `journalctl`, comandos de control (`/sleep`, `/wake`, `/shutdown`) y scripts auxiliares. |
-| [`docs/DECISIONS.md`](DECISIONS.md) | **Registro de Decisiones Arquitecturales (ADR)**: Justificación de Gemini 2.5 Flash, fijado de `av==14.2.0`, Faster-Whisper en CPU, parseo HTML nativo, fail-closed de permisos y transcripción dual con consulta proactiva del vault. |
+| [`docs/DECISIONS.md`](DECISIONS.md) | **Registro de Decisiones Arquitecturales (ADR)**: Gemini 2.5 Flash, `av==14.2.0`, Faster-Whisper, HTML nativo, fail-closed, transcripción dual, modelo de permisos (ADR-009), tareas programadas (ADR-010) y memoria en el vault (ADR-011). |
 | [`docs/LIMITATIONS.md`](LIMITATIONS.md) | **"A lo que no se llega" & Gotchas**: Limitaciones conocidas, dependencias de entorno de escritorio (Flatpak Obsidian en `:0`), cuotas de APIs y restricciones de plataforma. |
-| [`docs/INTEGRATIONS.md`](INTEGRATIONS.md) | **Catálogo de integraciones MCP**: Las 54 herramientas activas sobre Obsidian, Hevy, Google Calendar, Libros y Finanzas personales. |
-| [`docs/TELEGRAM_SPEC.md`](TELEGRAM_SPEC.md) | **Especificación de Telegram**: Catálogo completo de comandos (`/start`, `/status`, `/sleep`, `/wake`, `/clear`, `/shutdown`), teclado inline de confirmación y tratamiento de audio/voz. |
-| [`docs/ROADMAP.md`](ROADMAP.md) | **Hoja de ruta del proyecto**: Fases completadas (Fase 1 a 3b y 5) y especificación técnica de la Fase 4 (Motor Proactivo y Cron Jobs). |
-| [`docs/PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md) | **Diseño del motor proactivo (Fase 4)**: Planificador autónomo, triggers por eventos, monitorización de descanso y resúmenes diarios. |
+| [`docs/INTEGRATIONS.md`](INTEGRATIONS.md) | **Catálogo de herramientas**: MCP (Obsidian, Hevy, Google Calendar/Tasks, libros, finanzas, web) y herramientas internas de Alfred, con su nivel de permiso. |
+| [`docs/TELEGRAM_SPEC.md`](TELEGRAM_SPEC.md) | **Especificación de Telegram**: Comandos (`/briefing`, `/reminders`, `/nota`, `/leer`, `/tone`, `/status`, `/clear`…), captura `+texto`, enlaces, fotos, documentos, voz y teclados de confirmación. |
+| [`docs/ROADMAP.md`](ROADMAP.md) | **Hoja de ruta del proyecto**: Fases 0–9 completadas e ideas pendientes. |
+| [`docs/PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md) | **Motor proactivo**: Tareas de sistema, recordatorios por chat, heartbeat silencioso, vigilante de Hevy y ejecución en segundo plano. |
 
 ---
 
