@@ -163,13 +163,14 @@ class GeminiProvider(LLMProvider):
 
         config = types.GenerateContentConfig(**config_kwargs)
 
-        retries = 3
-        delay = 1.0
+        retries = 4
+        delay = 2.0
         raw_response = None
+        model_to_use = self._model_name
         for attempt in range(1, retries + 1):
             try:
                 raw_response = await self._client.aio.models.generate_content(
-                    model=self._model_name,
+                    model=model_to_use,
                     contents=contents,
                     config=config,
                 )
@@ -188,6 +189,9 @@ class GeminiProvider(LLMProvider):
                     )
                 )
                 if is_transient and attempt < retries:
+                    if model_to_use != "gemini-2.5-flash":
+                        model_to_use = "gemini-2.5-flash"
+                        logger.info("Cambiando modelo a fallback resiliente 'gemini-2.5-flash'.")
                     logger.warning(
                         "Error transitorio en Gemini (intento %d/%d): %s. Reintentando en %.1fs...",
                         attempt,
@@ -198,7 +202,7 @@ class GeminiProvider(LLMProvider):
                     await asyncio.sleep(delay)
                     delay *= 2.0
                 else:
-                    logger.error("Error al invocar API de Gemini (%s): %s", self._model_name, e)
+                    logger.error("Error al invocar API de Gemini (%s): %s", model_to_use, e)
                     raise
 
         if raw_response is None:

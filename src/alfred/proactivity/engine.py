@@ -1,7 +1,7 @@
 """Motor de Proactividad y Tareas Autónomas en segundo plano con APScheduler."""
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -115,7 +115,7 @@ class ProactivityEngine:
                 except Exception as critical_err:
                     logger.error("Error crítico enviando mensaje proactivo: %s", critical_err)
 
-    async def run_morning_briefing(self) -> Optional[str]:
+    async def run_morning_briefing(self, retry_count: int = 0) -> Optional[str]:
         """Genera y despacha el Morning Briefing diario matutino."""
         if self.app.bot_data.get("is_sleeping", False):
             logger.info("Morning Briefing omitido: Alfred se encuentra en modo hibernación.")
@@ -137,7 +137,7 @@ class ProactivityEngine:
             "Presenta un resumen ejecutivo estructurado con viñetas y emojis, destacando prioridades, horarios y enfoque."
         )
 
-        logger.info("Generando Morning Briefing proactivo...")
+        logger.info("Generando Morning Briefing proactivo (intento %d)...", retry_count + 1)
         try:
             result = await orchestrator.process_user_message(
                 text=prompt,
@@ -149,6 +149,21 @@ class ProactivityEngine:
             return result.text
         except Exception as e:
             logger.error("Error al generar o enviar Morning Briefing: %s", e)
+            if retry_count < 3:
+                retry_delay = 120 * (retry_count + 1)
+                logger.info(
+                    "Programando reintento de Morning Briefing en %ds (intento %d/3)...",
+                    retry_delay,
+                    retry_count + 1,
+                )
+                self.scheduler.add_job(
+                    self.run_morning_briefing,
+                    trigger="date",
+                    run_date=datetime.now(TIMEZONE_MADRID) + timedelta(seconds=retry_delay),
+                    args=[retry_count + 1],
+                    id=f"morning_briefing_retry_{retry_count + 1}",
+                    replace_existing=True,
+                )
             return None
 
     async def run_evening_review(self) -> Optional[str]:
