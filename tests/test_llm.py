@@ -205,9 +205,14 @@ def test_factory_light_provider_and_fallback():
         gemini_api_key="k",
         llm_model="gemini-flash-latest",
         llm_fallback_model="gemini-2.5-flash",
+        llm_light_model=None,
     )
     assert get_light_llm_provider(settings) is None
-    settings.llm_light_model = "gemini-2.5-flash-lite"
+    settings.llm_light_model = "gemini-3.5-flash-lite"
     light = get_light_llm_provider(settings)
-    assert light is not None and light.model_name == "gemini-2.5-flash-lite"
-    assert get_llm_provider(settings)._fallback_model == "gemini-2.5-flash"  # type: ignore[attr-defined]
+    assert light is not None and light.model_name == "gemini-3.5-flash-lite"
+    provider = get_llm_provider(settings)
+    assert provider._fallback_model == "gemini-2.5-flash"  # type: ignore[attr-defined]
+    candidates = provider._get_candidate_models()  # type: ignore[attr-defined]
+    assert candidates[0] == "gemini-flash-latest"
+    assert "gemini-3.5-flash" in candidates

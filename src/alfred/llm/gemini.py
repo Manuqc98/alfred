@@ -4,6 +4,7 @@ import asyncio
 import base64
 import copy
 import logging
+import time
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -51,6 +52,13 @@ def clean_schema_for_gemini(schema: Dict[str, Any]) -> Dict[str, Any]:
 class GeminiProvider(LLMProvider):
     """Adaptador de Gemini para la interfaz agnóstica LLMProvider."""
 
+    _DEFAULT_FALLBACK_CHAIN = (
+        "gemini-3.5-flash",
+        "gemini-2.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+    )
+
     def __init__(
         self,
         api_key: str,
@@ -60,7 +68,25 @@ class GeminiProvider(LLMProvider):
         self._api_key = api_key
         self._model_name = model_name
         self._fallback_model = fallback_model
-        self._client = genai.Client(api_key=api_key)
+        self._exhausted_until: Dict[str, float] = {}
+        self._client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
+        )
+
+    def _get_candidate_models(self) -> List[str]:
+        """Devuelve la cadena de modelos priorizando los que no tengan cuota diaria agotada."""
+        raw_chain: List[str] = [self._model_name]
+        if self._fallback_model and self._fallback_model not in raw_chain:
+            raw_chain.append(self._fallback_model)
+        for candidate in self._DEFAULT_FALLBACK_CHAIN:
+            if candidate not in raw_chain:
+                raw_chain.append(candidate)
+
+        now = time.monotonic()
+        active = [m for m in raw_chain if self._exhausted_until.get(m, 0.0) <= now]
+        exhausted = [m for m in raw_chain if self._exhausted_until.get(m, 0.0) > now]
+        return active + exhausted
 
     @property
     def provider_name(self) -> str:
@@ -171,11 +197,12 @@ class GeminiProvider(LLMProvider):
 
         config = types.GenerateContentConfig(**config_kwargs)
 
-        retries = 4
-        delay = 2.0
+        candidates = self._get_candidate_models()
+        retries = max(4, len(candidates))
+        delay = 1.0
         raw_response = None
-        model_to_use = self._model_name
         for attempt in range(1, retries + 1):
+            model_to_use = candidates[min(attempt - 1, len(candidates) - 1)]
             try:
                 raw_response = await self._client.aio.models.generate_content(
                     model=model_to_use,
@@ -185,7 +212,11 @@ class GeminiProvider(LLMProvider):
                 break
             except Exception as e:
                 err_str = str(e)
-                is_transient = any(
+                is_daily_quota = "PerDay" in err_str or "free_tier_requests" in err_str
+                if is_daily_quota:
+                    self._exhausted_until[model_to_use] = time.monotonic() + 3600.0
+
+                is_transient = is_daily_quota or any(
                     code in err_str
                     for code in (
                         "429",
@@ -194,21 +225,21 @@ class GeminiProvider(LLMProvider):
                         "ServiceUnavailable",
                         "rate limit",
                         "overloaded",
+                        "UNAVAILABLE",
                     )
                 )
                 if is_transient and attempt < retries:
-                    if self._fallback_model and model_to_use != self._fallback_model:
-                        model_to_use = self._fallback_model
-                        logger.info("Cambiando a modelo de respaldo '%s'.", model_to_use)
+                    next_model = candidates[min(attempt, len(candidates) - 1)]
                     logger.warning(
-                        "Error transitorio en Gemini (intento %d/%d): %s. Reintentando en %.1fs...",
+                        "Cuota/error transitorio en '%s' (intento %d/%d). Conmutando a '%s'...",
+                        model_to_use,
                         attempt,
                         retries,
-                        e,
-                        delay,
+                        next_model,
                     )
-                    await asyncio.sleep(delay)
-                    delay *= 2.0
+                    if not is_daily_quota and next_model == model_to_use:
+                        await asyncio.sleep(delay)
+                        delay *= 2.0
                 else:
                     logger.error("Error al invocar API de Gemini (%s): %s", model_to_use, e)
                     raise

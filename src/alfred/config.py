@@ -64,7 +64,7 @@ class Settings(BaseSettings):
         description="Clave de API para el SDK de Google Gemini",
     )
     llm_fallback_model: Optional[str] = Field(
-        default="gemini-2.5-flash",
+        default="gemini-3.5-flash",
         description="Modelo de respaldo ante errores transitorios (429/503) del modelo principal",
     )
     llm_light_model: Optional[str] = Field(
