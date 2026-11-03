@@ -142,6 +142,136 @@ class MCPManager:
         """Devuelve la lista de herramientas descubiertas en todos los servidores activos."""
         return list(self._tools.values())
 
+    async def _execute_session_tool(
+        self, server_name: str, name: str, arguments: Dict[str, Any]
+    ) -> str:
+        """Ejecuta una herramienta en la sesión MCP correspondiente y concatena su salida textual."""
+        session = self._sessions[server_name]
+        result = await session.call_tool(name=name, arguments=arguments)
+        output_parts: List[str] = []
+        for part in result.content:
+            if hasattr(part, "text"):
+                output_parts.append(part.text)
+            else:
+                output_parts.append(str(part))
+        return "\n".join(output_parts).strip()
+
+    async def _smart_vault_search(self, arguments: Dict[str, Any]) -> str:
+        """Ejecuta una búsqueda inteligente sobre el Vault tolerando operadores OR y términos múltiples."""
+        query = str(arguments.get("query", "")).strip()
+        tag = arguments.get("tag", "")
+        folder = arguments.get("folder", "")
+
+        # Si no tiene operadores booleanos ni comas, probar la búsqueda directa primero
+        if not (" OR " in query.upper() or "," in query):
+            res_str = await self._execute_session_tool("segundo-cerebro", "vault_search", arguments)
+            try:
+                data = json.loads(res_str)
+                if data.get("count", 0) > 0 or not query:
+                    return res_str
+            except Exception:
+                return res_str
+
+        # Descomponer en subconsultas individuales
+        sub_queries: List[str] = []
+        if " OR " in query.upper() or "," in query:
+            sub_queries = [
+                t.strip() for t in re.split(r"\s+OR\s+|\s*,\s*", query, flags=re.I) if t.strip()
+            ]
+        else:
+            stop_words = {
+                "de",
+                "la",
+                "el",
+                "en",
+                "y",
+                "a",
+                "los",
+                "las",
+                "un",
+                "una",
+                "por",
+                "con",
+                "para",
+                "mis",
+                "sus",
+                "or",
+            }
+            sub_queries = [
+                w
+                for w in re.findall(r"\b[a-zA-ZáéíóúÁÉÍÓÚñÑ]{3,}\b", query.lower())
+                if w not in stop_words
+            ]
+
+        combined_results: List[Dict[str, Any]] = []
+        seen_paths: set[str] = set()
+
+        for sq in sub_queries[:8]:
+            try:
+                sub_res = await self._execute_session_tool(
+                    "segundo-cerebro",
+                    "vault_search",
+                    {"query": sq, "tag": tag, "folder": folder},
+                )
+                data = json.loads(sub_res)
+                for item in data.get("results", []):
+                    p = item.get("path")
+                    if p and p not in seen_paths:
+                        seen_paths.add(p)
+                        combined_results.append(item)
+            except Exception as err:
+                logger.debug("Error en subconsulta '%s': %s", sq, err)
+
+        return json.dumps(
+            {
+                "count": len(combined_results),
+                "results": combined_results[:25],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    async def _handle_obsidian_fallback(
+        self, name: str, arguments: Dict[str, Any]
+    ) -> Optional[str]:
+        """Si Obsidian GUI está cerrado o la API REST falla, redirige lecturas directamente a disco."""
+        if "segundo-cerebro" not in self._sessions:
+            return None
+
+        if name in ("obsidian_list_files_in_vault", "obsidian_list_files_in_dir"):
+            logger.info(
+                "Fallback activo: ejecutando 'vault_status_and_index' directamente de disco."
+            )
+            return await self._execute_session_tool("segundo-cerebro", "vault_status_and_index", {})
+
+        if name in ("obsidian_get_file_contents", "obsidian_batch_get_file_contents"):
+            path = arguments.get("filepath") or arguments.get("file") or arguments.get("path")
+            if not path and arguments.get("filepaths"):
+                paths = arguments.get("filepaths", [])
+                path = paths[0] if paths else None
+            if path:
+                logger.info(
+                    "Fallback activo: leyendo nota '%s' con 'vault_read_note' directamente de disco.",
+                    path,
+                )
+                return await self._execute_session_tool(
+                    "segundo-cerebro", "vault_read_note", {"path": path}
+                )
+
+        if name in ("obsidian_simple_search", "obsidian_complex_search", "obsidian_search_by_tag"):
+            q = arguments.get("query") or arguments.get("tag", "")
+            logger.info(
+                "Fallback activo: buscando '%s' con 'vault_search' directamente de disco.", q
+            )
+            return await self._smart_vault_search({"query": q})
+
+        if name == "obsidian_get_active_note":
+            return (
+                "Obsidian no está en ejecución gráfica. No hay notas activas abiertas en pantalla."
+            )
+
+        return None
+
     async def call_tool(self, name: str, arguments: Dict[str, Any]) -> str:
         """Invoca una herramienta en el servidor MCP correspondiente y retorna el texto resultante."""
         if self.permission_gate:
@@ -150,29 +280,51 @@ class MCPManager:
                 logger.critical("Intento de ejecución bloqueado: '%s' tiene nivel DENY.", name)
                 raise PermissionError(f"Herramienta '{name}' denegada por política de seguridad.")
 
+        # Optimización y resiliencia para vault_search
+        if name == "vault_search" and "segundo-cerebro" in self._sessions:
+            return await self._smart_vault_search(arguments)
+
         server_name = self._tool_to_server.get(name)
         if not server_name or server_name not in self._sessions:
             raise ValueError(f"Herramienta '{name}' no disponible o su servidor no está conectado.")
 
-        session = self._sessions[server_name]
         logger.info("Ejecutando herramienta MCP '%s' en servidor '%s'...", name, server_name)
-        result = await session.call_tool(name=name, arguments=arguments)
-
-        # Extraer bloques de texto
-        output_parts: List[str] = []
-        for part in result.content:
-            if hasattr(part, "text"):
-                output_parts.append(part.text)
-            else:
-                output_parts.append(str(part))
-
-        combined = "\n".join(output_parts).strip()
-        logger.info(
-            "Herramienta '%s' ejecutada exitosamente (retorno: %d caracteres).",
-            name,
-            len(combined),
-        )
-        return combined
+        try:
+            combined = await self._execute_session_tool(server_name, name, arguments)
+            # Detectar si mcp-obsidian emitió un mensaje de desconexión en texto
+            if any(
+                phrase in combined
+                for phrase in (
+                    "Connection aborted",
+                    "RemoteDisconnected",
+                    "closed connection",
+                    "Connection refused",
+                )
+            ):
+                fallback = await self._handle_obsidian_fallback(name, arguments)
+                if fallback is not None:
+                    return fallback
+            logger.info(
+                "Herramienta '%s' ejecutada exitosamente (retorno: %d caracteres).",
+                name,
+                len(combined),
+            )
+            return combined
+        except Exception as e:
+            err_str = str(e)
+            if any(
+                phrase in err_str
+                for phrase in (
+                    "Connection",
+                    "RemoteDisconnected",
+                    "closed connection",
+                    "refused",
+                )
+            ):
+                fallback = await self._handle_obsidian_fallback(name, arguments)
+                if fallback is not None:
+                    return fallback
+            raise
 
     async def close(self) -> None:
         """Cierra todas las sesiones MCP de forma limpia."""

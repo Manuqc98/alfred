@@ -87,13 +87,9 @@ tools:
   convert_to_markdown: confirm
 
   # ----------------------------------------
-  # 🟠 Acciones Destructivas (confirm_destructive)
-  # ----------------------------------------
-  obsidian_delete_file: confirm_destructive
-
-  # ----------------------------------------
   # 🔴 Bloqueadas para el LLM (deny)
   # ----------------------------------------
+  obsidian_delete_file: deny
   obsidian_execute_command: deny
   hevy_delete_account: deny
   broker_live_login: deny
