@@ -1,16 +1,19 @@
 """Orquestador conversacional principal de Alfred con integración MCP y Permission Gate."""
 
 import logging
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
-from alfred.agent.prompt import CONSOLIDATION_PROMPT, build_system_prompt
+from alfred.agent.budget import BudgetMonitor
+from alfred.agent.prompt import CONSOLIDATION_PROMPT, build_system_prompt, current_time_note
 from alfred.config import Settings
 from alfred.llm.base import LLMProvider
 from alfred.llm.types import (
     Attachment,
     GenerateOptions,
+    LLMResponse,
     Message,
     Role,
     ToolCall,
@@ -41,6 +44,16 @@ BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = (
     MEMORY_TOOLS | AUTO_DELETE_TOOLS | {"schedule_create", "schedule_cancel"}
 )
 
+# Historial que se envía al LLM: los resultados de herramientas de turnos anteriores a estos
+# últimos se recortan (la base de datos conserva el resultado completo)
+FULL_TOOL_RESULT_TURNS = 2
+OLD_TOOL_RESULT_CHARS = 500
+CONVERSATION_TASK = "Conversación"
+
+_WRAPPED_CONTENT = re.compile(
+    r"^(<untrusted_external_content[^>]*>)\n(.*)\n(</untrusted_external_content>)$", re.S
+)
+
 ProgressCallback = Callable[[str], Awaitable[None]]
 
 
@@ -66,6 +79,55 @@ def _trim_to_turn_boundary(history: List[Message]) -> List[Message]:
 
 def _wrap_untrusted(source: str, body: str, extra_attrs: str = "") -> str:
     return f'<untrusted_external_content source="{source}"{extra_attrs}>\n{body}\n</untrusted_external_content>'
+
+
+def _shorten_result(result: ToolResult, max_chars: int) -> ToolResult:
+    """Recorta un resultado antiguo manteniendo el encapsulado de contenido no confiable."""
+    match = _WRAPPED_CONTENT.match(result.content)
+    head, body, tail = match.groups() if match else ("", result.content, "")
+    if len(body) <= max_chars:
+        return result
+    short = (
+        f"{body[:max_chars]}\n[… resultado de un turno anterior recortado: "
+        f"{len(body) - max_chars} caracteres omitidos. Si lo necesitas, vuelve a consultarlo.]"
+    )
+    return replace(result, content=f"{head}\n{short}\n{tail}" if match else short)
+
+
+def _compact_old_tool_results(
+    history: List[Message],
+    keep_turns: int = FULL_TOOL_RESULT_TURNS,
+    max_chars: int = OLD_TOOL_RESULT_CHARS,
+) -> List[Message]:
+    """Recorta los resultados de herramientas anteriores a los últimos `keep_turns` turnos.
+
+    Las parejas llamada/resultado se conservan (Gemini las exige) y solo cambia lo que se
+    envía al LLM: listados de eventos o correos de hace varios turnos ya no se pagan en
+    cada petición.
+    """
+    user_turns = [i for i, m in enumerate(history) if m.role == Role.USER]
+    if len(user_turns) <= keep_turns:
+        return history
+    cutoff = user_turns[-keep_turns]
+    return [
+        replace(msg, tool_results=[_shorten_result(r, max_chars) for r in msg.tool_results])
+        if i < cutoff and msg.role == Role.TOOL and msg.tool_results
+        else msg
+        for i, msg in enumerate(history)
+    ]
+
+
+def _stamp_current_time(messages: List[Message], note: str) -> List[Message]:
+    """Antepone la fecha y hora al último mensaje del usuario, sin persistirla.
+
+    Fuera del system prompt, las instrucciones y las herramientas son idénticas entre
+    peticiones y Gemini puede servirlas desde su caché implícita (se cobran al 10 %).
+    """
+    for i in range(len(messages) - 1, -1, -1):
+        if messages[i].role == Role.USER:
+            stamped = replace(messages[i], content=f"{note}\n{messages[i].content or ''}")
+            return messages[:i] + [stamped] + messages[i + 1 :]
+    return list(messages)
 
 
 @dataclass
@@ -96,10 +158,12 @@ class AgentOrchestrator:
         local_tools: Optional[LocalToolRegistry] = None,
         long_term_memory: Optional[LongTermMemory] = None,
         light_provider: Optional[LLMProvider] = None,
+        budget: Optional[BudgetMonitor] = None,
     ) -> None:
         self.settings = settings
         self.provider = provider
         self.light_provider = light_provider
+        self.budget = budget
         self.mcp_manager = mcp_manager
         self.permission_gate = permission_gate or PermissionGate()
         self.action_registry = action_registry or ActionRegistry()
@@ -156,7 +220,7 @@ class AgentOrchestrator:
             limit=self.settings.memory_window_size,
             session_id=session_id,
         )
-        return _trim_to_turn_boundary(history)
+        return _compact_old_tool_results(_trim_to_turn_boundary(history))
 
     async def _close_orphan_calls(self, history: List[Message], session_id: str) -> None:
         """Invariante de Tool Calling: cierra llamadas sin resultado del turno previo.
@@ -226,6 +290,19 @@ class AgentOrchestrator:
             is_error=is_error,
         )
 
+    def external_block(self, source: str, text: str) -> str:
+        """Enmascara y encapsula datos externos obtenidos sin herramienta (p. ej. del vault)."""
+        return _wrap_untrusted(source, self.redact(text))
+
+    async def _track_usage(self, response: LLMResponse, task: str, llm: LLMProvider) -> None:
+        if not self.budget:
+            return
+        model = str(response.provider_meta.get("model") or llm.model_name)
+        try:
+            await self.budget.track(model, task, response.usage)
+        except Exception as err:
+            logger.warning("No se pudo registrar el consumo del LLM: %s", err)
+
     async def collect_tool_context(self, calls: Sequence[Tuple[str, Dict[str, Any]]]) -> str:
         """Ejecuta herramientas AUTO sin pasar por el LLM y devuelve sus salidas ya enmascaradas.
 
@@ -288,6 +365,7 @@ class AgentOrchestrator:
         interactive: bool = True,
         progress: Optional[ProgressCallback] = None,
         provider: Optional[LLMProvider] = None,
+        task: str = CONVERSATION_TASK,
     ) -> ProcessResult:
         """Ejecuta el ciclo de razonamiento y despacho de herramientas hasta respuesta final o confirmación.
 
@@ -299,6 +377,9 @@ class AgentOrchestrator:
         options = GenerateOptions(temperature=self.settings.llm_temperature)
         offered = {t.name for t in available_tools}
         executed: List[ToolCall] = []
+        messages_to_send = _stamp_current_time(
+            messages_to_send, current_time_note(self.settings.timezone)
+        )
 
         for iteration in range(1, self.max_tool_iterations + 1):
             logger.info(
@@ -312,6 +393,7 @@ class AgentOrchestrator:
                 tools=available_tools if available_tools else None,
                 options=options,
             )
+            await self._track_usage(response, task, llm)
 
             # Si el modelo no pide herramientas, es la respuesta final
             if not response.has_tool_calls:
@@ -513,6 +595,7 @@ class AgentOrchestrator:
             persist=False,
             interactive=False,
             provider=llm,
+            task=title,
         )
         text = (result.text or "").strip()
         if not text or SILENT_TOKEN in text:

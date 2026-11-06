@@ -74,9 +74,9 @@ Alfred permite el control total de su ciclo de vida directamente desde el chat p
 - **Solución**: Alfred cuenta con un mecanismo de fallback automático: si CUDA falla en el arranque o durante la transcripción, reintenta inmediatamente en CPU con cuantización `int8`. Para forzar CPU de forma permanente, define `WHISPER_DEVICE="cpu"` en `.env`.
 
 ### D. Rate Limit de Gemini (429 / 503)
-- **Síntoma**: `429 RESOURCE_EXHAUSTED` en el log. Si el mensaje incluye `generate_content_free_tier_requests` y "requests per day", la cuota diaria gratuita del modelo está agotada (20 peticiones/día en `gemini-2.5-flash`). Se reinicia a medianoche del Pacífico, las 09:00 en Madrid.
-- **Comportamiento**: `GeminiProvider` salta al siguiente modelo de la cadena (`LLM_MODEL` → `LLM_FALLBACK_MODEL` → `gemini-3.5-flash` → `gemini-2.5-flash` → `gemini-3.5-flash-lite` → `gemini-flash-lite-latest`) y aparta el modelo agotado hasta el reinicio de la cuota. Si fallan todos, el usuario recibe un aviso legible con la hora de reinicio, no el JSON del error.
-- **Solución**: comprueba que `LLM_FALLBACK_MODEL` sea distinto de `LLM_MODEL`; si no, el respaldo no sirve. Revisa el consumo en Google AI Studio. Si el uso diario supera el free tier de forma habitual, activa la facturación del proyecto.
+- **Síntoma**: `429 RESOURCE_EXHAUSTED` en el log. Si el mensaje incluye `generate_content_free_tier_requests` y "requests per day", la cuota diaria gratuita del modelo está agotada: la API ha vuelto al free tier (20 peticiones/día en `gemini-2.5-flash`). Se reinicia a medianoche del Pacífico, las 09:00 en Madrid.
+- **Comportamiento**: `GeminiProvider` salta al siguiente modelo de la cadena (`LLM_MODEL` → `LLM_FALLBACK_MODEL` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-flash-lite-latest` → `gemini-3.8-flash`) y aparta el modelo agotado hasta el reinicio de la cuota. Si fallan todos, el usuario recibe un aviso legible con la hora de reinicio, no el JSON del error.
+- **Solución**: comprueba que el proyecto de la clave de API sigue con facturación activa en AI Studio y que los créditos de Google AI Pro no se han agotado (ADR-013). Comprueba también que `LLM_FALLBACK_MODEL` sea distinto de `LLM_MODEL`; si no, el respaldo no sirve.
 
 ### E. Respuestas que parecen cortadas
 - **Síntoma**: un mensaje termina en "…:" o a media frase.
@@ -84,4 +84,15 @@ Alfred permite el control total de su ciclo de vida directamente desde el chat p
   - Si en el log aparece `Gemini (<modelo>) cortó la respuesta por 'MAX_TOKENS'` (o `SAFETY`, `RECITATION`…), el corte lo hizo el modelo.
   - Si no aparece, el texto suele ser el anuncio de una acción que necesita confirmación. Desde ADR-012 ese anuncio va en el mismo mensaje que la tarjeta de botones.
 - **Ojo**: el texto que el modelo escribe junto a una llamada a herramienta `auto` no se envía; solo llega la respuesta final.
+
+### F. Gasto y saldo de la API de Gemini
+- **Consultar el gasto**: `/consumo` en Telegram. Es una estimación de Alfred (tokens que devuelve Gemini × tabla de `llm/pricing.py`); la factura real está en AI Studio → *Dashboard → Usage*.
+- **Avisos**: Alfred escribe al cruzar el 50, 80 y 100 % de `LLM_MONTHLY_BUDGET_USD` (10 $ por defecto; 0 los desactiva).
+- **Tope real de gasto**: AI Studio → *Spend* → *Monthly spend cap* (experimental, por proyecto). Puede excederse unos 10 minutos de uso.
+- **Facturación de prepago** (la del usuario):
+  - Hay que comprar saldo en AI Studio → *Billing* → *Buy credits* (mínimo 5 $). Los créditos de Google Cloud de Google AI Pro solo se aplican cuando hay saldo activo, y entonces se gastan primero.
+  - Con el saldo a 0, **todas** las peticiones fallan con `402 ... prepayment credits are depleted`: no es un fallo del código ni se arregla cambiando de modelo.
+  - El usuario recibe un aviso legible en el chat, y las tareas de fondo lo avisan una vez al día.
+  - Conviene activar la recarga automática (*auto-reload*) con un límite mensual.
+- **Revisar el ahorro**: la línea `Uso LLM (...)` del log muestra por petición los tokens de entrada, los servidos desde caché, la salida y el pensamiento.
 

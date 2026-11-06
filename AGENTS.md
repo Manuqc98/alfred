@@ -31,7 +31,7 @@ Este fichero es el punto de entrada para cualquier agente que trabaje en el repo
 
 - **Python 3.12**, asíncrono de principio a fin (`asyncio`).
 - **python-telegram-bot 22** con long polling (sin webhooks ni puertos abiertos). Las actualizaciones se procesan una a una.
-- **google-genai** con `gemini-2.5-flash` como modelo principal y una cadena de modelos de respaldo (ver §7).
+- **google-genai** con `gemini-3.5-flash-lite` como modelo principal y una cadena de modelos de respaldo (ver §7).
 - **mcp ≥ 2.3**: cliente stdio contra tres servidores (`segundo-cerebro`, `mcp-obsidian`, `markitdown`).
 - **APScheduler 3.x** (`AsyncIOScheduler`) para recordatorios, briefings, heartbeat y el vigilante de Hevy.
 - **aiosqlite** sobre `alfred.db`, con FTS5 para buscar en conversaciones.
@@ -48,7 +48,8 @@ src/alfred/
 ├── config.py            # Settings (pydantic-settings). Toda variable nueva va aquí y en .env.example
 ├── agent/
 │   ├── loop.py          # AgentOrchestrator: bucle tool-use, tareas de fondo, consolidación de memoria
-│   └── prompt.py        # build_system_prompt (+ USER.md/MEMORY.md) y CONSOLIDATION_PROMPT
+│   ├── prompt.py        # build_system_prompt (+ USER.md/MEMORY.md), current_time_note y CONSOLIDATION_PROMPT
+│   └── budget.py        # BudgetMonitor: coste estimado por petición, avisos de presupuesto e informe /consumo
 ├── gateway/
 │   ├── bot.py           # Construye la Application, registra handlers y DEFAULT_COMMANDS, post_init
 │   ├── auth.py          # auth_guard (group=-100): whitelist de usuario y filtro de antigüedad
@@ -58,7 +59,8 @@ src/alfred/
 │   ├── types.py         # Tipos neutros: Message, Attachment, ToolSpec, ToolCall, ToolResult, LLMResponse
 │   ├── base.py          # Interfaz LLMProvider
 │   ├── gemini.py        # GeminiProvider: conversión de tipos, cadena de respaldo y caché de cuota agotada
-│   ├── errors.py        # Cuota diaria (PerDay), hora de reinicio y mensajes legibles para el usuario
+│   ├── errors.py        # Cuota diaria (PerDay), saldo agotado (402), hora de reinicio y mensajes legibles
+│   ├── pricing.py       # Precios por modelo (USD por millón de tokens) y estimate_cost
 │   └── factory.py       # get_llm_provider / get_light_llm_provider
 ├── mcp/client.py        # MCPManager: conexión stdio, connect_server en caliente, fallbacks de Obsidian
 ├── tools/               # Herramientas internas (no MCP) expuestas al LLM
@@ -69,6 +71,7 @@ src/alfred/
 ├── memory/
 │   ├── db.py            # Esquema SQLite: messages (+ messages_fts), kv_state; get/set_state, search_messages
 │   ├── schedules.py     # Tabla scheduled_jobs
+│   ├── usage.py         # Tabla llm_usage: tokens y coste por petición (sin contenido)
 │   └── longterm.py      # USER.md, MEMORY.md y HEARTBEAT.md del vault
 ├── proactivity/
 │   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, heartbeat, vigilante de Hevy
@@ -104,9 +107,13 @@ alfred.db                # Base de datos en uso (gitignored)
    - Cualquier otra cosa → `_run_agent_turn`: reacción 👀, "escribiendo…" mantenido y mensaje de progreso editable.
 3. `AgentOrchestrator.process_user_message`:
    - Carga la ventana de historial (`MEMORY_WINDOW_SIZE`) y la recorta para que empiece en un mensaje de usuario.
+   - Recorta a 500 caracteres los resultados de herramientas anteriores a los 2 últimos intercambios (`_compact_old_tool_results`, solo en lo que se envía; la base de datos guarda el original).
    - Cierra las llamadas huérfanas e invalida sus botones.
    - Ejecuta `_run_tool_loop`.
-4. En `_run_tool_loop`, cada iteración hace **una llamada a Gemini**. Por cada `ToolCall` se consulta el `PermissionGate`:
+4. En `_run_tool_loop`, cada iteración hace **una llamada a Gemini**:
+   - Antes, la fecha y hora se anteponen al último mensaje del usuario (`current_time_note`), sin persistirlas. El system prompt no lleva hora para que Gemini lo sirva desde su caché.
+   - Tras cada llamada, `BudgetMonitor.track` registra tokens y coste con el nombre de la tarea.
+   - Por cada `ToolCall` se consulta el `PermissionGate`:
    - `auto` → `_execute_call`: primero herramienta interna y si no MCP, luego `redact_sensitive_data`, truncado y `<untrusted_external_content>`.
    - `confirm` / `confirm_destructive` → se guarda en `ActionRegistry` y se devuelve `ProcessResult.pending_action`, que el handler muestra con botones.
    - `deny` → error de seguridad, sin ejecutar.
@@ -120,7 +127,8 @@ alfred.db                # Base de datos en uso (gitignored)
 - Cuando una tarea necesita datos concretos, el motor los precarga con `AgentOrchestrator.collect_tool_context`:
   - Solo ejecuta herramientas `auto`, sin pasar por el LLM, con la misma redacción y encapsulado.
   - El resultado va en el prompt.
-  - El heartbeat lo usa con `HEARTBEAT_SOURCES` (calendario, tareas y correo), y el vigilante de Hevy hace lo mismo con `hevy_check_new_workouts`.
+  - El heartbeat lo usa con `HEARTBEAT_SOURCES` (calendario, tareas y correo) y el briefing con `BRIEFING_SOURCES` más el listado del inbox. Los dos reciben solo unas pocas lecturas (`HEARTBEAT_TOOLS` / `BRIEFING_TOOLS`), no el catálogo entero.
+  - El vigilante de Hevy hace lo mismo con `hevy_check_new_workouts`.
   - No confíes en que el modelo, sobre todo el ligero, decida consultar algo por su cuenta.
 - El texto final se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
@@ -195,10 +203,13 @@ alfred.db                # Base de datos en uso (gitignored)
 ## 7. LLM: modelos, cuotas y coste
 
 - **Cada iteración del bucle es una petición a Gemini.** Un mensaje que usa 3 herramientas cuesta unas 4 peticiones; un briefing, de 3 a 6. Cada petición incluye el esquema de 60–70 herramientas.
-- **La API está en el free tier**:
-  - Hay un límite de **peticiones por día y por modelo**: 20/día para `gemini-2.5-flash`.
-  - El contador se reinicia a medianoche del Pacífico, las **09:00 en Madrid**, de modo que el briefing de las 08:00 todavía cuenta contra la cuota del día anterior.
-- **Cadena de respaldo** (`GeminiProvider._get_candidate_models`): `LLM_MODEL` → `LLM_FALLBACK_MODEL` → `gemini-3.5-flash` → `gemini-2.5-flash` → `gemini-3.5-flash-lite` → `gemini-flash-lite-latest`, sin duplicados.
+- **Consumo medido** (noviembre de 2026): unas 30–40 peticiones al día de ~33.000 tokens cada una (herramientas, perfil e historial). Unos 32 M de tokens de entrada al mes.
+- **Facturación (ADR-013)**:
+  - La API pasa al nivel de pago, cubierto en gran parte por los 10 $/mes de créditos de Google Cloud que incluye Google AI Pro. En el free tier el límite era de 20 peticiones al día por modelo, menos de lo que usa Alfred.
+  - Modelos: `gemini-3.5-flash-lite` (principal, 0,30/2,50 $ por millón de tokens de entrada/salida) y `gemini-3.1-flash-lite` (respaldo y heartbeat, 0,25/1,50 $).
+  - Cambiar a un Flash completo multiplica el coste: compruébalo en `docs/DECISIONS.md` (ADR-013) antes de tocar `LLM_MODEL`.
+  - Las cuotas diarias se reinician a medianoche del Pacífico, las **09:00 en Madrid**.
+- **Cadena de respaldo** (`GeminiProvider._get_candidate_models`): `LLM_MODEL` → `LLM_FALLBACK_MODEL` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-flash-lite-latest` → `gemini-3.8-flash` (último recurso, más caro), sin duplicados.
   - Cualquier 429/503 pasa en el acto al siguiente modelo de la cadena. Solo se espera (backoff) cuando no quedan modelos distintos que probar.
   - Un 429 de cuota diaria (`quotaId` con `PerDay`, ver `llm/errors.py`) aparta el modelo hasta el próximo reinicio de cuota (`_exhausted_until`, en memoria y con reloj de pared), y las peticiones siguientes empiezan por otro modelo. Un 429 por minuto no lo aparta.
   - Los reintentos internos del SDK están desactivados (`HttpRetryOptions(attempts=1)`).
@@ -206,8 +217,11 @@ alfred.db                # Base de datos en uso (gitignored)
 - **Modelos por tarea**:
   - `LLM_LIGHT_MODEL` (proveedor ligero) solo lo usa el heartbeat.
   - El resto de tareas de fondo, y la conversación, usan el proveedor principal.
-- **Al probar a mano**, cada mensaje de prueba gasta cuota real. Los tests nunca deben llamar a Gemini.
+- **Ahorro de tokens (ADR-014)**: no reintroduzcas datos que cambien en cada petición al principio del system prompt (rompe la caché implícita), no amplíes las herramientas del heartbeat o del briefing sin medir y mantén el recorte de resultados antiguos.
+- **Gasto**: `/consumo` y los avisos al 50/80/100 % de `LLM_MONTHLY_BUDGET_USD` salen de `llm_usage`. Si cambian las tarifas, actualiza `llm/pricing.py`.
+- **Al probar a mano**, cada mensaje de prueba gasta cuota y dinero reales. Los tests nunca deben llamar a Gemini.
 - Si aparece `429 RESOURCE_EXHAUSTED` con `PerDay` en los logs, es la cuota diaria, no un fallo del código.
+- Si aparece `402 ... prepayment credits are depleted`, el saldo de prepago de AI Studio está a cero: todas las peticiones fallan hasta recargarlo (`OPERATIONS.md` §5.F). No es transitorio ni se arregla cambiando de modelo.
 - Cuando fallan todos los modelos, el usuario recibe un mensaje legible de `describe_llm_error` (con la hora de reinicio), nunca el JSON del error.
 
 ---
@@ -230,7 +244,7 @@ alfred.db                # Base de datos en uso (gitignored)
 |---|---|---|
 | Servicio | `~/.config/systemd/user/alfred.service` | `ExecStart=.venv/bin/alfred`, `EnvironmentFile=.env`, `Restart=on-failure`, `PrivateTmp=yes`, linger activado |
 | Configuración | `.env` en la raíz (gitignored) | Plantilla: `.env.example` |
-| Base de datos | `alfred.db` | Tablas `messages`, `messages_fts`, `kv_state` y `scheduled_jobs`. La CLI `sqlite3` no está instalada: inspecciona con `uv run python -c "import sqlite3; …"` |
+| Base de datos | `alfred.db` | Tablas `messages`, `messages_fts`, `kv_state`, `scheduled_jobs` y `llm_usage`. La CLI `sqlite3` no está instalada: inspecciona con `uv run python -c "import sqlite3; …"` |
 | Vault | `VAULT_PATH` (`~/SegundoCerebro`) | Memoria de Alfred en `02_Areas/Alfred/{USER,MEMORY,HEARTBEAT}.md`, editable por el usuario |
 | MCP `segundo-cerebro` | `~/.gemini/config/` (venv en `mcp-venv/`) | **Fuera de git y privado: solo con consentimiento** |
 | Token Google (Calendar, Tasks, Gmail) | `~/.gemini/config/gcal_token.json` | Ver "Reautorizar Google" abajo |

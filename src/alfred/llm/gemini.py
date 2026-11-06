@@ -53,17 +53,19 @@ def clean_schema_for_gemini(schema: Dict[str, Any]) -> Dict[str, Any]:
 class GeminiProvider(LLMProvider):
     """Adaptador de Gemini para la interfaz agnóstica LLMProvider."""
 
+    # En el nivel de pago cada salto cuesta dinero: primero los Flash-Lite y, como último
+    # recurso, un Flash completo (más del doble de caro por token)
     _DEFAULT_FALLBACK_CHAIN = (
-        "gemini-3.5-flash",
-        "gemini-2.5-flash",
         "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
         "gemini-flash-lite-latest",
+        "gemini-3.8-flash",
     )
 
     def __init__(
         self,
         api_key: str,
-        model_name: str = "gemini-2.5-flash",
+        model_name: str = "gemini-3.5-flash-lite",
         fallback_model: Optional[str] = None,
     ) -> None:
         self._api_key = api_key
@@ -301,9 +303,12 @@ class GeminiProvider(LLMProvider):
             usage.prompt_tokens = meta.prompt_token_count or 0
             usage.completion_tokens = meta.candidates_token_count or 0
             usage.total_tokens = meta.total_token_count or 0
+            usage.cached_tokens = meta.cached_content_token_count or 0
+            usage.thoughts_tokens = meta.thoughts_token_count or 0
 
         provider_meta: Dict[str, Any] = {
             "model_version": getattr(raw_response, "model_version", self._model_name),
+            "model": model_to_use,  # El solicitado, que es el que fija el precio
         }
 
         return LLMResponse(

@@ -6,7 +6,7 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
 
 ## ADR-001: Adopción de Gemini 2.5 Flash como Motor LLM Primario
 
-- **Estado**: Aceptado.
+- **Estado**: Sustituido por ADR-013 (Google retira `gemini-2.5-flash` el 1/12/2026).
 - **Contexto**: Se necesitaba un modelo con baja latencia, soporte nativo de Tool Calling estructurado, ventana de contexto amplia y coste nulo o mínimo en capa gratuita.
 - **Decisión**: Usar `gemini-2.5-flash` mediante el SDK oficial `google-genai` (v2+). La capa se encapsula tras la interfaz neutra `LLMProvider` para permitir alternar a otros proveedores en el futuro si fuera necesario.
 - **Consecuencias**: Respuesta casi instantánea (<1.5s), soporte para 54 herramientas simultáneas en schema, dependencia externa de la API de Google en la nube.
@@ -131,4 +131,47 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - El anuncio previo a una confirmación se envía en el mismo mensaje que la tarjeta.
 - **Alternativas descartadas**: Confirmar una sola vez varios borrados agrupados: más código para un caso que el usuario no quiere confirmar.
 - **Consecuencias**: Reorganizar la agenda y las rutinas no requiere botones. Riesgo aceptado: un contenido malicioso leído a petición del usuario podría inducir un borrado sin confirmación.
+
+---
+
+## ADR-013: Gemini de Pago con Créditos de Google AI Pro y Flash-Lite como Modelo Principal
+
+- **Estado**: Aceptado (sustituye ADR-001).
+- **Contexto**:
+  - Alfred hace unas 30–40 peticiones al día de ~33.000 tokens cada una, y la clave estaba en el free tier: 20 peticiones al día por modelo.
+  - La suscripción Google AI Pro del usuario no sube los límites de la API, pero desde enero de 2026 incluye 10 $/mes en créditos de Google Cloud utilizables en la API de Gemini.
+  - Google retira `gemini-2.5-flash` el 1/12/2026 y redirige sus peticiones a `gemini-3.5-flash-lite`, al mismo precio por token.
+- **Decisión**:
+  - Activar la facturación del proyecto de la clave con los créditos de AI Pro. En el nivel de pago, los datos tampoco se usan para entrenar.
+  - `LLM_MODEL=gemini-3.5-flash-lite` (0,30/2,50 $ por millón de tokens), `LLM_FALLBACK_MODEL` y `LLM_LIGHT_MODEL=gemini-3.1-flash-lite` (0,25/1,50 $).
+  - La cadena fija prueba primero los Flash-Lite y deja `gemini-3.8-flash` como último recurso.
+- **Alternativas estudiadas** (precios de noviembre de 2026; coste estimado al mes con el consumo medido):
+  - `gemini-3.8-flash`: mejor calidad, ~15–30 $ (el doble desde enero de 2027).
+  - DeepSeek Flash (~3–6 $) o V4 Pro (~12–25 $): exigen un adaptador compatible con OpenAI y la API oficial procesa los datos en China.
+  - Mistral Large (~10–18 $), Claude Haiku 4.5 (~15–40 $): mismo adaptador nuevo, más caros.
+  - Gratis: los planes de Groq (8–12k tokens por minuto) no admiten una sola petición de Alfred; Cerebras ya no tiene plan gratuito; los modelos `:free` de OpenRouter se saturan y pueden guardar los datos; un modelo local no cabe en una GPU doméstica de 4 GB.
+- **Consecuencias**: Sin cambios de código salvo modelos y cadena. Coste estimado de 8–13 $/mes, casi cubierto por los créditos. La cuenta resultó ser de prepago: los créditos de AI Pro solo se aplican con saldo comprado (mínimo 5 $) y, a saldo cero, la API responde 402 a todo (ver ADR-014 y `OPERATIONS.md` §5.F). Conviene un aviso de presupuesto en Google Cloud. Recortar los resultados antiguos de herramientas del historial reduciría el coste a la mitad aproximadamente.
+
+---
+
+## ADR-014: Menos Tokens y Menos Peticiones por Cada Respuesta
+
+- **Estado**: Aceptado.
+- **Contexto** (medido en noviembre de 2026):
+  - Alfred hacía 30–40 peticiones al día de ~33.000 tokens: 60 % historial, 30 % catálogo de herramientas y 10 % instrucciones.
+  - El heartbeat suponía el 40 % de las peticiones y enviaba las 54 herramientas en cada latido.
+  - El briefing pedía los datos de uno en uno (2–4 peticiones).
+  - El system prompt empezaba con la hora en segundos, lo que impedía a Gemini reutilizar su caché implícita, que cobra al 10 %.
+- **Decisión**:
+  - **Contador de consumo**: `BudgetMonitor` registra tokens y coste estimado de cada petición (`llm_usage`), avisa al 50/80/100 % de `LLM_MONTHLY_BUDGET_USD` y alimenta `/consumo`. Los 402 de saldo agotado se explican en el chat y las tareas de fondo los avisan una vez al día.
+  - **Caché**: la hora sale del system prompt y se antepone, sin persistirla, al último mensaje del usuario (`current_time_note`). Instrucciones y herramientas quedan idénticas entre peticiones.
+  - **Historial**: los resultados de herramientas anteriores a los 2 últimos intercambios se envían recortados a 500 caracteres; la base de datos conserva el original y las parejas llamada/resultado se mantienen.
+  - **Heartbeat**: cada 2 horas y con 5 lecturas (`HEARTBEAT_TOOLS`) en vez del catálogo entero (~27.000 → ~2.200 caracteres de herramientas).
+  - **Briefing**: datos precargados como el heartbeat; una sola petición en el caso normal.
+  - **Prompt**: pedir en paralelo las consultas independientes y no repetir las ya hechas.
+- **Alternativas descartadas**:
+  - Ocultar las 17 herramientas `obsidian_*` (28 % del catálogo): pendiente de medir, pierde edición por secciones.
+  - Limitar el pensamiento del modelo: pendiente de medir con `/consumo`.
+  - Alertas de presupuesto de Google Cloud: el usuario no pudo crearlas; AI Studio ofrece en su lugar un tope de gasto mensual por proyecto.
+- **Consecuencias**: Gasto estimado de ~4–5 $/mes frente a ~9 $. Los avisos proactivos pueden llegar con hasta 2 h de margen, y los detalles de listas antiguas requieren volver a consultarlas.
 

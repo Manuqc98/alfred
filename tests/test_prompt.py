@@ -4,17 +4,12 @@ from alfred.agent.prompt import build_system_prompt
 
 
 def test_build_system_prompt_content():
-    """Verifica que el System Prompt contenga la identidad, hora y directivas de seguridad."""
+    """Verifica que el System Prompt contenga la identidad, zona horaria y directivas de seguridad."""
     prompt = build_system_prompt()
     assert "Alfred" in prompt
     assert "Europe/Madrid" in prompt
     assert "untrusted_external_content" in prompt
     assert "mayordomo digital / JARVIS" in prompt
-    # Comprobar que incluya el año en curso
-    from datetime import datetime
-
-    current_year = str(datetime.now().year)
-    assert current_year in prompt
     assert "Segundo Cerebro" in prompt
     assert "Obsidian Vault" in prompt
     assert "vault_search" in prompt
@@ -47,3 +42,22 @@ def test_morning_briefing_includes_unread_email():
     from alfred.proactivity.prompts import MORNING_BRIEFING_PROMPT
 
     assert "gmail_list_unread" in MORNING_BRIEFING_PROMPT
+
+
+def test_system_prompt_is_stable_and_time_goes_in_a_note():
+    """Sin hora en el system prompt, Gemini puede reutilizarlo desde su caché."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from alfred.agent.prompt import current_time_note
+
+    assert build_system_prompt() == build_system_prompt()
+    note = current_time_note("Europe/Madrid", datetime(2026, 11, 6, 20, 45, tzinfo=ZoneInfo("UTC")))
+    assert note == (
+        "[Ahora: viernes, 6 de noviembre de 2026, 21:45 (Europe/Madrid) — "
+        "ISO: 2026-11-06T21:45+01:00]"
+    )
+
+
+def test_system_prompt_asks_for_parallel_tool_calls():
+    assert "pídelas todas a la vez" in build_system_prompt()

@@ -48,7 +48,7 @@ graph TD
     end
 
     subgraph Data ["Persistencia"]
-        DB[(alfred.db: messages + FTS5, kv_state, scheduled_jobs)]
+        DB[(alfred.db: messages + FTS5, kv_state, scheduled_jobs, llm_usage)]
         Vault[(Vault Obsidian: USER.md, MEMORY.md, HEARTBEAT.md, inbox)]
     end
 
@@ -90,20 +90,26 @@ graph TD
 - `process_user_message`: carga la ventana de historial (`MEMORY_WINDOW_SIZE`), la recorta para que empiece en un turno de usuario (`_trim_to_turn_boundary`), cierra llamadas huérfanas del turno anterior e invalida sus botones, y ejecuta `_run_tool_loop`.
 - `_run_tool_loop`: hasta `MAX_TOOL_ITERATIONS` iteraciones. `_execute_call` despacha a herramientas internas o MCP, enmascara (`redact_sensitive_data`), trunca (`MAX_TOOL_OUTPUT_CHARS`) y encapsula en `<untrusted_external_content>`.
 - `run_background_task`: contexto efímero (system + prompt), solo herramientas `auto` (sin `schedule_*`, `memory_*` ni los borrados de `AUTO_DELETE_TOOLS`), nada persistido salvo el resultado final, que `record_proactive_message` añade a la sesión principal como par usuario/asistente. `[SILENT]` = no enviar nada.
-- `collect_tool_context`: ejecuta herramientas `auto` sin LLM (con redacción y encapsulado) para que las tareas de fondo, como el heartbeat, reciban los datos en el prompt.
+- `collect_tool_context`: ejecuta herramientas `auto` sin LLM (con redacción y encapsulado) para que las tareas de fondo, como el heartbeat y el briefing, reciban los datos en el prompt.
+- Ahorro de tokens (ADR-014):
+  - La hora se antepone al último mensaje del usuario (`current_time_note`), no al system prompt, para que instrucciones y herramientas sean idénticas entre peticiones y Gemini las sirva desde su caché implícita.
+  - `_compact_old_tool_results` recorta los resultados de herramientas anteriores a los 2 últimos intercambios en lo que se envía al LLM.
+- Consumo: tras cada llamada, `BudgetMonitor` (`agent/budget.py`) registra tokens y coste estimado en `llm_usage`, avisa al cruzar el 50/80/100 % del presupuesto y genera el informe de `/consumo`.
 - `consolidate_session`: antes de `/clear`, pasa la conversación al LLM con solo `memory_*` disponibles.
 
 ### 3.3. Capa LLM (`src/alfred/llm/`)
 - Tipos neutros; `Message.attachments` lleva imágenes del turno actual (no se persisten).
 - `GeminiProvider`: SDK `google-genai` (sin reintentos internos). Ante un 429/503 recorre una cadena de modelos (`LLM_MODEL`, `LLM_FALLBACK_MODEL` y la cadena fija `_DEFAULT_FALLBACK_CHAIN`). Los modelos con cuota diaria agotada quedan al final de la cadena hasta el reinicio de la cuota (medianoche del Pacífico).
-- `errors.py`: distingue la cuota diaria (`PerDay`) del límite por minuto, y traduce los errores del proveedor a mensajes legibles (`describe_llm_error`) para el chat.
+- `errors.py`: distingue la cuota diaria (`PerDay`) del límite por minuto y del saldo de prepago agotado (402), y traduce los errores del proveedor a mensajes legibles (`describe_llm_error`) para el chat.
+- `pricing.py`: precios por modelo para estimar el coste de cada petición (entrada, entrada en caché y salida, con el pensamiento incluido).
 - `get_light_llm_provider`: instancia opcional con `LLM_LIGHT_MODEL` para el heartbeat.
 
 ### 3.4. Memoria (`src/alfred/memory/`)
 - `db.py` — `alfred.db`:
   - `messages`: historial de todas las sesiones (`/clear` renombra la sesión a `archived_*`, no borra).
   - `messages_fts`: índice FTS5 sobre el contenido, alimentado por trigger; base de `conversation_search`.
-  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados).
+  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado).
+  - `llm_usage` (`usage.py`): modelo, tarea, tokens y coste estimado de cada petición, sin contenido.
 - `schedules.py` — tabla `scheduled_jobs` (recordatorios y tareas; las de sistema llevan `system_key`).
 - `longterm.py` — `USER.md`, `MEMORY.md` y `HEARTBEAT.md` en `ALFRED_VAULT_DIR` del vault: editables por el usuario, inyectados en el prompt, con límite de tamaño para forzar la consolidación.
 

@@ -64,6 +64,7 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 | :--- | :--- |
 | `/start` | Bienvenida y resumen de lo que se le puede enviar. |
 | `/briefing` | Morning Briefing inmediato (también se añade a la conversación para poder responderlo). |
+| `/consumo` | Gasto estimado de Gemini en el mes: total frente al presupuesto, previsión a fin de mes, tokens (y % servido desde caché) y desglose por tarea. |
 | `/reminders` | Lista recordatorios y tareas programadas con botón 🗑 para cancelarlas. |
 | `/nota <texto>` | Captura rápida en el vault (equivale a `+texto`). |
 | `/leer` | Enlaces pendientes de la nota de lectura. |
@@ -121,8 +122,10 @@ Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 
 1. **Morning Briefing** (08:00), **Resumen Financiero** (sábado 10:00) y **Revisión Semanal** (domingo 19:00): tareas de sistema editables/cancelables con `/reminders`.
 2. **Recordatorios** que pides por chat, con botones `[✅ Hecho] [⏰ +1h] [🌅 Mañana]`.
-3. **Heartbeat** horario en horario despierto: solo escribe si hay algo accionable (checklist editable `HEARTBEAT.md`).
+3. **Heartbeat** cada 2 horas en horario despierto: solo escribe si hay algo accionable (checklist editable `HEARTBEAT.md`).
 4. **Vigilante post-entreno** (18:00–22:00): al detectar un entreno nuevo en Hevy lo sincroniza y te resume volumen y PRs.
+5. **Avisos de gasto**: al cruzar el 50, 80 y 100 % de `LLM_MONTHLY_BUDGET_USD` (una vez por umbral y mes), con enlace a `/consumo`.
+6. **Saldo agotado**: si una tarea automática falla porque la API no tiene saldo (HTTP 402), Alfred lo avisa una vez al día en lugar de fallar en silencio.
 
 Todos estos mensajes se añaden a la conversación, así que puedes responderlos directamente.
 
@@ -178,6 +181,7 @@ wake - Despertar del modo hibernación
 clear - Guardar lo importante en memoria y archivar la conversación
 shutdown - Apagar completamente el proceso en el PC
 briefing - Generar el Morning Briefing bajo demanda
+consumo - Gasto estimado de Gemini este mes
 reminders - Ver y cancelar recordatorios y tareas programadas
 nota - Captura rápida en el vault
 leer - Enlaces pendientes de leer

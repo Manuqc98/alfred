@@ -124,6 +124,8 @@ async def test_gemini_generate_mocked():
     mock_raw_resp.usage_metadata.prompt_token_count = 120
     mock_raw_resp.usage_metadata.candidates_token_count = 45
     mock_raw_resp.usage_metadata.total_token_count = 165
+    mock_raw_resp.usage_metadata.cached_content_token_count = 100
+    mock_raw_resp.usage_metadata.thoughts_token_count = 12
 
     provider._client.aio.models.generate_content = AsyncMock(return_value=mock_raw_resp)
 
@@ -144,6 +146,8 @@ async def test_gemini_generate_mocked():
     assert response.tool_calls[0].name == "gcal_list_events"
     assert response.tool_calls[0].arguments == {"days_ahead": 1}
     assert response.usage.total_tokens == 165
+    assert response.provider_meta["model"] == "gemini-2.5-flash"
+    assert response.usage.cached_tokens == 100 and response.usage.thoughts_tokens == 12
 
 
 @pytest.mark.asyncio
@@ -239,7 +243,9 @@ def test_factory_light_provider_and_fallback():
     assert provider._fallback_model == "gemini-2.5-flash"  # type: ignore[attr-defined]
     candidates = provider._get_candidate_models()  # type: ignore[attr-defined]
     assert candidates[0] == "gemini-flash-latest"
-    assert "gemini-3.5-flash" in candidates
+    # Los Flash-Lite (baratos) van antes que el Flash completo de último recurso
+    assert candidates.index("gemini-3.1-flash-lite") < candidates.index("gemini-3.8-flash")
+    assert candidates[-1] == "gemini-3.8-flash"
 
 
 DAILY_429 = (
@@ -307,3 +313,32 @@ def test_describe_llm_error_messages():
     assert "por minuto" in describe_llm_error(Exception(MINUTE_429), madrid, evening)
     assert "saturados" in describe_llm_error(Exception("503 UNAVAILABLE"), madrid, evening)
     assert describe_llm_error(ValueError("otra cosa"), madrid, evening) is None
+
+
+BILLING_402 = (
+    "402 RESOURCE_EXHAUSTED. {'error': {'code': 402, 'message': 'Your prepayment credits are "
+    "depleted. Please go to AI Studio to manage your project and billing.', "
+    "'status': 'RESOURCE_EXHAUSTED'}}"
+)
+
+
+def test_prepay_billing_error_is_not_reported_as_rate_limit():
+    from zoneinfo import ZoneInfo
+
+    from alfred.llm.errors import describe_llm_error, is_billing_error
+
+    assert is_billing_error(BILLING_402) and not is_billing_error(MINUTE_429)
+    message = describe_llm_error(Exception(BILLING_402), ZoneInfo("Europe/Madrid"))
+    assert message is not None and "saldo prepagado" in message and "por minuto" not in message
+
+
+@pytest.mark.asyncio
+async def test_billing_error_does_not_walk_the_fallback_chain():
+    """Todos los modelos comparten la cuenta de facturación: no se prueban uno tras otro."""
+    provider = GeminiProvider(api_key="k", model_name="gemini-3.5-flash-lite")
+    provider._client.aio.models.generate_content = AsyncMock(side_effect=Exception(BILLING_402))
+
+    with pytest.raises(Exception, match="402"):
+        await provider.generate(messages=[Message.user("hola")])
+
+    assert provider._client.aio.models.generate_content.await_count == 1

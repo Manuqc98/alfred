@@ -152,6 +152,11 @@ flowchart LR
 - [x] Correos sin leer en el Morning Briefing y en la checklist del heartbeat.
 - [ ] Siguiente paso: borradores (🟢), envío y respuesta (🟡), archivar/etiquetar y papelera (🟠) con scope `gmail.modify`.
 
+### Fase 11: Coste de la API bajo control
+- [x] Gemini de pago con Flash-Lite y créditos de Google AI Pro (ADR-013).
+- [x] Contador de consumo por petición, `/consumo` y avisos de presupuesto; aviso de saldo agotado (402).
+- [x] System prompt estable (hora en el mensaje del usuario) para la caché implícita, historial con resultados antiguos recortados, heartbeat cada 2 h con pocas herramientas, briefing en una petición y consultas en paralelo (ADR-014).
+
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).
 - [ ] Temas de foro de Telegram por dominio (Gym, Dinero, Notas) con sesiones separadas.

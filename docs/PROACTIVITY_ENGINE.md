@@ -42,11 +42,11 @@ sequenceDiagram
 
 | `system_key` | Cuándo | Contenido |
 |---|---|---|
-| `morning_briefing` | `0 8 * * *` | Eventos de hoy, tareas pendientes/vencidas, correos sin leer de la bandeja principal, notas del inbox. También bajo demanda con `/briefing`. |
+| `morning_briefing` | `0 8 * * *` | Eventos de hoy, tareas pendientes/vencidas, correos sin leer de la bandeja principal, notas del inbox. También bajo demanda con `/briefing`. Datos precargados sin LLM (`BRIEFING_SOURCES` y listado del inbox leído del disco): una sola petición, con las lecturas de `BRIEFING_TOOLS` por si falta algún detalle. Su prompt sale siempre del código, no de la fila sembrada. |
 | `weekly_finance` | `0 10 * * sat` | Valor neto, posiciones y rentabilidad frente a cost basis. |
 | `weekly_review` | `0 19 * * sun` | Entrenos de la semana, agenda destacada, tareas y notas nuevas; 3 focos para la siguiente. |
 
-Los prompts están en `proactivity/prompts.py`. Se siembran **una sola vez**: si cancelas una desde `/reminders`, no reaparece al reiniciar. Se omiten mientras Alfred hiberna (`/sleep`).
+Los prompts están en `proactivity/prompts.py`. Si una tarea de sistema falla porque la API se ha quedado sin saldo (HTTP 402), Alfred lo avisa por Telegram una vez al día. Se siembran **una sola vez**: si cancelas una desde `/reminders`, no reaparece al reiniciar. Se omiten mientras Alfred hiberna (`/sleep`).
 
 Una tarea que se quita de `SYSTEM_JOBS` se desactiva en el siguiente arranque, aunque su fila siga en `scheduled_jobs`. Así se retiró el `evening_review` (21:30).
 
@@ -70,12 +70,12 @@ Comportamiento:
 
 ## 4. Heartbeat (proactividad sin ruido)
 
-Cada hora (configurable) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: eventos en las próximas 2 horas que requieran preparación, correos sin leer que requieran acción hoy y tareas vencidas). Recibe además los 3 últimos avisos enviados para no repetirlos.
+Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: eventos en las próximas 2 horas que requieran preparación, correos sin leer que requieran acción hoy y tareas vencidas). Recibe además los 3 últimos avisos enviados para no repetirlos.
 
 - **Datos precargados**: antes de llamar al LLM, Alfred consulta directamente, sin LLM, las fuentes de `HEARTBEAT_SOURCES` (`gcal_list_events` de hoy y mañana, `gtasks_list_tasks` y `gmail_list_unread`) con `collect_tool_context`. El resultado, enmascarado y encapsulado, va en el prompt.
   - Así el modelo ligero no puede responder `[SILENT]` sin haber mirado nada.
   - Cada latido cuesta una sola petición al LLM.
-  - Las herramientas `auto` siguen disponibles para los puntos de la checklist que esos datos no cubran.
+  - Solo recibe las lecturas de `HEARTBEAT_TOOLS` (calendario, tareas, un hilo de correo y el vault) para los puntos de la checklist que esos datos no cubran. El catálogo completo multiplicaba por diez los tokens de cada latido.
 - Si nada requiere atención responde `[SILENT]` y no se envía nada.
 - Respeta `QUIET_HOURS_START`/`QUIET_HOURS_END` (por defecto 23:00–07:30) y la hibernación.
 - Usa `LLM_LIGHT_MODEL` si está configurado para abaratar las comprobaciones.

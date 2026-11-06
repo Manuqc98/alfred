@@ -33,7 +33,6 @@ from alfred.llm.errors import describe_llm_error
 from alfred.llm.types import Attachment
 from alfred.mcp.client import OBSIDIAN_SERVER
 from alfred.memory.db import clear_history, set_state
-from alfred.proactivity.prompts import MORNING_BRIEFING_PROMPT
 from alfred.security.permissions import PermissionLevel
 from alfred.system.obsidian import is_obsidian_running, start_obsidian
 
@@ -290,6 +289,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "• «Recuérdame mañana a las 9…» o «cada lunes revisa…»\n\n"
         "<b>Comandos:</b>\n"
         "• /briefing — Morning Briefing bajo demanda\n"
+        "• /consumo — Gasto estimado de Gemini este mes\n"
         "• /reminders — Recordatorios y tareas programadas\n"
         "• /nota — Captura rápida en el vault\n"
         "• /leer — Enlaces pendientes de leer\n"
@@ -352,7 +352,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     orchestrator = context.bot_data.get("orchestrator")
     local_count = len(orchestrator.local_tools.get_tools()) if orchestrator else 0
 
-    llm_info = context.bot_data.get("llm_model", "gemini-2.5-flash")
+    llm_info = context.bot_data.get("llm_model", "gemini-3.5-flash-lite")
     is_sleeping = context.bot_data.get("is_sleeping", False)
     mode_str = "🌙 Hibernando (Standby)" if is_sleeping else "☀️ Activo y a la escucha"
 
@@ -400,8 +400,8 @@ async def briefing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not msg:
         return
 
-    orchestrator = context.bot_data.get("orchestrator")
-    if not orchestrator:
+    engine = context.bot_data.get("proactivity_engine")
+    if not context.bot_data.get("orchestrator") or not engine:
         await msg.reply_text("❌ El orquestador LLM no está activo actualmente.")
         return
 
@@ -412,12 +412,7 @@ async def briefing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     session_id = str(update.effective_user.id) if update.effective_user else None
     try:
-        text = await orchestrator.run_background_task(
-            MORNING_BRIEFING_PROMPT,
-            tone=context.bot_data.get("alfred_tone"),
-            deliver_session_id=session_id,
-            title="Morning Briefing",
-        )
+        text = await engine.generate_morning_briefing(session_id)
         with suppress(Exception):
             await status_msg.delete()
         await send_safe_reply(update, text or "No he encontrado nada relevante para hoy.")
@@ -427,6 +422,18 @@ async def briefing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             describe_llm_error(exc, _user_tz(context)) or f"❌ Error al generar el briefing: {exc}",
             parse_mode=None,
         )
+
+
+async def usage_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /consumo: gasto estimado de la API del LLM en el mes en curso."""
+    msg = update.effective_message
+    if not msg:
+        return
+    budget = getattr(context.bot_data.get("orchestrator"), "budget", None)
+    if not budget:
+        await msg.reply_text("❌ El contador de consumo no está activo.")
+        return
+    await msg.reply_text(await budget.usage_report(), parse_mode=ParseMode.HTML)
 
 
 async def sleep_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

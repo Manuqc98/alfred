@@ -3,9 +3,11 @@
 import logging
 import os
 import sys
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
+from alfred.agent.budget import BudgetMonitor
 from alfred.agent.loop import AgentOrchestrator
 from alfred.config import get_settings
 from alfred.gateway.bot import create_bot_application
@@ -90,6 +92,12 @@ def main() -> None:
             local_tools=local_tools,
             long_term_memory=long_term_memory,
             light_provider=get_light_llm_provider(settings),
+            # El aviso por Telegram lo conecta create_bot_application
+            budget=BudgetMonitor(
+                settings.database_path,
+                ZoneInfo(settings.timezone),
+                settings.llm_monthly_budget_usd,
+            ),
         )
         logger.info(
             "Orquestador LLM listo: %s (%s)",

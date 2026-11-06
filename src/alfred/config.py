@@ -56,7 +56,7 @@ class Settings(BaseSettings):
         description="Proveedor LLM activo ('gemini', 'claude', etc.)",
     )
     llm_model: str = Field(
-        default="gemini-2.5-flash",
+        default="gemini-3.5-flash-lite",
         description="Modelo específico a utilizar",
     )
     gemini_api_key: Optional[SecretStr] = Field(
@@ -64,7 +64,7 @@ class Settings(BaseSettings):
         description="Clave de API para el SDK de Google Gemini",
     )
     llm_fallback_model: Optional[str] = Field(
-        default="gemini-3.5-flash",
+        default="gemini-3.1-flash-lite",
         description="Modelo de respaldo ante errores transitorios (429/503) del modelo principal",
     )
     llm_light_model: Optional[str] = Field(
@@ -74,6 +74,11 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(
         default=0.4,
         description="Temperatura de generación del LLM",
+    )
+    llm_monthly_budget_usd: float = Field(
+        default=10.0,
+        ge=0,
+        description="Presupuesto mensual estimado del LLM en USD para los avisos (0 = sin avisos)",
     )
     alfred_tone: str = Field(
         default="jarvis",
@@ -143,7 +148,7 @@ class Settings(BaseSettings):
 
     # Motor proactivo
     heartbeat_enabled: bool = Field(default=True)
-    heartbeat_interval_minutes: int = Field(default=60)
+    heartbeat_interval_minutes: int = Field(default=120)
     heartbeat_start_hour: int = Field(default=9)
     heartbeat_end_hour: int = Field(default=22)
     quiet_hours_start: str = Field(

@@ -13,7 +13,10 @@ from alfred.config import Settings
 from alfred.memory.db import get_state, init_db
 from alfred.memory.schedules import add_job, get_job, list_jobs
 from alfred.proactivity.engine import (
+    BRIEFING_SOURCES,
+    BRIEFING_TOOLS,
     HEARTBEAT_SOURCES,
+    HEARTBEAT_TOOLS,
     ProactivityEngine,
     is_quiet_time,
     parse_when,
@@ -46,6 +49,7 @@ def mock_app():
     orchestrator.run_background_task = AsyncMock(return_value="**Buenos días**, su briefing.")
     orchestrator.record_proactive_message = AsyncMock()
     orchestrator.collect_tool_context = AsyncMock(return_value="Reunión con el banco a las 10:00")
+    orchestrator.external_block = MagicMock(side_effect=lambda source, text: f"[{source}] {text}")
     app.bot_data = {
         "allowed_user_id": 123456789,
         "alfred_tone": "jarvis",
@@ -142,9 +146,15 @@ async def test_system_job_runs_in_background_and_is_delivered(mock_app, settings
 
     assert text == "**Buenos días**, su briefing."
     orchestrator = mock_app.bot_data["orchestrator"]
+    # Datos precargados sin LLM: una sola petición y con pocas herramientas
+    orchestrator.collect_tool_context.assert_awaited_once_with(BRIEFING_SOURCES)
+    prompt = orchestrator.run_background_task.call_args.args[0]
+    assert "Reunión con el banco a las 10:00" in prompt
+    assert "[vault_inbox]" in prompt
     kwargs = orchestrator.run_background_task.call_args.kwargs
     assert kwargs["deliver_session_id"] == "123456789"
     assert kwargs["title"] == "Morning Briefing"
+    assert kwargs["include_tools"] == BRIEFING_TOOLS
     call_kwargs = mock_app.bot.send_message.call_args.kwargs
     assert call_kwargs["chat_id"] == 123456789
     assert "<b>Buenos días</b>" in call_kwargs["text"]
@@ -232,6 +242,8 @@ async def test_heartbeat_sends_and_remembers_recent(mock_app, settings):
     assert await engine.run_heartbeat() == "Tienes reunión en 30 min."
     orchestrator = mock_app.bot_data["orchestrator"]
     assert orchestrator.run_background_task.call_args.kwargs["light"] is True
+    # Solo unas pocas lecturas: el catálogo completo multiplicaría los tokens de cada latido
+    assert orchestrator.run_background_task.call_args.kwargs["include_tools"] == HEARTBEAT_TOOLS
     # Los datos se consultan siempre sin LLM y llegan en el prompt
     orchestrator.collect_tool_context.assert_awaited_once_with(HEARTBEAT_SOURCES)
     assert "Reunión con el banco a las 10:00" in orchestrator.run_background_task.call_args.args[0]
@@ -310,14 +322,49 @@ async def test_briefing_command_manual_execution():
     update.effective_message = msg
     update.effective_user.id = 42
 
+    engine = MagicMock()
+    engine.generate_morning_briefing = AsyncMock(return_value="Briefing manual generado.")
     context = MagicMock()
-    context.bot_data = {"alfred_tone": "jarvis", "orchestrator": MagicMock()}
-    context.bot_data["orchestrator"].run_background_task = AsyncMock(
-        return_value="Briefing manual generado."
-    )
+    context.bot_data = {
+        "alfred_tone": "jarvis",
+        "orchestrator": MagicMock(),
+        "proactivity_engine": engine,
+    }
 
     await briefing_command(update, context)
 
-    kwargs = context.bot_data["orchestrator"].run_background_task.call_args.kwargs
-    assert kwargs["deliver_session_id"] == "42"
+    engine.generate_morning_briefing.assert_awaited_once_with("42")
     assert msg.reply_text.call_count >= 2
+
+
+def test_inbox_listing_reads_note_names_from_disk(mock_app, settings, tmp_path):
+    vault = tmp_path / "vault"
+    (vault / "00_Inbox").mkdir(parents=True)
+    (vault / "00_Inbox" / "2026-11-06.md").write_text("- idea")
+    (vault / "00_Inbox" / "foto.png").write_bytes(b"x")
+    settings.vault_path = vault
+
+    listing = ProactivityEngine(mock_app, settings)._inbox_listing()
+
+    assert "2026-11-06" in listing and "foto" not in listing
+
+
+def test_heartbeat_runs_every_two_hours_by_default():
+    assert (
+        Settings(telegram_bot_token="t", telegram_allowed_user_id=1).heartbeat_interval_minutes
+        == 120
+    )
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_billing_error_alerts_once_a_day(mock_app, settings):
+    """Sin saldo, las tareas de fondo avisan en vez de fallar en silencio, sin repetirse."""
+    error = Exception("402 RESOURCE_EXHAUSTED. {'error': {'code': 402}} prepayment credits")
+    mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(side_effect=error)
+    engine = ProactivityEngine(mock_app, settings)
+
+    assert await engine.run_heartbeat() is None
+    assert await engine.run_heartbeat() is None
+
+    mock_app.bot.send_message.assert_awaited_once()
+    assert "saldo prepagado" in mock_app.bot.send_message.await_args.kwargs["text"]

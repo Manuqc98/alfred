@@ -149,9 +149,9 @@ class WhisperTranscriber:
 
 
 class GeminiTranscriber:
-    """Transcriptor multimodal basado en la API oficial de Google Gemini (gemini-2.5-flash)."""
+    """Transcriptor multimodal basado en la API oficial de Google Gemini (usa LLM_MODEL)."""
 
-    def __init__(self, api_key: str, model_name: str = "gemini-2.5-flash") -> None:
+    def __init__(self, api_key: str, model_name: str = "gemini-3.5-flash-lite") -> None:
         self.api_key = api_key
         self.model_name = model_name
         self._client: Optional[object] = None

@@ -89,7 +89,8 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 
 - Las tareas de fondo (`run_background_task`: briefings, revisión semanal, heartbeat, recordatorios con prompt, resumen de entrenos) se ejecutan **sin historial** y solo reciben herramientas de nivel 🟢 `auto`, excluyendo además `schedule_*` y `memory_*` (no se reprograman a sí mismas ni reescriben la memoria sin el usuario delante).
 - Si el modelo intenta una herramienta no ofrecida o de nivel 🟡/🟠, recibe un error y no se ejecuta nada.
-- La precarga de datos sin LLM (`collect_tool_context`, usada por el heartbeat) comprueba que cada herramienta sea 🟢 `auto` y aplica la misma redacción y el mismo encapsulado `<untrusted_external_content>`.
+- El heartbeat y el briefing solo reciben las pocas lecturas de `HEARTBEAT_TOOLS` / `BRIEFING_TOOLS`.
+- La precarga de datos sin LLM (`collect_tool_context`, usada por el heartbeat y el briefing) comprueba que cada herramienta sea 🟢 `auto` y aplica la misma redacción y el mismo encapsulado `<untrusted_external_content>`.
 - La consolidación de memoria previa a `/clear` es la única tarea de fondo con `memory_*`, y solo con ellas.
 - Heartbeat y vigilante de Hevy respetan el horario de silencio (`QUIET_HOURS_*`) y la hibernación (`/sleep`).
 
@@ -99,6 +100,7 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 
 - Las llamadas a herramientas y sus resultados (ya enmascarados) quedan en `alfred.db` como parte del historial conversacional; las tareas de fondo solo guardan su mensaje final.
 - Los logs (`journalctl`) registran nombre de herramienta y nivel de permiso, nunca el texto de las transcripciones de voz ni credenciales.
+- El consumo del LLM (`llm_usage` en `alfred.db` y la línea `Uso LLM` del log) guarda solo modelo, nombre de la tarea, recuentos de tokens y coste estimado, nunca contenido.
 
 ---
 

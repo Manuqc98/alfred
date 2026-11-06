@@ -74,7 +74,7 @@ Toda la especificación técnica y de diseño se encuentra detallada en la carpe
 2. [**Arquitectura del Sistema (`docs/ARCHITECTURE.md`)**](docs/ARCHITECTURE.md): Diseño técnico de capas, arquitectura LLM agnóstica, Permission Gate y ciclo de vida.
 3. [**Política y Arquitectura de Seguridad (`docs/SECURITY.md`)**](docs/SECURITY.md): Clasificación de herramientas (🟢/🟡/🟠/🔴), anonimización de datos (*data redaction*), fail-closed y endurecimiento.
 4. [**Guía de Operaciones (`docs/OPERATIONS.md`)**](docs/OPERATIONS.md): Gestión del daemon con systemd (`alfred.service`), logs con `journalctl`, comandos `/sleep`, `/wake`, `/shutdown` y scripts.
-5. [**Registro de Decisiones (`docs/DECISIONS.md`)**](docs/DECISIONS.md): ADRs (Gemini 2.5 Flash, av==14.2.0, Whisper CPU fallback, parseo HTML nativo).
+5. [**Registro de Decisiones (`docs/DECISIONS.md`)**](docs/DECISIONS.md): ADRs (Gemini y su facturación, av==14.2.0, Whisper CPU fallback, parseo HTML nativo).
 6. [**Limitaciones y Gotchas (`docs/LIMITATIONS.md`)**](docs/LIMITATIONS.md): Restricciones conocidas, dependencias de entorno gráfico y supuestos del sistema.
 7. [**Especificación de Telegram (`docs/TELEGRAM_SPEC.md`)**](docs/TELEGRAM_SPEC.md): Comandos, gestión de notas de voz, botones de aprobación interactivos y seguridad Zero-Trust.
 8. [**Integraciones y Conectores MCP (`docs/INTEGRATIONS.md`)**](docs/INTEGRATIONS.md): Detalle técnico de los servidores MCP (`segundo-cerebro`, `mcp-obsidian`), comandos de inicio reales y catálogo completo de herramientas.
@@ -87,7 +87,7 @@ Toda la especificación técnica y de diseño se encuentra detallada en la carpe
 
 - **Lenguaje:** Python 3.12+ gestionado con `uv`.
 - **Framework de Telegram:** `python-telegram-bot` en modo asíncrono (`asyncio`) mediante **Long Polling** (sin puertos abiertos ni dependencias de IP pública).
-- **Capa de Razonamiento / LLM:** Arquitectura agnóstica (`LLMProvider`) con adaptador oficial para Google Gemini (`gemini-2.5-flash` por defecto, modelo de respaldo y modelo ligero opcional configurables), con filtro previo de anonimización de identificadores bancarios.
+- **Capa de Razonamiento / LLM:** Arquitectura agnóstica (`LLMProvider`) con adaptador oficial para Google Gemini (`gemini-3.5-flash-lite` por defecto en el nivel de pago, modelo de respaldo y modelo ligero opcional configurables), con filtro previo de anonimización de identificadores bancarios.
 - **Audio / Transcripción:** `faster-whisper` local con inferencia híbrida CUDA/CPU e `int8` para procesamiento privado e instantáneo de notas de voz.
 - **Protocolo de Herramientas:** Model Context Protocol (MCP) Client oficial en Python consumiendo servidores locales por `stdio`.
 - **Base de Datos / Persistencia:** SQLite local (`alfred.db`): historial conversacional con índice FTS5, tareas programadas y estado persistente (tono, avisos recientes). Memoria a largo plazo en Markdown dentro del vault.

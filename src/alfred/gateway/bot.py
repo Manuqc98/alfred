@@ -4,6 +4,7 @@ import logging
 from typing import Optional
 
 from telegram import BotCommand, Update
+from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -33,6 +34,7 @@ from alfred.gateway.handlers import (
     status_command,
     text_message_handler,
     tone_command,
+    usage_command,
     voice_message_handler,
     wake_command,
 )
@@ -50,6 +52,7 @@ DEFAULT_COMMANDS = [
     BotCommand("ping", "Comprobar latencia y conectividad"),
     BotCommand("status", "Diagnóstico del daemon, memoria y Obsidian"),
     BotCommand("briefing", "Generar el Morning Briefing bajo demanda"),
+    BotCommand("consumo", "Gasto estimado de Gemini este mes"),
     BotCommand("reminders", "Ver y cancelar recordatorios y tareas programadas"),
     BotCommand("nota", "Captura rápida en el vault"),
     BotCommand("leer", "Enlaces pendientes de leer"),
@@ -136,6 +139,14 @@ def create_bot_application(
         application, settings, long_term_memory=long_term_memory
     )
 
+    async def notify_owner(text: str) -> None:
+        await application.bot.send_message(
+            chat_id=settings.telegram_allowed_user_id, text=text, parse_mode=ParseMode.HTML
+        )
+
+    if orchestrator and orchestrator.budget:
+        orchestrator.budget.notifier = notify_owner
+
     # 1. Zero-Trust Auth Guard (group=-100)
     application.add_handler(TypeHandler(Update, auth_guard), group=-100)
 
@@ -144,6 +155,7 @@ def create_bot_application(
     application.add_handler(CommandHandler("ping", ping_command))
     application.add_handler(CommandHandler("status", status_command))
     application.add_handler(CommandHandler("briefing", briefing_command))
+    application.add_handler(CommandHandler("consumo", usage_command))
     application.add_handler(CommandHandler("reminders", reminders_command))
     application.add_handler(CommandHandler("nota", nota_command))
     application.add_handler(CommandHandler("leer", leer_command))

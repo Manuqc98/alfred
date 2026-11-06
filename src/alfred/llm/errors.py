@@ -13,6 +13,18 @@ def is_daily_quota_error(error_text: str) -> bool:
     return "RESOURCE_EXHAUSTED" in error_text and "PerDay" in error_text
 
 
+def is_billing_error(error_text: str) -> bool:
+    """402: saldo prepagado agotado o cuenta de facturación suspendida.
+
+    No es transitorio ni depende del modelo: todos comparten la cuenta de facturación.
+    """
+    return (
+        error_text.startswith("402 ")
+        or "'code': 402" in error_text
+        or "prepayment credits" in error_text.lower()
+    )
+
+
 def next_quota_reset(tz: ZoneInfo, now: Optional[datetime] = None) -> datetime:
     """Próximo reinicio de la cuota diaria de Gemini expresado en la zona `tz`."""
     now_pt = (now or datetime.now(timezone.utc)).astimezone(QUOTA_RESET_TZ)
@@ -25,12 +37,19 @@ def describe_llm_error(
 ) -> Optional[str]:
     """Mensaje legible para errores conocidos del LLM; None si no es un error del proveedor."""
     text = str(error)
+    if is_billing_error(text):
+        return (
+            "💳 La API de Gemini se ha quedado sin saldo prepagado, así que no puedo razonar. "
+            "Recárgalo en AI Studio → Billing (mínimo 5 $): con saldo activo se gastan primero "
+            "los créditos de Google AI Pro. Los recordatorios y la captura con «+» siguen "
+            "funcionando."
+        )
     if is_daily_quota_error(text):
         current = (now or datetime.now(timezone.utc)).astimezone(tz)
         reset = next_quota_reset(tz, current)
         day = "hoy" if reset.date() == current.date() else "mañana"
         return (
-            "⏳ Se ha agotado la cuota diaria gratuita de Gemini en todos los modelos disponibles. "
+            "⏳ Se ha agotado la cuota diaria de Gemini en todos los modelos disponibles. "
             f"Se renueva {day} a las {reset:%H:%M}; hasta entonces no puedo razonar, aunque los "
             "recordatorios y la captura con «+» siguen funcionando."
         )

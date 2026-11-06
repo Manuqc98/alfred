@@ -46,7 +46,9 @@ async def test_agent_orchestrator_turn(tmp_path):
 
     # 1. Primer turno
     res1 = await orchestrator.process_user_message("Hola Alfred", session_id="user_1")
-    assert res1.text == "Respuesta a: Hola Alfred"
+    # El LLM recibe la hora delante del mensaje; la base de datos guarda solo el texto
+    assert res1.text.startswith("Respuesta a: [Ahora: ")
+    assert res1.text.endswith("]\nHola Alfred")
 
     # Verificar persistencia en base de datos
     messages = await get_recent_messages(db_file, session_id="user_1")
@@ -54,11 +56,11 @@ async def test_agent_orchestrator_turn(tmp_path):
     assert messages[0].role == Role.USER
     assert messages[0].content == "Hola Alfred"
     assert messages[1].role == Role.ASSISTANT
-    assert messages[1].content == "Respuesta a: Hola Alfred"
+    assert messages[1].content == res1.text
 
     # 2. Segundo turno (debe incluir el turno anterior en contexto)
     res2 = await orchestrator.process_user_message("¿Cómo estás?", session_id="user_1")
-    assert res2.text == "Respuesta a: ¿Cómo estás?"
+    assert res2.text.endswith("]\n¿Cómo estás?")
 
     messages_after = await get_recent_messages(db_file, session_id="user_1")
     assert len(messages_after) == 4

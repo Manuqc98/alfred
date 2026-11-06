@@ -58,6 +58,25 @@ async def init_db(db_path: Path) -> None:
             """
         )
 
+        # Consumo del LLM por petición (solo números, nunca contenido)
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS llm_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                model TEXT NOT NULL,
+                task TEXT NOT NULL,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                cached_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cost_usd REAL NOT NULL DEFAULT 0
+            );
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage(created_at);"
+        )
+
         # Índice de texto completo sobre el contenido conversacional (user/assistant)
         cursor = await db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts';"

@@ -3,7 +3,8 @@
 import json
 import logging
 from datetime import datetime, time, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from apscheduler.jobstores.base import JobLookupError
@@ -22,6 +23,7 @@ from alfred.gateway.formatting import (
     split_long_message,
     strip_html_tags,
 )
+from alfred.llm.errors import describe_llm_error, is_billing_error
 from alfred.memory.db import get_state, set_state
 from alfred.memory.longterm import LongTermMemory
 from alfred.memory.schedules import (
@@ -63,6 +65,26 @@ HEARTBEAT_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
     ("gtasks_list_tasks", {}),
     ("gmail_list_unread", {"max_results": 10}),
 ]
+# Con los datos precargados basta un puñado de lecturas: el catálogo completo (~70
+# herramientas) multiplicaría los tokens de cada latido
+HEARTBEAT_TOOLS: FrozenSet[str] = frozenset(
+    {
+        "gcal_list_events",
+        "gtasks_list_tasks",
+        "gmail_read_thread",
+        "vault_search",
+        "vault_read_note",
+    }
+)
+
+# El briefing recibe sus datos en el prompt: una sola petición en vez de una por fuente
+BRIEFING_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
+    ("gcal_list_events", {"days_ahead": 1, "days_behind": 0}),
+    ("gtasks_list_tasks", {}),
+    ("gmail_list_unread", {"max_results": 15}),
+]
+BRIEFING_TOOLS = HEARTBEAT_TOOLS
+BRIEFING_INBOX_NOTES = 20
 
 MAX_JOB_RETRIES = 3
 
@@ -283,6 +305,11 @@ class ProactivityEngine:
             if job.message:
                 await self.send_reminder(job)
                 text = job.message
+            elif job.system_key == "morning_briefing":
+                # El prompt guardado en la fila es el de la siembra: el actual vive en el código
+                text = await self.generate_morning_briefing(str(user_id), title=job.title)
+                if text:
+                    await self._send_proactive_message(chat_id=user_id, text=text)
             elif orchestrator:
                 text = await orchestrator.run_background_task(
                     job.prompt or job.title,
@@ -294,6 +321,7 @@ class ProactivityEngine:
                     await self._send_proactive_message(chat_id=user_id, text=text)
         except Exception as e:
             logger.error("Error en la tarea '%s' (intento %d): %s", job.title, attempt + 1, e)
+            await self._notify_billing_error(e)
             if attempt < MAX_JOB_RETRIES:
                 delay = 120 * (attempt + 1)
                 self.scheduler.add_job(
@@ -359,6 +387,55 @@ class ProactivityEngine:
                 except Exception as critical_err:
                     logger.error("Error crítico enviando mensaje proactivo: %s", critical_err)
 
+    async def _notify_billing_error(self, error: Exception) -> None:
+        """Avisa, como mucho una vez al día, de que la API se ha quedado sin saldo.
+
+        Sin este aviso, las tareas de fondo fallarían en silencio hasta que el usuario
+        escribiese algo.
+        """
+        if not is_billing_error(str(error)):
+            return
+        _, user_id, _ = self._context()
+        today = f"{datetime.now(self.tz):%Y-%m-%d}"
+        if not user_id or await get_state(self.db_path, "billing_alert_day") == today:
+            return
+        message = describe_llm_error(error, self.tz)
+        try:
+            await self.app.bot.send_message(chat_id=user_id, text=message)
+        except Exception as err:
+            logger.warning("No se pudo avisar del saldo agotado: %s", err)
+            return
+        await set_state(self.db_path, "billing_alert_day", today)
+
+    def _inbox_listing(self) -> str:
+        """Notas más recientes del inbox del vault (nombre y fecha), leídas del disco."""
+        inbox = self.settings.vault_path / Path(self.settings.capture_note_template).parent
+        if not inbox.is_dir():
+            return "(no se encuentra la carpeta de inbox)"
+        notes = sorted(inbox.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+        lines = [
+            f"- {note.stem} (modificada {datetime.fromtimestamp(note.stat().st_mtime, self.tz):%d/%m %H:%M})"
+            for note in notes[:BRIEFING_INBOX_NOTES]
+        ]
+        return "\n".join(lines) or "(inbox vacío)"
+
+    async def generate_morning_briefing(
+        self, deliver_session_id: Optional[str], title: str = "Morning Briefing"
+    ) -> Optional[str]:
+        """Briefing con los datos precargados: una sola petición al LLM en el caso normal."""
+        orchestrator, _, tone = self._context()
+        if not orchestrator:
+            return None
+        data = await orchestrator.collect_tool_context(BRIEFING_SOURCES)
+        inbox = orchestrator.external_block("vault_inbox", self._inbox_listing())
+        return await orchestrator.run_background_task(
+            MORNING_BRIEFING_PROMPT.format(data="\n\n".join(b for b in (data, inbox) if b)),
+            tone=tone,
+            deliver_session_id=deliver_session_id,
+            title=title,
+            include_tools=BRIEFING_TOOLS,
+        )
+
     def _in_unsolicited_window(self, now: datetime) -> bool:
         """Horario en el que se permiten avisos no solicitados (heartbeat, Hevy)."""
         return not is_quiet_time(
@@ -386,10 +463,16 @@ class ProactivityEngine:
                 recent="\n".join(f"- {r}" for r in recent) or "(ninguno)",
             )
             text = await orchestrator.run_background_task(
-                prompt, tone=tone, deliver_session_id=str(user_id), title="Heartbeat", light=True
+                prompt,
+                tone=tone,
+                deliver_session_id=str(user_id),
+                title="Heartbeat",
+                light=True,
+                include_tools=HEARTBEAT_TOOLS,
             )
         except Exception as e:
             logger.warning("Error silencioso en heartbeat: %s", e)
+            await self._notify_billing_error(e)
             return None
         if not text:
             return None

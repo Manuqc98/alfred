@@ -95,9 +95,11 @@ class Message:
 class Usage:
     """Métricas normalizadas de consumo de tokens."""
 
-    prompt_tokens: int = 0
+    prompt_tokens: int = 0  # Incluye los servidos desde caché
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_tokens: int = 0
+    thoughts_tokens: int = 0  # Razonamiento interno: se factura como salida
 
 
 @dataclass

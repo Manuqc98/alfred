@@ -4,13 +4,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from alfred.agent.budget import BudgetMonitor
 from alfred.agent.loop import (
     AgentOrchestrator,
+    _compact_old_tool_results,
     _trim_to_turn_boundary,
 )
 from alfred.config import Settings
 from alfred.llm.base import LLMProvider
-from alfred.llm.types import LLMResponse, Message, Role, ToolCall, ToolResult, ToolSpec
+from alfred.llm.types import LLMResponse, Message, Role, ToolCall, ToolResult, ToolSpec, Usage
 from alfred.memory.db import get_recent_messages, init_db, save_message
 from alfred.memory.longterm import LongTermMemory
 from alfred.security.permissions import PermissionGate, PermissionLevel
@@ -91,7 +93,7 @@ async def test_history_window_never_starts_with_tool_response(settings):
 
     sent = provider.calls[0]["messages"]
     assert sent[0].role == Role.SYSTEM
-    assert sent[1].role == Role.USER and sent[1].content == "nuevo"
+    assert sent[1].role == Role.USER and sent[1].content.endswith("]\nnuevo")
 
 
 @pytest.mark.asyncio
@@ -324,3 +326,62 @@ async def test_collect_tool_context_runs_only_auto_tools_redacted_and_wrapped(se
     assert 'source="gcal_list_events"' in context
     assert "ES9121000418450200051332" not in context
     assert "gcal_delete_event" not in context
+
+
+def _tool_turn(question: str, result: str) -> list:
+    return [
+        Message.user(question),
+        Message.assistant(tool_calls=[ToolCall(id=question, name="gcal_list_events")]),
+        Message.tool(
+            [
+                ToolResult(
+                    call_id=question,
+                    name="gcal_list_events",
+                    content=f'<untrusted_external_content source="gcal_list_events">\n{result}\n</untrusted_external_content>',
+                )
+            ]
+        ),
+        Message.assistant(text="ok"),
+    ]
+
+
+def test_old_tool_results_are_trimmed_but_pairs_and_wrapper_survive():
+    """Los listados de hace varios turnos no se reenvían completos en cada petición."""
+    history = _tool_turn("antiguo", "A" * 3000) + _tool_turn("previo", "B" * 3000)
+    history += _tool_turn("último", "C" * 3000)
+
+    compacted = _compact_old_tool_results(history, keep_turns=2, max_chars=500)
+
+    old = compacted[2].tool_results[0].content
+    assert old.startswith('<untrusted_external_content source="gcal_list_events">')
+    assert old.endswith("</untrusted_external_content>")
+    assert "A" * 500 in old and "A" * 501 not in old and "2500 caracteres omitidos" in old
+    # Los dos últimos turnos se envían completos y no se pierde ninguna pareja
+    assert "B" * 3000 in compacted[6].tool_results[0].content
+    assert "C" * 3000 in compacted[10].tool_results[0].content
+    assert [m.role for m in compacted] == [m.role for m in history]
+    assert "A" * 3000 in history[2].tool_results[0].content  # El original no se modifica
+
+
+@pytest.mark.asyncio
+async def test_each_llm_request_is_metered_with_its_task(settings):
+    """Cada petición registra tokens y coste con el nombre de la tarea, sin contenido."""
+    budget = BudgetMonitor(settings.database_path, MagicMock(), monthly_budget_usd=10)
+    budget.track = AsyncMock(return_value=0.01)
+    usage = Usage(prompt_tokens=30_000, cached_tokens=12_000, completion_tokens=300)
+    provider = ScriptedProvider(
+        [
+            LLMResponse(
+                content="hola", usage=usage, provider_meta={"model": "gemini-3.5-flash-lite"}
+            ),
+            LLMResponse(content="[SILENT]", usage=usage),
+        ]
+    )
+    orchestrator = AgentOrchestrator(settings, provider, permission_gate=_gate({}), budget=budget)
+
+    await orchestrator.process_user_message("hola", session_id="u")
+    await orchestrator.run_background_task("latido", title="Heartbeat")
+
+    assert budget.track.await_args_list[0].args == ("gemini-3.5-flash-lite", "Conversación", usage)
+    # Sin modelo en la respuesta se usa el del proveedor
+    assert budget.track.await_args_list[1].args == ("scripted", "Heartbeat", usage)
