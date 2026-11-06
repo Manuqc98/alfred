@@ -337,6 +337,50 @@ async def test_memory_footer_is_appended():
     assert "Le gusta el té" in update.message.reply_text.call_args.args[0]
 
 
+def _pending_result(text: str):
+    from alfred.agent.loop import ProcessResult
+    from alfred.llm.types import ToolCall
+    from alfred.security.approval import ActionRegistry
+    from alfred.security.permissions import PermissionLevel
+
+    action = ActionRegistry().register(
+        tool_call=ToolCall(id="1", name="vault_write_note", arguments={"path": "Ideas.md"}),
+        permission=PermissionLevel.CONFIRM,
+        session_id="7",
+        tone="jarvis",
+    )
+    return ProcessResult(text=text, pending_action=action)
+
+
+@pytest.mark.asyncio
+async def test_approval_card_includes_the_announcement():
+    """El texto que anuncia la acción va con la tarjeta, no suelto y aparentemente cortado."""
+    from alfred.gateway.handlers import _deliver_result
+
+    update = _text_update("")
+    await _deliver_result(update, _pending_result("Guardaré la idea en **Ideas.md**:"))
+
+    update.message.reply_text.assert_awaited_once()
+    sent = update.message.reply_text.call_args
+    assert sent.args[0].startswith("Guardaré la idea en <b>Ideas.md</b>:")
+    assert "vault_write_note" in sent.args[0]
+    assert sent.kwargs["reply_markup"] is not None
+
+
+@pytest.mark.asyncio
+async def test_long_announcement_is_sent_before_the_card():
+    from alfred.gateway.handlers import MAX_APPROVAL_INTRO_CHARS, _deliver_result
+
+    update = _text_update("")
+    await _deliver_result(update, _pending_result("Contexto. " * MAX_APPROVAL_INTRO_CHARS))
+
+    calls = update.message.reply_text.call_args_list
+    assert len(calls) > 2
+    assert all(c.kwargs.get("reply_markup") is None for c in calls[:-1])
+    assert "vault_write_note" in calls[-1].args[0]
+    assert calls[-1].kwargs["reply_markup"] is not None
+
+
 @pytest.mark.asyncio
 async def test_reminder_buttons_snooze_and_done():
     from alfred.gateway.handlers import callback_query_handler

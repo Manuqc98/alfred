@@ -42,16 +42,20 @@ El agente las invoca de forma autónoma:
 - **Web:** `web_search`, `web_browse`.
 - **Gmail (solo lectura, scope `gmail.readonly`):** `gmail_list_unread`, `gmail_search`, `gmail_read_thread`. El correo es la vía más probable de inyección de prompts (cualquiera puede escribirte): su contenido llega siempre como `<untrusted_external_content>` y Alfred no tiene herramientas para enviar, modificar ni borrar correo.
 - **Herramientas internas de Alfred:** `vault_append` (append-only, solo inbox y notas de captura), `memory_add`, `memory_replace`, `memory_remove` (ficheros de memoria del vault), `conversation_search`, `schedule_create`, `schedule_list`, `schedule_cancel`.
+- **Borrados sin confirmación (decisión del usuario, ADR-012):** `gcal_delete_event`, `hevy_delete_routine`.
+  - Solo en la conversación: están en `AUTO_DELETE_TOOLS` (`agent/loop.py`), que las tareas de fondo no reciben y la precarga del heartbeat no ejecuta.
+  - El system prompt ordena borrar solo lo que el usuario pida expresamente.
+  - Riesgo aceptado: si el usuario pide leer un correo o una web con instrucciones maliciosas, el modelo podría borrar un evento o una rutina sin botón de por medio.
 
 ### 🟡 Nivel 2: `confirm` (Sobrescritura de notas)
 - **Obsidian / Vault:** `vault_write_note` (sobrescribe la nota completa), `vault_convert_to_markdown`, `obsidian_append_content`, `obsidian_patch_content`, `obsidian_put_content`, `obsidian_open_in_ui`.
 - **Conversión:** `convert_to_markdown` (cuando la invoca el LLM; los documentos que envías tú se convierten directamente).
 - Cualquier herramienta **no listada** en `permissions.yaml`.
 
-> **Flujo:** Alfred muestra los argumentos exactos (escapados en HTML) con `[✅ Aprobar]` `[❌ Rechazar]`.
+> **Flujo:** Alfred muestra los argumentos exactos (escapados en HTML) con `[✅ Aprobar]` `[❌ Rechazar]`. El texto con el que el modelo anuncia la acción va en el mismo mensaje que la tarjeta.
 
 ### 🟠 Nivel 3: `confirm_destructive` (Borrados)
-- `gcal_delete_event`, `gtasks_delete_task`, `hevy_delete_routine`.
+- `gtasks_delete_task`.
 
 > **Flujo:** advertencia destacada con los parámetros y doble confirmación (`[🗑️ Proceder al borrado]` → `[⚠️ Confirmar borrado definitivo]`).
 

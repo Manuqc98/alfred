@@ -115,7 +115,7 @@ alfred.db                # Base de datos en uso (gitignored)
 ### Tareas de fondo (briefings, heartbeat, recordatorios con prompt, Hevy)
 - `ProactivityEngine` las dispara y llama a `AgentOrchestrator.run_background_task`, que trabaja así:
   - Usa un contexto efímero, sin historial.
-  - Solo tiene herramientas `auto`, sin `schedule_*` ni `memory_*`.
+  - Solo tiene herramientas `auto`, sin `schedule_*`, `memory_*` ni borrados (`AUTO_DELETE_TOOLS`).
   - Si el LLM responde `[SILENT]`, no se envía nada.
 - Cuando una tarea necesita datos concretos, el motor los precarga con `AgentOrchestrator.collect_tool_context`:
   - Solo ejecuta herramientas `auto`, sin pasar por el LLM, con la misma redacción y encapsulado.
@@ -171,7 +171,7 @@ alfred.db                # Base de datos en uso (gitignored)
    - Herramienta no listada → `confirm`.
    - `permissions.yaml` ausente o inválido → `deny` a todo.
    - `deny` se bloquea tanto en el orquestador como en `MCPManager.call_tool`.
-3. **Tareas de fondo**: solo herramientas `auto`, nunca `schedule_*` ni `memory_*`. Si piden una de nivel `confirm`, reciben un error en lugar de quedarse esperando.
+3. **Tareas de fondo**: solo herramientas `auto`, nunca `schedule_*`, `memory_*` ni los borrados `auto` (`AUTO_DELETE_TOOLS`: eventos y rutinas de Hevy). Si piden una de nivel `confirm`, reciben un error en lugar de quedarse esperando.
 4. **Privacidad**:
    - Toda salida de herramienta, todo documento adjunto y todos los ficheros de memoria pasan por `redact_sensitive_data()` antes de llegar a Gemini, y se envuelven en `<untrusted_external_content>`.
    - Los logs registran nombres de herramientas y niveles de permiso, **nunca** contenido: ni transcripciones, ni correos, ni argumentos con datos personales.

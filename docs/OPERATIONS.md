@@ -77,3 +77,11 @@ Alfred permite el control total de su ciclo de vida directamente desde el chat p
 - **Síntoma**: `429 RESOURCE_EXHAUSTED` en el log. Si el mensaje incluye `generate_content_free_tier_requests` y "requests per day", la cuota diaria gratuita del modelo está agotada (20 peticiones/día en `gemini-2.5-flash`). Se reinicia a medianoche del Pacífico, las 09:00 en Madrid.
 - **Comportamiento**: `GeminiProvider` salta al siguiente modelo de la cadena (`LLM_MODEL` → `LLM_FALLBACK_MODEL` → `gemini-3.5-flash` → `gemini-2.5-flash` → `gemini-3.5-flash-lite` → `gemini-flash-lite-latest`) y aparta el modelo agotado hasta el reinicio de la cuota. Si fallan todos, el usuario recibe un aviso legible con la hora de reinicio, no el JSON del error.
 - **Solución**: comprueba que `LLM_FALLBACK_MODEL` sea distinto de `LLM_MODEL`; si no, el respaldo no sirve. Revisa el consumo en Google AI Studio. Si el uso diario supera el free tier de forma habitual, activa la facturación del proyecto.
+
+### E. Respuestas que parecen cortadas
+- **Síntoma**: un mensaje termina en "…:" o a media frase.
+- **Causas**:
+  - Si en el log aparece `Gemini (<modelo>) cortó la respuesta por 'MAX_TOKENS'` (o `SAFETY`, `RECITATION`…), el corte lo hizo el modelo.
+  - Si no aparece, el texto suele ser el anuncio de una acción que necesita confirmación. Desde ADR-012 ese anuncio va en el mismo mensaje que la tarjeta de botones.
+- **Ojo**: el texto que el modelo escribe junto a una llamada a herramienta `auto` no se envía; solo llega la respuesta final.
+

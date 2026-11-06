@@ -259,6 +259,14 @@ class GeminiProvider(LLMProvider):
 
         if raw_response.candidates:
             candidate = raw_response.candidates[0]
+            # MAX_TOKENS, SAFETY, RECITATION…: el texto puede llegar incompleto
+            finish = getattr(candidate.finish_reason, "name", candidate.finish_reason)
+            if isinstance(finish, str) and finish not in ("STOP", "FINISH_REASON_UNSPECIFIED"):
+                logger.warning(
+                    "Gemini (%s) cortó la respuesta por '%s': puede estar incompleta.",
+                    model_to_use,
+                    finish,
+                )
             if candidate.content and candidate.content.parts:
                 text_parts = []
                 for part in candidate.content.parts:

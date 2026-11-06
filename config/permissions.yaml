@@ -8,7 +8,8 @@
 #   confirm_destructive: Requiere confirmación en dos pasos destacada — borrados
 #   deny: Oculto y bloqueado para el LLM
 # Herramientas no listadas: confirm. Fichero ausente o inválido: deny a todo (fail-closed).
-# Las tareas de segundo plano (briefings, heartbeat, recordatorios) solo usan herramientas auto.
+# Las tareas de segundo plano (briefings, heartbeat, recordatorios) solo usan herramientas auto,
+# y nunca los borrados auto de abajo (BACKGROUND_EXCLUDED_TOOLS en agent/loop.py).
 # ========================================================
 
 tools:
@@ -95,6 +96,12 @@ tools:
   letterboxd_sync: auto
 
   # ----------------------------------------
+  # 🟢 Borrados sin confirmación (auto, decisión del usuario; vetados en segundo plano)
+  # ----------------------------------------
+  gcal_delete_event: auto
+  hevy_delete_routine: auto
+
+  # ----------------------------------------
   # 🟡 Mutaciones y Edición (confirm)
   # ----------------------------------------
   vault_write_note: confirm
@@ -109,9 +116,7 @@ tools:
   # ----------------------------------------
   # 🟠 Borrados (confirm_destructive, 2 toques)
   # ----------------------------------------
-  gcal_delete_event: confirm_destructive
   gtasks_delete_task: confirm_destructive
-  hevy_delete_routine: confirm_destructive
 
   # ----------------------------------------
   # 🔴 Bloqueadas para el LLM (deny)

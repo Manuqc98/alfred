@@ -68,9 +68,9 @@ def test_default_permissions_file():
         assert gate.get_level("hevy_regenerate_dashboards") == PermissionLevel.AUTO
         assert gate.get_level("hevy_create_routine") == PermissionLevel.AUTO
         assert gate.get_level("vault_write_note") == PermissionLevel.CONFIRM
-        # Borrados: doble confirmación
-        assert gate.get_level("hevy_delete_routine") == PermissionLevel.CONFIRM_DESTRUCTIVE
-        assert gate.get_level("gcal_delete_event") == PermissionLevel.CONFIRM_DESTRUCTIVE
+        # Borrados: eventos y rutinas sin confirmar (decisión del usuario); tareas, doble confirmación
+        assert gate.get_level("hevy_delete_routine") == PermissionLevel.AUTO
+        assert gate.get_level("gcal_delete_event") == PermissionLevel.AUTO
         assert gate.get_level("gtasks_delete_task") == PermissionLevel.CONFIRM_DESTRUCTIVE
         # Herramientas internas append-only / reversibles
         for name in (

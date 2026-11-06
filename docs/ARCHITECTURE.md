@@ -89,7 +89,7 @@ graph TD
 ### 3.2. Orquestador (`src/alfred/agent/loop.py`)
 - `process_user_message`: carga la ventana de historial (`MEMORY_WINDOW_SIZE`), la recorta para que empiece en un turno de usuario (`_trim_to_turn_boundary`), cierra llamadas huérfanas del turno anterior e invalida sus botones, y ejecuta `_run_tool_loop`.
 - `_run_tool_loop`: hasta `MAX_TOOL_ITERATIONS` iteraciones. `_execute_call` despacha a herramientas internas o MCP, enmascara (`redact_sensitive_data`), trunca (`MAX_TOOL_OUTPUT_CHARS`) y encapsula en `<untrusted_external_content>`.
-- `run_background_task`: contexto efímero (system + prompt), solo herramientas `auto` (sin `schedule_*` ni `memory_*`), nada persistido salvo el resultado final, que `record_proactive_message` añade a la sesión principal como par usuario/asistente. `[SILENT]` = no enviar nada.
+- `run_background_task`: contexto efímero (system + prompt), solo herramientas `auto` (sin `schedule_*`, `memory_*` ni los borrados de `AUTO_DELETE_TOOLS`), nada persistido salvo el resultado final, que `record_proactive_message` añade a la sesión principal como par usuario/asistente. `[SILENT]` = no enviar nada.
 - `collect_tool_context`: ejecuta herramientas `auto` sin LLM (con redacción y encapsulado) para que las tareas de fondo, como el heartbeat, reciban los datos en el prompt.
 - `consolidate_session`: antes de `/clear`, pasa la conversación al LLM con solo `memory_*` disponibles.
 

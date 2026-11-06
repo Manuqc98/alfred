@@ -32,9 +32,14 @@ SILENT_TOKEN = "[SILENT]"
 STEP_LIMIT_REPLY = "He completado las consultas pero alcancé el límite de pasos operativos."
 
 MEMORY_TOOLS: FrozenSet[str] = frozenset({"memory_add", "memory_replace", "memory_remove"})
+# Borrados que el usuario permite sin confirmar en la conversación, pero no a una tarea de
+# fondo: el heartbeat lee correo no confiable y nadie revisaría lo que borra.
+AUTO_DELETE_TOOLS: FrozenSet[str] = frozenset({"gcal_delete_event", "hevy_delete_routine"})
 # Herramientas que una tarea de fondo no debe usar por su cuenta (evita tareas que se
-# reprograman a sí mismas o que reescriben la memoria sin que el usuario esté presente).
-BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = MEMORY_TOOLS | {"schedule_create", "schedule_cancel"}
+# reprograman a sí mismas, que reescriben la memoria o que borran sin que el usuario esté presente).
+BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = (
+    MEMORY_TOOLS | AUTO_DELETE_TOOLS | {"schedule_create", "schedule_cancel"}
+)
 
 ProgressCallback = Callable[[str], Awaitable[None]]
 
@@ -229,8 +234,11 @@ class AgentOrchestrator:
         """
         blocks: List[str] = []
         for name, arguments in calls:
-            if self.permission_gate.get_level(name) != PermissionLevel.AUTO:
-                logger.warning("Precarga de contexto: '%s' no es AUTO, se omite.", name)
+            if (
+                self.permission_gate.get_level(name) != PermissionLevel.AUTO
+                or name in BACKGROUND_EXCLUDED_TOOLS
+            ):
+                logger.warning("Precarga de contexto: '%s' no está permitida, se omite.", name)
                 continue
             result = await self._execute_call(
                 ToolCall(id=f"prefetch_{name}", name=name, arguments=dict(arguments))

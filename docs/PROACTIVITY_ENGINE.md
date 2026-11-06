@@ -95,7 +95,7 @@ Cada hora (configurable) dentro del horario despierto, Alfred revisa la checklis
 
 `AgentOrchestrator.run_background_task`:
 - Contexto efímero (system prompt con memoria + prompt de la tarea); no arrastra historial de días anteriores.
-- Solo herramientas `auto`, sin `schedule_*` ni `memory_*`; las de nivel 🟡/🟠 devuelven error.
+- Solo herramientas `auto`, sin `schedule_*`, `memory_*` ni borrados (`gcal_delete_event`, `hevy_delete_routine`); las de nivel 🟡/🟠 devuelven error.
 - El texto final se guarda en la sesión principal como `[Mensaje automático de Alfred — <título>]` + respuesta, de modo que puedes contestar ("¿y lo de las 10?") con contexto. Si en ese momento hay una confirmación pendiente, no se toca el historial.
 
 ---

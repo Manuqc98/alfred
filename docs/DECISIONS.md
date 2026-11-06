@@ -95,7 +95,7 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
 
 ## ADR-009: Modelo de Permisos "Capturar sin Fricción, Borrar con Doble Confirmación"
 
-- **Estado**: Aceptado (sustituye la clasificación anterior de `permissions.yaml`).
+- **Estado**: Aceptado (sustituye la clasificación anterior de `permissions.yaml`). Los borrados de eventos y rutinas los modifica ADR-012.
 - **Contexto**: El YAML real dejaba en `auto` borrados de eventos, tareas y rutinas, mientras que guardar una idea en el vault exigía un botón. La acción más frecuente tenía más fricción que la más peligrosa, y el flujo `confirm_destructive` no lo usaba ninguna herramienta.
 - **Decisión**: `gcal_delete_event`, `gtasks_delete_task` y `hevy_delete_routine` pasan a `confirm_destructive`. Crear/editar eventos y tareas sigue `auto`. Se añade `vault_append` (`auto`, append-only, limitado al inbox y a las notas de captura); `vault_write_note` (sobrescribe) sigue en `confirm`.
 - **Consecuencias**: Captura en ~2 s sin botones; los borrados vuelven a requerir dos toques; la documentación de seguridad refleja el YAML real.
@@ -117,3 +117,18 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
 - **Contexto**: Alfred solo recordaba una ventana de 50 mensajes y `/clear` lo olvidaba todo. Datos del perfil del usuario estaban codificados en el system prompt del repositorio.
 - **Decisión**: `USER.md` y `MEMORY.md` (y `HEARTBEAT.md`) en `ALFRED_VAULT_DIR`, editables desde Obsidian, inyectados (redactados) en cada prompt, con límite de tamaño que obliga a consolidar. Herramientas `memory_add/replace/remove`, consolidación automática antes de `/clear` y búsqueda FTS5 sobre todo el historial (`conversation_search`). Se descartó una base vectorial/Mem0 por complejidad frente al tamaño del caso de uso.
 - **Consecuencias**: Memoria transparente y auditable por el usuario; los datos personales salen del repositorio.
+
+---
+
+## ADR-012: Borrar Eventos y Rutinas sin Confirmación, solo en la Conversación
+
+- **Estado**: Aceptado (modifica ADR-009).
+- **Contexto**: Reorganizar la semana (borrar entrenos del calendario, sustituir rutinas de Hevy) pedía dos toques por cada borrado. Si el modelo pedía varios borrados a la vez, solo se confirmaba el primero y el resto fallaban con "requiere confirmación independiente". Además, el texto con el que anunciaba la acción ("Eliminaré estos eventos:") llegaba suelto y parecía una respuesta cortada.
+- **Decisión**:
+  - `gcal_delete_event` y `hevy_delete_routine` pasan a `auto` por decisión del usuario. `gtasks_delete_task` sigue en `confirm_destructive`.
+  - Las tareas de fondo no las reciben (`AUTO_DELETE_TOOLS` dentro de `BACKGROUND_EXCLUDED_TOOLS`), porque el heartbeat lee correo no confiable y nadie revisaría lo borrado.
+  - El system prompt limita los borrados a peticiones expresas del usuario.
+  - El anuncio previo a una confirmación se envía en el mismo mensaje que la tarjeta.
+- **Alternativas descartadas**: Confirmar una sola vez varios borrados agrupados: más código para un caso que el usuario no quiere confirmar.
+- **Consecuencias**: Reorganizar la agenda y las rutinas no requiere botones. Riesgo aceptado: un contenido malicioso leído a petición del usuario podría inducir un borrado sin confirmación.
+

@@ -146,6 +146,30 @@ async def test_gemini_generate_mocked():
     assert response.usage.total_tokens == 165
 
 
+@pytest.mark.asyncio
+async def test_gemini_logs_truncated_responses(caplog):
+    """Una respuesta cortada por el modelo (p. ej. MAX_TOKENS) queda registrada en el log."""
+    from google.genai import types
+
+    provider = GeminiProvider(api_key="fake_key", model_name="gemini-2.5-flash")
+    part = MagicMock()
+    part.text = "Respuesta a medi"
+    part.function_call = None
+    candidate = MagicMock()
+    candidate.content.parts = [part]
+    candidate.finish_reason = types.FinishReason.MAX_TOKENS
+    raw = MagicMock()
+    raw.candidates = [candidate]
+    provider._client.aio.models.generate_content = AsyncMock(return_value=raw)
+
+    with caplog.at_level("WARNING", logger="alfred.llm.gemini"):
+        response = await provider.generate(messages=[Message.user("hola")])
+
+    assert response.content == "Respuesta a medi"
+    assert "MAX_TOKENS" in caplog.text
+    assert "Respuesta a medi" not in caplog.text  # Nunca el contenido
+
+
 def test_factory_gemini_valid():
     """La factoría inicializa GeminiProvider cuando se configuran las variables adecuadas."""
     settings = Settings(

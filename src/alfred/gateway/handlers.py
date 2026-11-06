@@ -42,6 +42,8 @@ START_TIME = time.time()
 
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024  # Límite de descarga de la Bot API
 PLAIN_TEXT_SUFFIXES = {".txt", ".md", ".csv", ".json", ".log", ".yaml", ".yml"}
+# Más largo que esto, el texto previo a una confirmación se envía aparte (límite de 4096)
+MAX_APPROVAL_INTRO_CHARS = 2000
 _URL_ONLY = re.compile(r"^\s*(https?://\S+)\s*$")
 
 LINK_PROMPT = (
@@ -219,9 +221,9 @@ async def _deliver_result(update: Update, result: ProcessResult) -> None:
     """Envía la respuesta del orquestador y, si procede, el teclado de confirmación."""
     footer = _memory_footer(result)
     if result.requires_approval:
-        if result.text:
-            await send_safe_reply(update, result.text + footer)
-        await dispatch_approval_request(update, result.pending_action)
+        await dispatch_approval_request(
+            update, result.pending_action, intro=(result.text or "") + footer
+        )
     else:
         await send_safe_reply(update, (result.text or "Entendido.") + footer)
 
@@ -652,11 +654,20 @@ async def leer_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await send_safe_reply(update, f"📚 **Pendientes de leer** ({len(items)})\n\n{listing}")
 
 
-async def dispatch_approval_request(update: Update, action) -> None:
-    """Genera el mensaje interactivo con inline keyboard para solicitar confirmación."""
+async def dispatch_approval_request(update: Update, action, intro: str = "") -> None:
+    """Genera el mensaje interactivo con inline keyboard para solicitar confirmación.
+
+    `intro` es el texto con el que el modelo anuncia la acción ("Eliminaré estos eventos:").
+    Va en el mismo mensaje que la tarjeta: enviado aparte parece una respuesta cortada.
+    """
     msg = update.effective_message
     if not msg or not hasattr(msg, "reply_text"):
         return
+
+    intro = intro.strip()
+    if len(intro) > MAX_APPROVAL_INTRO_CHARS:
+        await send_safe_reply(update, intro)
+        intro = ""
 
     call = action.tool_call
     args_str = json.dumps(call.arguments, indent=2, ensure_ascii=False)
@@ -694,11 +705,19 @@ async def dispatch_approval_request(update: Update, action) -> None:
             ]
         ]
 
-    await msg.reply_text(
-        prompt_text,
-        parse_mode=ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup(keyboard),
-    )
+    markup = InlineKeyboardMarkup(keyboard)
+    if intro:
+        try:
+            await msg.reply_text(
+                f"{markdown_to_telegram_html(intro)}\n\n{prompt_text}",
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+            )
+            return
+        except BadRequest as e:
+            logger.warning("Introducción de la confirmación no válida en HTML (%s).", e)
+            await send_safe_reply(update, intro)
+    await msg.reply_text(prompt_text, parse_mode=ParseMode.HTML, reply_markup=markup)
 
 
 async def text_message_handler(

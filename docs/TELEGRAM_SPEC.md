@@ -95,11 +95,11 @@ Ejemplo al pedir que cree o reescriba una nota completa:
 ```
 
 #### 🟠 Flujo 2: Borrados (`confirm_destructive`)
-Para borrar eventos (`gcal_delete_event`), tareas (`gtasks_delete_task`) o rutinas (`hevy_delete_routine`) se exige confirmación en dos pasos:
+Para borrar tareas (`gtasks_delete_task`) se exige confirmación en dos pasos. Los eventos (`gcal_delete_event`) y las rutinas de Hevy (`hevy_delete_routine`) se borran sin confirmación cuando el usuario lo pide en el chat.
 ```text
 🚨 ATENCIÓN: SOLICITUD DE ACCIÓN DESTRUCTIVA
-• Herramienta: gcal_delete_event
-• Parámetros: {"event_id": "..."}
+• Herramienta: gtasks_delete_task
+• Parámetros: {"task_id": "..."}
 
 ⚠️ Esta acción eliminará datos de forma permanente e irreversible.
 [ 🗑️ Proceder al borrado ]  [ ❌ Cancelar ]

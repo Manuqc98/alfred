@@ -128,7 +128,7 @@ Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cere
 - `hevy_regenerate_dashboards()` *(Nueva)*: 🟢 Regeneración manual inmediata de dashboards Markdown en Obsidian y puesta a cero del contador.
 - `hevy_sync(limit)` / `hevy_sync_csv(csv_path)`: 🟢 Sincronizaciones completas directas.
 - `hevy_create_routine(...)`: 🟢 Crea una nueva plantilla de entrenamiento.
-- `hevy_delete_routine(routine_id)`: 🟠 **Borrado destructivo** (requiere doble confirmación con nombre de rutina y ejercicios).
+- `hevy_delete_routine(routine_id)`: 🟢 Borra una rutina sin confirmación, solo en la conversación (vetada en tareas de fondo).
 
 ### 4.3. Agenda y Tareas (`gcal_*`, `gtasks_*`)
 - `gcal_status()`: 🟢 Comprueba la validez del token OAuth2 de Google Calendar y Tasks.
@@ -138,7 +138,8 @@ Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cere
 - `gtasks_list_tasks(tasklist_id='@default', show_completed=False, max_results=20)`: 🟢 Lista tareas activas o completadas en Google Tasks (visibles en Google Calendar).
 - `gtasks_create_task(title, notes=None, due=None, tasklist_id='@default')`: 🟢 Crea una nueva tarea en Google Tasks con fecha límite opcional.
 - `gtasks_update_task(task_id, title=None, notes=None, status=None, due=None, tasklist_id='@default')`: 🟢 Actualiza o completa una tarea en Google Tasks.
-- `gcal_delete_event(event_id)` / `gtasks_delete_task(task_id)`: 🟠 **Borrado** (doble confirmación).
+- `gcal_delete_event(event_id)`: 🟢 Borra un evento sin confirmación, solo en la conversación (vetada en tareas de fondo).
+- `gtasks_delete_task(task_id)`: 🟠 **Borrado** (doble confirmación).
 
 ### 4.3b. Correo (Gmail, solo lectura)
 Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAuth de Google Calendar con el scope `gmail.readonly`.

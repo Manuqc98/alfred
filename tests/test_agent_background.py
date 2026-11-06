@@ -168,12 +168,14 @@ async def test_background_task_is_ephemeral_auto_only_and_delivered(settings):
         ToolSpec(name="gcal_list_events", description="", parameters={}),
         ToolSpec(name="vault_write_note", description="", parameters={}),
         ToolSpec(name="schedule_create", description="", parameters={}),
+        ToolSpec(name="gcal_delete_event", description="", parameters={}),
     ]
     mcp.call_tool = AsyncMock(return_value="eventos")
     levels = {
         "gcal_list_events": PermissionLevel.AUTO,
         "vault_write_note": PermissionLevel.CONFIRM,
         "schedule_create": PermissionLevel.AUTO,
+        "gcal_delete_event": PermissionLevel.AUTO,
     }
     provider = ScriptedProvider(
         [
@@ -181,6 +183,7 @@ async def test_background_task_is_ephemeral_auto_only_and_delivered(settings):
                 tool_calls=[
                     ToolCall(id="a", name="gcal_list_events"),
                     ToolCall(id="b", name="vault_write_note"),
+                    ToolCall(id="c", name="gcal_delete_event", arguments={"event_id": "x"}),
                 ]
             ),
             LLMResponse(content="Hoy tienes 2 reuniones."),
@@ -198,11 +201,12 @@ async def test_background_task_is_ephemeral_auto_only_and_delivered(settings):
 
     assert text == "Hoy tienes 2 reuniones."
     offered = {t.name for t in provider.calls[0]["tools"]}
-    assert offered == {"gcal_list_events"}  # Ni confirm ni schedule_* en segundo plano
+    # Ni confirm, ni schedule_*, ni borrados (aunque sean auto) en segundo plano
+    assert offered == {"gcal_list_events"}
     assert len(provider.calls[0]["messages"]) == 2  # Sin historial
     mcp.call_tool.assert_awaited_once_with("gcal_list_events", {})
-    blocked = provider.calls[1]["messages"][-1].tool_results[1]
-    assert blocked.is_error
+    blocked = provider.calls[1]["messages"][-1].tool_results[1:]
+    assert all(r.is_error for r in blocked)
 
     main = await get_recent_messages(settings.database_path, session_id="main")
     assert [m.role for m in main] == [Role.USER, Role.ASSISTANT, Role.USER, Role.ASSISTANT]

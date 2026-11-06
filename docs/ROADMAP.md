@@ -73,7 +73,7 @@ flowchart LR
 - [x] Implementar el **Permission Gate**:
   - [x] Clasificación estricta (🟢 `auto`, 🟡 `confirm`, 🟠 `confirm_destructive`, 🔴 `deny`).
   - [x] Interceptación y renderizado de teclados inline en Telegram con los argumentos reales.
-  - [x] Flujo de doble confirmación destacada para acciones destructivas (hoy: `gcal_delete_event`, `gtasks_delete_task`, `hevy_delete_routine`; `obsidian_delete_file` está denegada).
+  - [x] Flujo de doble confirmación destacada para acciones destructivas (hoy: `gtasks_delete_task`; eventos y rutinas se borran sin confirmación desde ADR-012; `obsidian_delete_file` está denegada).
 - [x] Defensas contra Prompt Injection (encapsulación XML `<untrusted_external_content>`, validación canónica de rutas en Vault y tests de red-team).
 - **Criterio de éxito:** Alfred consulta datos reales de tus herramientas y exige confirmación explícita antes de sobrescribir notas o borrar datos (modelo de permisos revisado en la Fase 6, ver ADR-009).
 
