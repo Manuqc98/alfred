@@ -11,7 +11,7 @@ from telegram.constants import ParseMode
 
 from alfred.config import Settings
 from alfred.memory.db import get_state, init_db
-from alfred.memory.schedules import get_job, list_jobs
+from alfred.memory.schedules import add_job, get_job, list_jobs
 from alfred.proactivity.engine import (
     HEARTBEAT_SOURCES,
     ProactivityEngine,
@@ -82,7 +82,7 @@ async def test_start_seeds_system_jobs_once(mock_app, settings):
 
     jobs = await list_jobs(settings.database_path)
     keys = {j.system_key for j in jobs}
-    assert {"morning_briefing", "evening_review", "weekly_finance", "weekly_review"} <= keys
+    assert keys == {"morning_briefing", "weekly_finance", "weekly_review"}
 
     scheduler_ids = {j.id for j in engine.scheduler.get_jobs()}
     assert "heartbeat" in scheduler_ids
@@ -103,6 +103,31 @@ async def test_start_seeds_system_jobs_once(mock_app, settings):
     assert len(await list_jobs(settings.database_path, enabled_only=False)) == len(jobs)
     assert engine2.get_next_run(f"job:{briefing.id}") is None
     engine2.stop()
+
+
+@pytest.mark.asyncio
+async def test_start_disables_retired_system_jobs(mock_app, settings):
+    """Una tarea de sistema que ya no está en SYSTEM_JOBS se desactiva y no se programa."""
+    retired = await add_job(
+        settings.database_path,
+        "Evening Review",
+        "cron",
+        "30 21 * * *",
+        prompt="Resumen del día",
+        system_key="evening_review",
+    )
+    user_job = await add_job(
+        settings.database_path, "Regar", "cron", "0 20 * * *", message="Riega las plantas"
+    )
+
+    engine = ProactivityEngine(mock_app, settings)
+    await engine.start()
+
+    stored = await get_job(settings.database_path, retired.id)
+    assert stored is not None and not stored.enabled
+    assert engine.get_next_run(f"job:{retired.id}") is None
+    assert engine.get_next_run(f"job:{user_job.id}") is not None
+    engine.stop()
 
 
 @pytest.mark.asyncio

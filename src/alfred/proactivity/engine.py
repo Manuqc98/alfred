@@ -33,7 +33,6 @@ from alfred.memory.schedules import (
     system_job_exists,
 )
 from alfred.proactivity.prompts import (
-    EVENING_REVIEW_PROMPT,
     HEARTBEAT_PROMPT,
     HEVY_WORKOUT_PROMPT,
     MORNING_BRIEFING_PROMPT,
@@ -43,10 +42,10 @@ from alfred.proactivity.prompts import (
 
 logger = logging.getLogger("alfred.proactivity.engine")
 
-# Tareas de sistema sembradas como filas editables/cancelables la primera vez que arranca Alfred
+# Tareas de sistema sembradas como filas editables/cancelables la primera vez que arranca Alfred.
+# Quitar una de aquí la desactiva en el siguiente arranque (ver _seed_system_jobs)
 SYSTEM_JOBS: List[Tuple[str, str, str, str]] = [
     ("morning_briefing", "Morning Briefing", "0 8 * * *", MORNING_BRIEFING_PROMPT),
-    ("evening_review", "Evening Review", "30 21 * * *", EVENING_REVIEW_PROMPT),
     ("weekly_finance", "Resumen Financiero Semanal", "0 10 * * sat", WEEKLY_FINANCE_PROMPT),
     ("weekly_review", "Revisión Semanal", "0 19 * * sun", WEEKLY_REVIEW_PROMPT),
 ]
@@ -164,6 +163,13 @@ class ProactivityEngine:
             if not await system_job_exists(self.db_path, key):
                 await add_job(self.db_path, title, "cron", cron, prompt=prompt, system_key=key)
                 logger.info("Tarea de sistema sembrada: %s (%s).", title, cron)
+
+        # Las tareas de sistema retiradas del código no deben seguir ejecutándose desde su fila
+        active_keys = {key for key, *_ in SYSTEM_JOBS}
+        for job in await list_jobs(self.db_path):
+            if job.system_key and job.system_key not in active_keys:
+                await set_job_enabled(self.db_path, job.id, False)
+                logger.info("Tarea de sistema retirada: %s.", job.title)
 
     def _register(self, job: ScheduledJob) -> None:
         trigger: Any

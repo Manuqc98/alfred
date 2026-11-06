@@ -104,6 +104,7 @@ flowchart LR
   - Desglose por posición y rendimiento.
 - [x] Implementar la *Evening Review* (21:30):
   - Cierre de jornada y primer evento del día siguiente.
+  - Retirada después: el usuario solo quiere el briefing matutino.
 - **Criterio de éxito:** Alfred ejecuta su planificador autónomo en segundo plano y te envía el resumen matutino y el resumen financiero semanal completo sin intervención manual.
 
 ---

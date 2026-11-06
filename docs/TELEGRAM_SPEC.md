@@ -119,7 +119,7 @@ Si ignoras un botón y escribes otra cosa, la acción se cancela y el botón que
 
 Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 
-1. **Morning Briefing** (08:00), **Evening Review** (21:30), **Resumen Financiero** (sábado 10:00) y **Revisión Semanal** (domingo 19:00): tareas de sistema editables/cancelables con `/reminders`.
+1. **Morning Briefing** (08:00), **Resumen Financiero** (sábado 10:00) y **Revisión Semanal** (domingo 19:00): tareas de sistema editables/cancelables con `/reminders`.
 2. **Recordatorios** que pides por chat, con botones `[✅ Hecho] [⏰ +1h] [🌅 Mañana]`.
 3. **Heartbeat** horario en horario despierto: solo escribe si hay algo accionable (checklist editable `HEARTBEAT.md`).
 4. **Vigilante post-entreno** (18:00–22:00): al detectar un entreno nuevo en Hevy lo sincroniza y te resume volumen y PRs.

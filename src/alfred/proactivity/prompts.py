@@ -10,12 +10,6 @@ MORNING_BRIEFING_PROMPT = (
     "Si alguna fuente no está disponible, indícalo en una línea y continúa con el resto."
 )
 
-EVENING_REVIEW_PROMPT = (
-    "Genera el Evening Review de cierre de jornada. "
-    "Revisa los compromisos de hoy y consulta en Google Calendar el primer evento de mañana. "
-    "Presenta un balance conciso para dejar la jornada cerrada y el día de mañana enfocado."
-)
-
 WEEKLY_FINANCE_PROMPT = (
     "Genera el Resumen Financiero Semanal. "
     "Consulta con finance_get_summary y finance_list_positions el valor neto total, las posiciones "

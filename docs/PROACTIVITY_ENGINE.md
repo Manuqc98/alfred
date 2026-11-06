@@ -8,7 +8,7 @@ Alfred no solo responde: te escribe cuando hay algo útil que decir, recuerda lo
 
 | Pieza | Disparador | ¿Usa LLM? | Persistencia |
 |---|---|---|---|
-| Tareas de sistema (briefing, evening review, finanzas, revisión semanal) | Crontab sembrado en `scheduled_jobs` | Sí (`run_background_task`) | Fila con `system_key`; cancelable con `/reminders` |
+| Tareas de sistema (briefing, finanzas, revisión semanal) | Crontab sembrado en `scheduled_jobs` | Sí (`run_background_task`) | Fila con `system_key`; cancelable con `/reminders` |
 | Recordatorios del usuario (`message`) | Fecha ISO o crontab | No | `scheduled_jobs` |
 | Tareas del usuario (`prompt`) | Fecha ISO o crontab | Sí | `scheduled_jobs` |
 | Heartbeat | Cada `HEARTBEAT_INTERVAL_MINUTES` en `[HEARTBEAT_START_HOUR, HEARTBEAT_END_HOUR)` | Sí (modelo ligero si existe) | Últimos 3 avisos en `kv_state` |
@@ -43,11 +43,12 @@ sequenceDiagram
 | `system_key` | Cuándo | Contenido |
 |---|---|---|
 | `morning_briefing` | `0 8 * * *` | Eventos de hoy, tareas pendientes/vencidas, correos sin leer de la bandeja principal, notas del inbox. También bajo demanda con `/briefing`. |
-| `evening_review` | `30 21 * * *` | Balance del día y primer evento de mañana. |
 | `weekly_finance` | `0 10 * * sat` | Valor neto, posiciones y rentabilidad frente a cost basis. |
 | `weekly_review` | `0 19 * * sun` | Entrenos de la semana, agenda destacada, tareas y notas nuevas; 3 focos para la siguiente. |
 
 Los prompts están en `proactivity/prompts.py`. Se siembran **una sola vez**: si cancelas una desde `/reminders`, no reaparece al reiniciar. Se omiten mientras Alfred hiberna (`/sleep`).
+
+Una tarea que se quita de `SYSTEM_JOBS` se desactiva en el siguiente arranque, aunque su fila siga en `scheduled_jobs`. Así se retiró el `evening_review` (21:30).
 
 ---
 

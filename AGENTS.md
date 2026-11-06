@@ -152,6 +152,7 @@ alfred.db                # Base de datos en uso (gitignored)
 1. Prompt autocontenido en `proactivity/prompts.py`.
 2. Entrada en `SYSTEM_JOBS` de `proactivity/engine.py`, con `system_key` único y crontab de 5 campos.
 3. Se siembra **una sola vez** en `scheduled_jobs` al arrancar. Un `system_key` nuevo se siembra en el siguiente reinicio, pero cambiar el crontab de uno existente **no** actualiza la fila ya guardada: hay que hacer una migración o editar la base de datos.
+   - Para retirar una tarea basta con quitarla de `SYSTEM_JOBS`: al arrancar se desactiva su fila.
 4. Documéntala en `docs/PROACTIVITY_ENGINE.md` §2.
 
 ### Añadir una variable de configuración
