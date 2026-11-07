@@ -121,7 +121,7 @@ La redacción se aplica a: salidas de herramientas (internas y MCP), documentos 
 
 **Modo `/pensar` (Antigravity, ADR-015):**
 - El prompt (perfil, conversación reciente y dossier, ya enmascarados) llega a Google a través de la sesión de Antigravity del usuario. Se rige por las condiciones de su plan de consumo, no por las del API de pago.
-- agy corre sin `--dangerously-skip-permissions`, con `--sandbox`, desde una carpeta vacía y sin las variables del `.env`. En modo headless deniega terminal, lectura de ficheros y MCP. Una inyección en un correo citado en el dossier no puede ejecutar comandos ni llamar a herramientas; como mucho, lanzar búsquedas web de Google.
+- agy corre sin `--dangerously-skip-permissions`, con `--sandbox`, desde una carpeta vacía y sin las variables del `.env`. En modo headless deniega terminal, lectura de ficheros y MCP. Una inyección en un correo citado en el dossier no puede ejecutar comandos ni llamar a herramientas; como mucho, lanzar búsquedas web de Google, que el prompt permite a Argon para datos actuales.
 - Si la configuración de agy auto-aprueba herramientas (`permissions.allow`), Alfred no lo usa y responde con la API.
 - Solo a petición del usuario: ninguna tarea programada usa agy.
 

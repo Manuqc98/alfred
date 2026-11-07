@@ -182,11 +182,15 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 
 No es un servidor MCP ni una herramienta del LLM: es un segundo modelo al que Alfred consulta cuando el usuario escribe `/pensar <pregunta>` (`agent/deep_think.py`, ADR-015).
 
-1. **Dossier**: Flash-Lite, con las lecturas de `DEEP_GATHER_TOOLS` (vault, Hevy, agenda, tareas, Gmail, finanzas, libros, cine, web y conversaciones), reúne los datos que pide la pregunta. Pasa por el Permission Gate y la redacción de siempre. Si no hace falta nada, responde `[SILENT]`.
+1. **Dossier**: Flash-Lite, con las lecturas de `DEEP_GATHER_TOOLS` (vault, Hevy, agenda, tareas, Gmail, finanzas, libros, cine, web y conversaciones), busca lo que pide la pregunta.
+   - Si alude a algo anterior, lo busca a la vez en conversaciones pasadas, el vault y el correo.
+   - Alfred lee **completos** (hasta 30.000 caracteres, `max_chars` y límite de salida ampliados) los 2 hilos de correo más relevantes: los que abrió el modelo, cortados a 8.000 por la herramienta, o si no, los primeros que encontró `gmail_search`. Lo hace sin LLM (`collect_tool_context`) y los pone al principio del dossier.
+   - Pasa por el Permission Gate y la redacción de siempre.
+   - El dossier son los **resultados de las herramientas tal cual** (`AgentOrchestrator.run_research`), hasta 60.000 caracteres; si el prompt no cabe en el argumento de agy (120 KB), el dossier se recorta en vez de pasar a la API. No se pide un resumen al modelo pequeño: pierde detalles y, en noviembre de 2026, cerró con `[SILENT]` tras leer el correo correcto y el dossier se perdió.
 2. **Respuesta**: `AntigravityClient` (`llm/antigravity.py`) lanza `agy -p <prompt> --model DEEP_THINK_MODEL --output-format json --sandbox --disable-slash-commands`:
    - Desde una carpeta temporal vacía que se borra al terminar.
    - Con un entorno mínimo (`HOME`, `PATH`, idioma y XDG): sin las variables del `.env` de Alfred.
-   - **Nunca** con `--dangerously-skip-permissions`. En modo headless agy deniega la terminal, la lectura de ficheros fuera de la carpeta y las herramientas MCP (incluidos `segundo-cerebro`, `mcp-obsidian` y `markitdown`, que el usuario tiene configurados en agy). Solo queda la búsqueda web de Google.
+   - **Nunca** con `--dangerously-skip-permissions`. En modo headless agy deniega la terminal, la lectura de ficheros fuera de la carpeta y las herramientas MCP (incluidos `segundo-cerebro`, `mcp-obsidian` y `markitdown`, que el usuario tiene configurados en agy). Solo queda la búsqueda web de Google, que el prompt permite a Argon para datos actuales (estadísticas, resultados, precios).
    - Si `~/.gemini/antigravity-cli/settings.json` tiene reglas `permissions.allow` (o no se puede leer), no se usa agy.
 3. **Respaldo**: si agy no está, falla, se pasa de `DEEP_THINK_TIMEOUT_SECONDS`, devuelve una respuesta vacía o el prompt supera 120 KB, responde la API de Gemini (`LLM_MODEL`) con el mismo prompt y sin herramientas.
 

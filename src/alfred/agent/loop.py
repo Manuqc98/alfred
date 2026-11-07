@@ -137,6 +137,8 @@ class ProcessResult:
     text: Optional[str] = None
     pending_action: Optional[PendingAction] = None
     executed_calls: List[ToolCall] = field(default_factory=list)
+    # Resultados (ya enmascarados y encapsulados) de las herramientas ejecutadas en el turno
+    tool_results: List[ToolResult] = field(default_factory=list)
 
     @property
     def requires_approval(self) -> bool:
@@ -263,7 +265,9 @@ class AgentOrchestrator:
             is_error=True,
         )
 
-    async def _execute_call(self, call: ToolCall, authorized: bool = False) -> ToolResult:
+    async def _execute_call(
+        self, call: ToolCall, authorized: bool = False, max_output_chars: Optional[int] = None
+    ) -> ToolResult:
         """Ejecuta una herramienta (interna o MCP), enmascara, trunca y encapsula su salida."""
         is_error = False
         try:
@@ -281,7 +285,9 @@ class AgentOrchestrator:
 
         # S6: Enmascarar datos financieros y personales sensibles
         # B3: Truncar salidas gigantes para no saturar tokens
-        body = _truncate_output(self.redact(raw_output), self.settings.max_tool_output_chars)
+        body = _truncate_output(
+            self.redact(raw_output), max_output_chars or self.settings.max_tool_output_chars
+        )
         extra = ' user_authorized="true"' if authorized else ""
         return ToolResult(
             call_id=call.id,
@@ -303,7 +309,11 @@ class AgentOrchestrator:
         except Exception as err:
             logger.warning("No se pudo registrar el consumo del LLM: %s", err)
 
-    async def collect_tool_context(self, calls: Sequence[Tuple[str, Dict[str, Any]]]) -> str:
+    async def collect_tool_context(
+        self,
+        calls: Sequence[Tuple[str, Dict[str, Any]]],
+        max_output_chars: Optional[int] = None,
+    ) -> str:
         """Ejecuta herramientas AUTO sin pasar por el LLM y devuelve sus salidas ya enmascaradas.
 
         Lo usan las tareas de fondo para entregar los datos en el prompt en vez de confiar
@@ -318,7 +328,8 @@ class AgentOrchestrator:
                 logger.warning("Precarga de contexto: '%s' no está permitida, se omite.", name)
                 continue
             result = await self._execute_call(
-                ToolCall(id=f"prefetch_{name}", name=name, arguments=dict(arguments))
+                ToolCall(id=f"prefetch_{name}", name=name, arguments=dict(arguments)),
+                max_output_chars=max_output_chars,
             )
             blocks.append(result.content)
         return "\n\n".join(blocks)
@@ -377,6 +388,7 @@ class AgentOrchestrator:
         options = GenerateOptions(temperature=self.settings.llm_temperature)
         offered = {t.name for t in available_tools}
         executed: List[ToolCall] = []
+        gathered: List[ToolResult] = []
         messages_to_send = _stamp_current_time(
             messages_to_send, current_time_note(self.settings.timezone)
         )
@@ -404,7 +416,9 @@ class AgentOrchestrator:
                         Message.assistant(text=reply_text, provider_meta=response.provider_meta),
                         session_id=session_id,
                     )
-                return ProcessResult(text=reply_text, executed_calls=executed)
+                return ProcessResult(
+                    text=reply_text, executed_calls=executed, tool_results=gathered
+                )
 
             logger.info("El LLM solicitó %d llamadas a herramientas.", len(response.tool_calls))
             assistant_msg = Message.assistant(
@@ -451,6 +465,7 @@ class AgentOrchestrator:
                         text=response.content,
                         pending_action=action,
                         executed_calls=executed,
+                        tool_results=gathered,
                     )
 
                 # 🟢 AUTO: ejecución autónoma
@@ -463,6 +478,7 @@ class AgentOrchestrator:
                 executed.append(call)
 
             # Inyectar resultados de herramientas para la siguiente iteración
+            gathered.extend(tool_results)
             tool_msg = Message.tool(tool_results)
             if persist:
                 await save_message(self.db_path, tool_msg, session_id=session_id)
@@ -471,12 +487,12 @@ class AgentOrchestrator:
         # Si supera el número de iteraciones máximas:
         logger.warning("Límite de %d iteraciones alcanzado.", self.max_tool_iterations)
         if not interactive:
-            return ProcessResult(text=None, executed_calls=executed)
+            return ProcessResult(text=None, executed_calls=executed, tool_results=gathered)
         if persist:
             await save_message(
                 self.db_path, Message.assistant(text=STEP_LIMIT_REPLY), session_id=session_id
             )
-        return ProcessResult(text=STEP_LIMIT_REPLY, executed_calls=executed)
+        return ProcessResult(text=STEP_LIMIT_REPLY, executed_calls=executed, tool_results=gathered)
 
     async def execute_approved_action(
         self, action: PendingAction, progress: Optional[ProgressCallback] = None
@@ -578,6 +594,31 @@ class AgentOrchestrator:
         `deliver_session_id`, la respuesta se añade a esa conversación para que el usuario
         pueda contestarla con contexto.
         """
+        result = await self.run_research(
+            prompt, tone=tone, title=title, light=light, include_tools=include_tools
+        )
+        text = (result.text or "").strip()
+        if not text or SILENT_TOKEN in text:
+            logger.info("Tarea de fondo '%s' sin nada que comunicar.", title)
+            return None
+        if deliver_session_id:
+            await self.record_proactive_message(deliver_session_id, title, text)
+        return text
+
+    async def run_research(
+        self,
+        prompt: str,
+        *,
+        tone: Optional[str] = None,
+        title: str = "Tarea programada",
+        light: bool = False,
+        include_tools: Optional[FrozenSet[str]] = None,
+    ) -> ProcessResult:
+        """Bucle de fondo (sin historial, solo AUTO) que devuelve también los resultados de herramientas.
+
+        `/pensar` lo usa para pasar a otro modelo los datos consultados tal cual, sin depender
+        de que el modelo pequeño los resuma.
+        """
         active_tone = self._resolve_tone(tone)
         tools = self._available_tools(
             only_auto=True,
@@ -586,8 +627,7 @@ class AgentOrchestrator:
         )
         messages = [Message.system(self._system_prompt(active_tone)), Message.user(prompt)]
         llm = self.light_provider if (light and self.light_provider) else self.provider
-
-        result = await self._run_tool_loop(
+        return await self._run_tool_loop(
             messages_to_send=messages,
             available_tools=tools,
             session_id="background",
@@ -597,13 +637,6 @@ class AgentOrchestrator:
             provider=llm,
             task=title,
         )
-        text = (result.text or "").strip()
-        if not text or SILENT_TOKEN in text:
-            logger.info("Tarea de fondo '%s' sin nada que comunicar.", title)
-            return None
-        if deliver_session_id:
-            await self.record_proactive_message(deliver_session_id, title, text)
-        return text
 
     async def record_proactive_message(self, session_id: str, title: str, text: str) -> None:
         """Añade un mensaje proactivo a la conversación principal como par usuario/asistente."""

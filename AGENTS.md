@@ -125,7 +125,7 @@ alfred.db                # Base de datos en uso (gitignored)
 ### `/pensar` (modo «piensa a fondo», ADR-015)
 - El handler responde al momento y lanza `DeepThinker.think` como tarea de la `Application`, así el chat no se bloquea. Solo se procesa una pregunta a la vez.
 - `DeepThinker.think` trabaja en tres pasos:
-  1. Prepara un dossier con `run_background_task` y las lecturas de `DEEP_GATHER_TOOLS`.
+  1. Busca con `run_research` y las lecturas de `DEEP_GATHER_TOOLS`. El dossier son los resultados de las herramientas tal cual, no un resumen del modelo pequeño.
   2. Construye `DEEP_THINK_PROMPT` con el perfil, los 12 últimos mensajes y el dossier, todo enmascarado.
   3. Lo envía a `AntigravityClient.ask`. Ante cualquier fallo responde la API sin herramientas.
 - La pregunta y la respuesta se guardan en la conversación con `record_exchange`.

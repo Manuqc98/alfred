@@ -186,7 +186,7 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Google suspendió en 2026 cuentas que usaban la sesión de Antigravity desde herramientas de terceros. En el foro hay respuestas que consideran soportado lanzar el binario oficial en local, y otras que lo ponen en duda para planes de consumo.
 - **Decisión**:
   - Solo a demanda (`/pensar`), nunca en tareas programadas, una pregunta a la vez.
-  - Flash-Lite prepara un dossier con lecturas (`DEEP_GATHER_TOOLS`), con el gate y la redacción de siempre. Argon solo razona con texto.
+  - Flash-Lite busca con lecturas (`DEEP_GATHER_TOOLS`), con el gate y la redacción de siempre, y Argon recibe los resultados de esas herramientas tal cual: un resumen del modelo pequeño perdía datos. Argon no tiene las herramientas de Alfred; solo puede usar la búsqueda web de Google para datos actuales.
   - Binario oficial sin modificar, en modo headless, sin `--dangerously-skip-permissions`, con `--sandbox`, desde una carpeta temporal vacía y con un entorno mínimo. Se comprobó que deniega terminal, lectura de ficheros y MCP. No se usa si la configuración de agy tiene `permissions.allow`.
   - Respaldo por la API de Gemini si agy no responde.
 - **Alternativas descartadas**:
