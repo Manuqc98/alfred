@@ -96,3 +96,10 @@ Alfred permite el control total de su ciclo de vida directamente desde el chat p
   - Conviene activar la recarga automática (*auto-reload*) con un límite mensual.
 - **Revisar el ahorro**: la línea `Uso LLM (...)` del log muestra por petición los tokens de entrada, los servidos desde caché, la salida y el pensamiento.
 
+### G. `/pensar` responde con la API en vez de Antigravity
+El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_think` da el motivo (sin contenido):
+- **agy no encontrado**: el servicio de systemd no tiene `~/.local/bin` en el `PATH`. Alfred lo busca allí igualmente; si está en otro sitio, define `AGY_PATH` en `.env`.
+- **"código N" o respuesta vacía**: prueba a mano `cd $(mktemp -d) && agy -p "hola" --output-format json --sandbox`. Si pide iniciar sesión, abre Antigravity y vuelve a entrar con tu cuenta.
+- **"auto-aprueba herramientas"**: has añadido reglas `permissions.allow` en `~/.gemini/antigravity-cli/settings.json`. Alfred no usa agy mientras existan, porque también valdrían para él.
+- **"sin respuesta en N s"**: Argon tardó más de `DEEP_THINK_TIMEOUT_SECONDS`. Súbelo o usa `DEEP_THINK_MODEL=gemini-4-argon-medium`.
+- **Cuota de Antigravity agotada**: se renueva cada 5 horas hasta el límite semanal de tu plan, y es la misma que usas en el IDE.

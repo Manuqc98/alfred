@@ -289,6 +289,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "• «Recuérdame mañana a las 9…» o «cada lunes revisa…»\n\n"
         "<b>Comandos:</b>\n"
         "• /briefing — Morning Briefing bajo demanda\n"
+        "• /pensar — Pensarlo a fondo con Gemini 4 Argon (tarda un par de minutos)\n"
         "• /consumo — Gasto estimado de Gemini este mes\n"
         "• /reminders — Recordatorios y tareas programadas\n"
         "• /nota — Captura rápida en el vault\n"
@@ -422,6 +423,66 @@ async def briefing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             describe_llm_error(exc, _user_tz(context)) or f"❌ Error al generar el briefing: {exc}",
             parse_mode=None,
         )
+
+
+async def think_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /pensar <pregunta>: respuesta a fondo con Gemini 4 Argon (Antigravity) o la API."""
+    msg = update.effective_message
+    if not msg:
+        return
+    thinker = context.bot_data.get("deep_thinker")
+    question = " ".join(context.args or []).strip()
+    if not thinker:
+        await msg.reply_text("❌ El modo /pensar no está activo.")
+        return
+    if not question:
+        await msg.reply_text(
+            "🧠 Uso: <code>/pensar pregunta</code>\n"
+            "Reúno los datos que hagan falta y Gemini 4 Argon lo piensa a fondo con tu contexto. "
+            "Tarda uno o dos minutos.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    if thinker.busy:
+        await msg.reply_text("⏳ Ya estoy pensando otra pregunta; te aviso al terminar.")
+        return
+
+    status = await msg.reply_text(
+        f"🧠 <i>Pensando a fondo con {escape_html(thinker.model_label)}… "
+        "Puedes seguir escribiéndome mientras tanto.</i>",
+        parse_mode=ParseMode.HTML,
+    )
+    # En segundo plano: las actualizaciones de Telegram son secuenciales y esto tarda minutos
+    context.application.create_task(
+        _deep_think_reply(update, context, thinker, question, status), update=update
+    )
+
+
+async def _deep_think_reply(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    thinker: Any,
+    question: str,
+    status: Message,
+) -> None:
+    session_id = str(update.effective_user.id) if update.effective_user else "default"
+    try:
+        result = await thinker.think(question, session_id, tone=context.bot_data.get("alfred_tone"))
+    except Exception as exc:
+        logger.error("Error en /pensar: %s", exc)
+        with suppress(Exception):
+            await status.edit_text(
+                describe_llm_error(exc, _user_tz(context)) or f"❌ No he podido pensarlo: {exc}"
+            )
+        return
+    with suppress(Exception):
+        await status.delete()
+    footer = (
+        f"🧠 {result.model} vía Antigravity · {result.seconds:.0f} s"
+        if result.source == "antigravity"
+        else f"⚠️ Antigravity no disponible: respondido con la API ({result.model})"
+    )
+    await send_safe_reply(update, f"{result.text}\n\n_{footer}_")
 
 
 async def usage_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

@@ -64,6 +64,7 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 | :--- | :--- |
 | `/start` | Bienvenida y resumen de lo que se le puede enviar. |
 | `/briefing` | Morning Briefing inmediato (también se añade a la conversación para poder responderlo). |
+| `/pensar <pregunta>` | Modo «piensa a fondo»: Alfred reúne los datos con sus lecturas y Gemini 4 Argon (CLI de Antigravity) lo razona. Responde en segundo plano (1–3 min), sin bloquear el chat; una sola pregunta a la vez. El pie indica el modelo y el tiempo, o que respondió la API porque Antigravity no estaba disponible. La respuesta queda en la conversación. |
 | `/consumo` | Gasto estimado de Gemini en el mes: total frente al presupuesto, previsión a fin de mes, tokens (y % servido desde caché) y desglose por tarea. |
 | `/reminders` | Lista recordatorios y tareas programadas con botón 🗑 para cancelarlas. |
 | `/nota <texto>` | Captura rápida en el vault (equivale a `+texto`). |
@@ -181,6 +182,7 @@ wake - Despertar del modo hibernación
 clear - Guardar lo importante en memoria y archivar la conversación
 shutdown - Apagar completamente el proceso en el PC
 briefing - Generar el Morning Briefing bajo demanda
+pensar - Pensarlo a fondo con Gemini 4 Argon
 consumo - Gasto estimado de Gemini este mes
 reminders - Ver y cancelar recordatorios y tareas programadas
 nota - Captura rápida en el vault

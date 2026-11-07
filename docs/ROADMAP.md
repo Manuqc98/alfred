@@ -157,6 +157,9 @@ flowchart LR
 - [x] Contador de consumo por petición, `/consumo` y avisos de presupuesto; aviso de saldo agotado (402).
 - [x] System prompt estable (hora en el mensaje del usuario) para la caché implícita, historial con resultados antiguos recortados, heartbeat cada 2 h con pocas herramientas, briefing en una petición y consultas en paralelo (ADR-014).
 
+### Fase 12: Modo «piensa a fondo»
+- [x] `/pensar`: dossier con lecturas de Alfred, Gemini 4 Argon vía el CLI de Antigravity (aislado y sin permisos) y respaldo por API (ADR-015).
+
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).
 - [ ] Temas de foro de Telegram por dominio (Gym, Dinero, Notas) con sesiones separadas.

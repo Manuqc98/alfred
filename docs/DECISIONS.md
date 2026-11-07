@@ -175,3 +175,21 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Alertas de presupuesto de Google Cloud: el usuario no pudo crearlas; AI Studio ofrece en su lugar un tope de gasto mensual por proyecto.
 - **Consecuencias**: Gasto estimado de ~4–5 $/mes frente a ~9 $. Los avisos proactivos pueden llegar con hasta 2 h de margen, y los detalles de listas antiguas requieren volver a consultarlas.
 
+---
+
+## ADR-015: Modo «Piensa a Fondo» con Gemini 4 Argon a Través del CLI de Antigravity
+
+- **Estado**: Aceptado.
+- **Contexto**:
+  - El usuario tiene Google AI Pro, con cuota de Antigravity y acceso a Gemini 4 Argon en el CLI `agy`. Quiere aprovecharlo para respuestas de más calidad.
+  - `agy` es un agente, no un modelo: no expone las herramientas de Alfred como llamadas a funciones, y darle los MCP directamente se saltaría el Permission Gate y la redacción.
+  - Google suspendió en 2026 cuentas que usaban la sesión de Antigravity desde herramientas de terceros. En el foro hay respuestas que consideran soportado lanzar el binario oficial en local, y otras que lo ponen en duda para planes de consumo.
+- **Decisión**:
+  - Solo a demanda (`/pensar`), nunca en tareas programadas, una pregunta a la vez.
+  - Flash-Lite prepara un dossier con lecturas (`DEEP_GATHER_TOOLS`), con el gate y la redacción de siempre. Argon solo razona con texto.
+  - Binario oficial sin modificar, en modo headless, sin `--dangerously-skip-permissions`, con `--sandbox`, desde una carpeta temporal vacía y con un entorno mínimo. Se comprobó que deniega terminal, lectura de ficheros y MCP. No se usa si la configuración de agy tiene `permissions.allow`.
+  - Respaldo por la API de Gemini si agy no responde.
+- **Alternativas descartadas**:
+  - agy como cerebro principal: sin herramientas de Alfred, +4 s por llamada, gasta la cuota del IDE y convierte el uso en automatizado.
+  - Gemini 4 Argon por la API: sin riesgo para la cuenta y con herramientas, pero ~0,15–0,20 $ por consulta. Sigue siendo la alternativa si Google aclara que este uso no está permitido.
+- **Consecuencias**: Respuestas de Argon sin coste de API. El prompt viaja con las condiciones del plan de consumo de Antigravity y queda un riesgo residual, sin aclarar, sobre los términos de uso.

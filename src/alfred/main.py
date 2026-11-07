@@ -8,9 +8,11 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
 from alfred.agent.budget import BudgetMonitor
+from alfred.agent.deep_think import DeepThinker
 from alfred.agent.loop import AgentOrchestrator
 from alfred.config import get_settings
 from alfred.gateway.bot import create_bot_application
+from alfred.llm.antigravity import AntigravityClient, find_agy
 from alfred.llm.factory import get_light_llm_provider, get_llm_provider
 from alfred.mcp.client import MCPManager
 from alfred.memory.longterm import LongTermMemory
@@ -110,6 +112,21 @@ def main() -> None:
             e,
         )
 
+    # 3b. Modo /pensar: Argon vía Antigravity con respaldo de la API
+    deep_thinker = None
+    if orchestrator and settings.deep_think_enabled:
+        agy = find_agy(settings.agy_path)
+        client = (
+            AntigravityClient(agy, settings.deep_think_model, settings.deep_think_timeout_seconds)
+            if agy
+            else None
+        )
+        deep_thinker = DeepThinker(orchestrator, client)
+        logger.info(
+            "Modo /pensar listo: %s",
+            f"agy ({settings.deep_think_model})" if client else "agy no encontrado, solo API",
+        )
+
     # 4. Inicializar Transcriptor de Voz (Whisper local o Gemini multimodal)
     transcriber = create_transcriber(settings)
 
@@ -121,6 +138,7 @@ def main() -> None:
         mcp_manager=mcp_manager,
         long_term_memory=long_term_memory,
         vault_writer=vault_writer,
+        deep_thinker=deep_thinker,
     )
     # Las herramientas de recordatorios dependen del motor proactivo creado con la aplicación
     local_tools.register_many(build_schedule_tools(application.bot_data["proactivity_engine"]))

@@ -19,6 +19,7 @@ Este fichero es el punto de entrada para cualquier agente que trabaje en el repo
 | **Verificación completa antes de commit** | `uv run ruff check && uv run ruff format --check && uv run mypy src/ && uv run pytest -q` |
 | Aplicar cambios al bot en marcha | `systemctl --user restart alfred` |
 | Logs en vivo | `journalctl --user -u alfred -f` |
+| Probar agy como lo usa Alfred | `cd "$(mktemp -d)" && agy -p "hola" --output-format json --sandbox --disable-slash-commands` |
 | Logs sin ruido | `journalctl --user -u alfred --since "1 hour ago" --no-pager \| grep -E "\[(INFO\|WARNING\|ERROR)\]" \| grep -v httpx` |
 
 - **Solo `uv`**: prohibido `pip`, `poetry` o `conda`. Las dependencias se añaden con `uv add <paquete>` (o `uv add --group dev <paquete>`), y se commitea `uv.lock`.
@@ -49,7 +50,8 @@ src/alfred/
 ├── agent/
 │   ├── loop.py          # AgentOrchestrator: bucle tool-use, tareas de fondo, consolidación de memoria
 │   ├── prompt.py        # build_system_prompt (+ USER.md/MEMORY.md), current_time_note y CONSOLIDATION_PROMPT
-│   └── budget.py        # BudgetMonitor: coste estimado por petición, avisos de presupuesto e informe /consumo
+│   ├── budget.py        # BudgetMonitor: coste estimado por petición, avisos de presupuesto e informe /consumo
+│   └── deep_think.py    # DeepThinker (/pensar): dossier con lecturas, Argon vía agy y respaldo por API
 ├── gateway/
 │   ├── bot.py           # Construye la Application, registra handlers y DEFAULT_COMMANDS, post_init
 │   ├── auth.py          # auth_guard (group=-100): whitelist de usuario y filtro de antigüedad
@@ -61,6 +63,7 @@ src/alfred/
 │   ├── gemini.py        # GeminiProvider: conversión de tipos, cadena de respaldo y caché de cuota agotada
 │   ├── errors.py        # Cuota diaria (PerDay), saldo agotado (402), hora de reinicio y mensajes legibles
 │   ├── pricing.py       # Precios por modelo (USD por millón de tokens) y estimate_cost
+│   ├── antigravity.py   # AntigravityClient: `agy -p` aislado (carpeta vacía, --sandbox, sin permisos)
 │   └── factory.py       # get_llm_provider / get_light_llm_provider
 ├── mcp/client.py        # MCPManager: conexión stdio, connect_server en caliente, fallbacks de Obsidian
 ├── tools/               # Herramientas internas (no MCP) expuestas al LLM
@@ -118,6 +121,14 @@ alfred.db                # Base de datos en uso (gitignored)
    - `confirm` / `confirm_destructive` → se guarda en `ActionRegistry` y se devuelve `ProcessResult.pending_action`, que el handler muestra con botones.
    - `deny` → error de seguridad, sin ejecutar.
 5. La respuesta pasa por `split_long_message` → `markdown_to_telegram_html` → `send_safe_reply`. Si se tocó la memoria, se añade el pie "📌 Anotado".
+
+### `/pensar` (modo «piensa a fondo», ADR-015)
+- El handler responde al momento y lanza `DeepThinker.think` como tarea de la `Application`, así el chat no se bloquea. Solo se procesa una pregunta a la vez.
+- `DeepThinker.think` trabaja en tres pasos:
+  1. Prepara un dossier con `run_background_task` y las lecturas de `DEEP_GATHER_TOOLS`.
+  2. Construye `DEEP_THINK_PROMPT` con el perfil, los 12 últimos mensajes y el dossier, todo enmascarado.
+  3. Lo envía a `AntigravityClient.ask`. Ante cualquier fallo responde la API sin herramientas.
+- La pregunta y la respuesta se guardan en la conversación con `record_exchange`.
 
 ### Tareas de fondo (briefings, heartbeat, recordatorios con prompt, Hevy)
 - `ProactivityEngine` las dispara y llama a `AgentOrchestrator.run_background_task`, que trabaja así:
@@ -196,7 +207,11 @@ alfred.db                # Base de datos en uso (gitignored)
 8. **Formato Telegram**:
    - Se usa HTML nativo (`<b>`, `<i>`, `<code>`, `<pre>`), no Markdown.
    - El corte de mensajes (`split_long_message`) va **antes** de convertir a HTML.
-9. **Permisos de ficheros**: `os.umask(0o077)` al arrancar y `UMask=0077` en el servicio. `.env` y las bases de datos se quedan en `0600`.
+9. **Antigravity (`agy`)**:
+   - Solo a petición del usuario (`/pensar`), nunca desde tareas programadas ni en bucle.
+   - Nunca con `--dangerously-skip-permissions`; siempre con `--sandbox`, desde una carpeta temporal vacía y con el entorno mínimo de `AntigravityClient._env` (sin el `.env` de Alfred).
+   - No se le dan herramientas de Alfred: solo texto ya enmascarado.
+10. **Permisos de ficheros**: `os.umask(0o077)` al arrancar y `UMask=0077` en el servicio. `.env` y las bases de datos se quedan en `0600`.
 
 ---
 
@@ -250,6 +265,7 @@ alfred.db                # Base de datos en uso (gitignored)
 | Token Google (Calendar, Tasks, Gmail) | `~/.gemini/config/gcal_token.json` | Ver "Reautorizar Google" abajo |
 | Obsidian | Flatpak + plugin Local REST API (`127.0.0.1:27124`) | `mcp-obsidian` solo conecta si Obsidian está abierto; si no, las lecturas caen a `vault_*` |
 | markitdown | `~/.local/bin/uvx markitdown-mcp` | Conversión de documentos enviados por Telegram |
+| Antigravity CLI (`agy`) | `~/.local/bin/agy`, sesión en `~/.gemini/antigravity-cli/` | Modo `/pensar`. Ajustes del usuario: no los modifiques; si añade `permissions.allow`, Alfred deja de usarlo |
 
 **Reautorizar Google** (síntoma: `invalid_grant: Token has been expired or revoked`; con la app OAuth en modo "Testing" el token caduca a los 7 días):
 

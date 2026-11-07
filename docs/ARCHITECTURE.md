@@ -96,6 +96,7 @@ graph TD
   - `_compact_old_tool_results` recorta los resultados de herramientas anteriores a los 2 últimos intercambios en lo que se envía al LLM.
 - Consumo: tras cada llamada, `BudgetMonitor` (`agent/budget.py`) registra tokens y coste estimado en `llm_usage`, avisa al cruzar el 50/80/100 % del presupuesto y genera el informe de `/consumo`.
 - `consolidate_session`: antes de `/clear`, pasa la conversación al LLM con solo `memory_*` disponibles.
+- `DeepThinker` (`agent/deep_think.py`), para `/pensar`: un dossier con lecturas de Alfred (Flash-Lite), la respuesta de Gemini 4 Argon vía el CLI de Antigravity (`llm/antigravity.py`) y la API como respaldo. Se ejecuta en una tarea de fondo de la `Application`, sin bloquear el chat. Ver `INTEGRATIONS.md` §5.
 
 ### 3.3. Capa LLM (`src/alfred/llm/`)
 - Tipos neutros; `Message.attachments` lleva imágenes del turno actual (no se persisten).

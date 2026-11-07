@@ -14,6 +14,7 @@ from telegram.ext import (
     filters,
 )
 
+from alfred.agent.deep_think import DeepThinker
 from alfred.agent.loop import AgentOrchestrator
 from alfred.agent.prompt import TONOS_DISPONIBLES
 from alfred.config import Settings
@@ -33,6 +34,7 @@ from alfred.gateway.handlers import (
     start_command,
     status_command,
     text_message_handler,
+    think_command,
     tone_command,
     usage_command,
     voice_message_handler,
@@ -52,6 +54,7 @@ DEFAULT_COMMANDS = [
     BotCommand("ping", "Comprobar latencia y conectividad"),
     BotCommand("status", "Diagnóstico del daemon, memoria y Obsidian"),
     BotCommand("briefing", "Generar el Morning Briefing bajo demanda"),
+    BotCommand("pensar", "Pensarlo a fondo con Gemini 4 Argon"),
     BotCommand("consumo", "Gasto estimado de Gemini este mes"),
     BotCommand("reminders", "Ver y cancelar recordatorios y tareas programadas"),
     BotCommand("nota", "Captura rápida en el vault"),
@@ -71,6 +74,7 @@ def create_bot_application(
     mcp_manager: Optional[MCPManager] = None,
     long_term_memory: Optional[LongTermMemory] = None,
     vault_writer: Optional[VaultWriter] = None,
+    deep_thinker: Optional[DeepThinker] = None,
 ) -> Application:
     """Construye y configura la instancia de Application de python-telegram-bot."""
     token = settings.telegram_bot_token.get_secret_value()
@@ -135,6 +139,7 @@ def create_bot_application(
     application.bot_data["transcriber"] = transcriber
     application.bot_data["mcp_manager"] = mcp_manager
     application.bot_data["vault_writer"] = vault_writer
+    application.bot_data["deep_thinker"] = deep_thinker
     application.bot_data["proactivity_engine"] = ProactivityEngine(
         application, settings, long_term_memory=long_term_memory
     )
@@ -155,6 +160,7 @@ def create_bot_application(
     application.add_handler(CommandHandler("ping", ping_command))
     application.add_handler(CommandHandler("status", status_command))
     application.add_handler(CommandHandler("briefing", briefing_command))
+    application.add_handler(CommandHandler("pensar", think_command))
     application.add_handler(CommandHandler("consumo", usage_command))
     application.add_handler(CommandHandler("reminders", reminders_command))
     application.add_handler(CommandHandler("nota", nota_command))

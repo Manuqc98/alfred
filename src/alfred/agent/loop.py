@@ -607,16 +607,16 @@ class AgentOrchestrator:
 
     async def record_proactive_message(self, session_id: str, title: str, text: str) -> None:
         """Añade un mensaje proactivo a la conversación principal como par usuario/asistente."""
+        await self.record_exchange(session_id, f"[Mensaje automático de Alfred — {title}]", text)
+
+    async def record_exchange(self, session_id: str, user_text: str, text: str) -> None:
+        """Añade a la conversación un par usuario/asistente generado fuera del bucle."""
         last = await get_recent_messages(self.db_path, limit=1, session_id=session_id)
         if last and last[-1].role == Role.ASSISTANT and last[-1].tool_calls:
             # Hay una confirmación pendiente: no romper el par llamada/resultado
-            logger.info("Sesión con acción pendiente; '%s' no se añade al historial.", title)
+            logger.info("Sesión con acción pendiente; el mensaje no se añade al historial.")
             return
-        await save_message(
-            self.db_path,
-            Message.user(f"[Mensaje automático de Alfred — {title}]"),
-            session_id=session_id,
-        )
+        await save_message(self.db_path, Message.user(user_text), session_id=session_id)
         await save_message(self.db_path, Message.assistant(text=text), session_id=session_id)
 
     async def consolidate_session(self, session_id: str) -> Optional[str]:

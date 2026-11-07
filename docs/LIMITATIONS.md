@@ -25,6 +25,11 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
   - En el free tier (20 peticiones/día por modelo) un día normal agota el modelo principal; por eso Alfred usa el nivel de pago (ADR-013).
   - En el nivel de pago el gasto ronda los 8–13 $/mes con `gemini-3.5-flash-lite`. Más de la mitad de cada petición es historial con resultados de herramientas antiguos.
   - Si se agota la cuota de un modelo, la cadena de respaldo lo cubre con otros de calidad algo distinta hasta el reinicio de las 09:00 (hora de Madrid).
+- **`/pensar` depende de Antigravity**:
+  - Tarda 1–3 minutos.
+  - Gasta la cuota de Antigravity que compartes con el IDE.
+  - Si se usara desde otra aplicación de forma masiva o programada, Google podría considerarlo un uso no soportado de un plan de consumo; por eso solo se lanza a petición tuya (ADR-015).
+  - Argon no consulta herramientas por sí mismo: solo razona sobre el dossier que prepara Flash-Lite.
 - **El gasto de `/consumo` es una estimación**: usa la tabla de precios de `llm/pricing.py`, que hay que actualizar si Google cambia las tarifas. Los Flash completos se estiman con la tarifa de 2027 (más cara).
 - **Historial recortado**: los resultados de herramientas anteriores a los 2 últimos intercambios llegan al LLM recortados a 500 caracteres. Si se pregunta por un detalle de una lista antigua, Alfred tiene que volver a consultarla.
 - **Caché implícita de Gemini**: es automática y no está garantizada. Para aprovecharla, el system prompt no lleva la hora (va en el último mensaje del usuario); cualquier dato que cambie en cada petición rompería el ahorro si se añade al principio del prompt.

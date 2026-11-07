@@ -75,6 +75,23 @@ class Settings(BaseSettings):
         default=0.4,
         description="Temperatura de generación del LLM",
     )
+    deep_think_enabled: bool = Field(
+        default=True,
+        description="Modo /pensar: Gemini 4 Argon vía el CLI de Antigravity (agy), con respaldo de la API",
+    )
+    agy_path: str = Field(
+        default="",
+        description="Ruta del binario agy (vacío = PATH o ~/.local/bin/agy)",
+    )
+    deep_think_model: str = Field(
+        default="gemini-4-argon-high",
+        description="Modelo de agy para /pensar (lista: `agy models`)",
+    )
+    deep_think_timeout_seconds: int = Field(
+        default=300,
+        ge=30,
+        description="Tiempo máximo de una respuesta de agy antes de pasar a la API",
+    )
     llm_monthly_budget_usd: float = Field(
         default=10.0,
         ge=0,

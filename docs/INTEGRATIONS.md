@@ -175,3 +175,19 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 - `memory_add` / `memory_replace` / `memory_remove(file, …)`: 🟢 Memoria a largo plazo en `USER.md` / `MEMORY.md` del vault.
 - `conversation_search(query, limit)`: 🟢 Búsqueda FTS5 en todas las conversaciones (incluidas las archivadas).
 - `vault_append(text, note?)`: 🟢 Añade al inbox o a notas de captura sin sobrescribir.
+
+---
+
+## 5. Antigravity CLI (`agy`) para el modo «piensa a fondo»
+
+No es un servidor MCP ni una herramienta del LLM: es un segundo modelo al que Alfred consulta cuando el usuario escribe `/pensar <pregunta>` (`agent/deep_think.py`, ADR-015).
+
+1. **Dossier**: Flash-Lite, con las lecturas de `DEEP_GATHER_TOOLS` (vault, Hevy, agenda, tareas, Gmail, finanzas, libros, cine, web y conversaciones), reúne los datos que pide la pregunta. Pasa por el Permission Gate y la redacción de siempre. Si no hace falta nada, responde `[SILENT]`.
+2. **Respuesta**: `AntigravityClient` (`llm/antigravity.py`) lanza `agy -p <prompt> --model DEEP_THINK_MODEL --output-format json --sandbox --disable-slash-commands`:
+   - Desde una carpeta temporal vacía que se borra al terminar.
+   - Con un entorno mínimo (`HOME`, `PATH`, idioma y XDG): sin las variables del `.env` de Alfred.
+   - **Nunca** con `--dangerously-skip-permissions`. En modo headless agy deniega la terminal, la lectura de ficheros fuera de la carpeta y las herramientas MCP (incluidos `segundo-cerebro`, `mcp-obsidian` y `markitdown`, que el usuario tiene configurados en agy). Solo queda la búsqueda web de Google.
+   - Si `~/.gemini/antigravity-cli/settings.json` tiene reglas `permissions.allow` (o no se puede leer), no se usa agy.
+3. **Respaldo**: si agy no está, falla, se pasa de `DEEP_THINK_TIMEOUT_SECONDS`, devuelve una respuesta vacía o el prompt supera 120 KB, responde la API de Gemini (`LLM_MODEL`) con el mismo prompt y sin herramientas.
+
+El prompt lleva el perfil y la memoria del vault, los 12 últimos mensajes y el dossier, todo enmascarado. La respuesta se añade a la conversación para poder seguir hablando de ella.
