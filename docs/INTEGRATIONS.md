@@ -6,7 +6,7 @@ Alfred no reinventa la rueda. Reutiliza al 100% las herramientas, APIs y bases d
 
 ## 1. Servidores MCP Integrados
 
-Alfred se conecta como cliente MCP mediante el protocolo oficial sobre transporte `stdio` a tres servidores locales:
+Alfred se conecta como cliente MCP mediante el protocolo oficial sobre transporte `stdio` a cuatro servidores locales:
 
 ```mermaid
 graph LR
@@ -16,6 +16,7 @@ graph LR
         SC["segundo-cerebro MCP (35 tools)"]
         OB["mcp-obsidian MCP (15 tools)"]
         MD["markitdown MCP (1 tool)"]
+        TP["wiz-termo-pvpc MCP (7 tools)"]
     end
     
     subgraph DataSources ["Bases de Datos & Servicios"]
@@ -25,11 +26,13 @@ graph LR
         Books[(Lectura y Biblioteca)]
         VaultDirect[(Vault Markdown Files: Disco)]
         VaultREST[(Obsidian Local REST API)]
+        Termo[(Demonio del termo · API 127.0.0.1:8787)]
     end
     
     Alfred <-->|stdio JSON-RPC| SC
     Alfred <-->|stdio JSON-RPC| OB
     Alfred <-->|stdio JSON-RPC| MD
+    Alfred <-->|stdio JSON-RPC| TP
     
     SC --> VaultDirect
     SC --> Hevy
@@ -37,6 +40,7 @@ graph LR
     SC --> Finance
     SC --> Books
     OB --> VaultREST
+    TP -->|HTTP| Termo
 ```
 
 ---
@@ -73,6 +77,11 @@ Alfred utiliza los binarios, entornos virtuales y scripts existentes en tu siste
       "command": "${HOME}/.local/bin/uvx",
       "args": ["markitdown-mcp"],
       "env": {}
+    },
+    "wiz-termo-pvpc": {
+      "command": "${HOME}/reposPersonales/wiz-termo-pvpc/.venv/bin/wiz-termo-pvpc-mcp",
+      "args": [],
+      "env": {"WIZ_TERMO_API_URL": "${WIZ_TERMO_API_URL}"}
     }
   }
 }
@@ -179,6 +188,19 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 - `memory_add` / `memory_replace` / `memory_remove(file, …)`: 🟢 Memoria a largo plazo en `USER.md` / `MEMORY.md` del vault.
 - `conversation_search(query, limit)`: 🟢 Búsqueda FTS5 en todas las conversaciones (incluidas las archivadas).
 - `vault_append(text, note?)`: 🟢 Añade al inbox o a notas de captura sin sobrescribir.
+
+### 4.8. Termo y lavadora (`wiz-termo-pvpc`)
+Proyecto aparte, en `~/reposPersonales/wiz-termo-pvpc` (ver su `README.md` y `SPEC.md`):
+- Un demonio `systemd --user` enciende el termo, con un enchufe WiZ, en las horas más baratas del PVPC.
+- El servidor MCP solo traduce sus herramientas a la API HTTP local del demonio (`WIZ_TERMO_API_URL`, por defecto `http://127.0.0.1:8787`).
+- El termo funciona igual con Alfred parado.
+
+- `termo_plan(fecha?)`: 🟢 Ventanas de hoy y mañana, coste frente al horario fijo, ahorro de 30 días y reservas de lavadora.
+- `termo_estado(desde_alerta?)`: 🟢 Enchufe, modo, incidencias y alertas. Lo usa también el vigilante del termo (`PROACTIVITY_ENGINE.md` §8).
+- `pvpc_precios(fecha?)`: 🟢 Precios por hora de hoy y de mañana (se publican hacia las 20:15).
+- `lavadora_mejor_inicio(duracion_min, temperatura_c, fin_max?, fin_min?)`: 🟢 Horas de inicio diferido que hay que programar en la lavadora, sin que salte el ICP con el termo. Devuelve una `instruccion` lista para el usuario y avisos (p. ej. no usar el horno mientras coinciden).
+- `lavadora_reservar(inicio, duracion_min, temperatura_c?)` / `lavadora_cancelar(id)`: 🟢 Guardan o anulan la franja de la lavadora una vez programada.
+- `termo_modo(modo, hasta?, minutos?)`: 🟡 `auto`, `on`, `off` (vacaciones) o `boost`. Actúa sobre un aparato de la casa, así que pide confirmación.
 
 ---
 

@@ -29,6 +29,13 @@
         "markitdown-mcp"
       ],
       "env": {}
+    },
+    "wiz-termo-pvpc": {
+      "command": "${HOME}/reposPersonales/wiz-termo-pvpc/.venv/bin/wiz-termo-pvpc-mcp",
+      "args": [],
+      "env": {
+        "WIZ_TERMO_API_URL": "${WIZ_TERMO_API_URL}"
+      }
     }
   }
 }

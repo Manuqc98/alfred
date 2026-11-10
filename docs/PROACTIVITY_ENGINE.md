@@ -12,6 +12,7 @@ Alfred no solo responde: te escribe cuando hay algo útil que decir, recuerda lo
 | Recordatorios del usuario (`message`) | Fecha ISO o crontab | No | `scheduled_jobs` |
 | Tareas del usuario (`prompt`) | Fecha ISO o crontab | Sí | `scheduled_jobs` |
 | Heartbeat | Cada `HEARTBEAT_INTERVAL_MINUTES` en `[HEARTBEAT_START_HOUR, HEARTBEAT_END_HOUR)` | Sí (modelo ligero si existe) | Últimos 3 avisos en `kv_state` |
+| Vigilante del termo | Cada `TERMO_WATCH_INTERVAL_MINUTES` (15) fuera del horario de silencio | No | Último id de alerta y caída del demonio en `kv_state` |
 
 ```mermaid
 sequenceDiagram
@@ -114,3 +115,17 @@ El mensaje queda en la conversación, así que puedes pedir ajustes o la nueva p
 - Tareas recurrentes: `misfire_grace_time=3600`, `coalesce=True` (si el PC despierta a las 08:25 se envía el briefing; a las 14:00 se omite).
 - Tareas únicas (recordatorios): se entregan al despertar, por tarde que sea.
 - El Long Polling de Telegram se reconecta solo.
+
+---
+
+## 8. Vigilante del termo (`wiz-termo-pvpc`)
+
+El termo lo gobierna un demonio aparte (`INTEGRATIONS.md` §4.8) que solo genera alertas cuando algo falla: el enchufe no responde o no confirma, no hay precios y se aplica el horario de respaldo, o una reserva de lavadora choca con el termo. El usuario solo quiere avisos de error, así que el funcionamiento normal no envía nada.
+
+- Cada `TERMO_WATCH_INTERVAL_MINUTES` (15 por defecto; 0 lo desactiva), `run_termo_watch` llama a `termo_estado(desde_alerta=<último id>)` **sin LLM** y reenvía las alertas nuevas en un único mensaje.
+- El último id se guarda en `kv_state` (`termo_last_alert_id`) solo si el mensaje se ha enviado. La primera vez no reenvía alertas de más de 24 h.
+- Si el demonio no responde, avisa **una vez** (`termo_down_since`). Cuando vuelve a responder no escribe nada.
+- En horario de silencio no consulta nada: las alertas llegan al terminar, porque el id no avanza.
+- Se entrega también en hibernación (`/sleep`), como los recordatorios: son errores que el usuario quiere saber.
+- Sin el servidor `wiz-termo-pvpc` conectado no hace nada.
+

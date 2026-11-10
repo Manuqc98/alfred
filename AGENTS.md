@@ -33,7 +33,7 @@ Este fichero es el punto de entrada para cualquier agente que trabaje en el repo
 - **Python 3.12**, asíncrono de principio a fin (`asyncio`).
 - **python-telegram-bot 22** con long polling (sin webhooks ni puertos abiertos). Las actualizaciones se procesan una a una.
 - **google-genai** con `gemini-3.5-flash-lite` como modelo principal y una cadena de modelos de respaldo (ver §7).
-- **mcp ≥ 2.3**: cliente stdio contra tres servidores (`segundo-cerebro`, `mcp-obsidian`, `markitdown`).
+- **mcp ≥ 2.3**: cliente stdio contra cuatro servidores (`segundo-cerebro`, `mcp-obsidian`, `markitdown`, `wiz-termo-pvpc`).
 - **APScheduler 3.x** (`AsyncIOScheduler`) para recordatorios, briefings, heartbeat y las tareas semanales (Hevy, IBKR).
 - **aiosqlite** sobre `alfred.db`, con FTS5 para buscar en conversaciones.
 - **faster-whisper** para la voz en local, con `av==14.2.0` fijado (ver ADR-002).
@@ -146,6 +146,7 @@ alfred.db                # Base de datos en uso (gitignored)
 - El texto final se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
 - El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: `broker_sync` y un cálculo en código desde el extracto Flex (`finance/ibkr_report.py`).
+- El vigilante del termo (`run_termo_watch`, cada 15 min) tampoco: reenvía las alertas nuevas de `termo_estado` y avisa una vez si el demonio no responde.
 
 ---
 
@@ -270,6 +271,7 @@ alfred.db                # Base de datos en uso (gitignored)
 | Token Google (Calendar, Tasks, Gmail) | `~/.gemini/config/gcal_token.json` | Ver "Reautorizar Google" abajo |
 | Obsidian | Flatpak + plugin Local REST API (`127.0.0.1:27124`) | `mcp-obsidian` solo conecta si Obsidian está abierto; si no, las lecturas caen a `vault_*` |
 | markitdown | `~/.local/bin/uvx markitdown-mcp` | Conversión de documentos enviados por Telegram |
+| MCP `wiz-termo-pvpc` | `~/reposPersonales/wiz-termo-pvpc` (su propio servicio `wiz-termo-pvpc`) | Termo y lavadora. El servidor MCP llama a la API del demonio en `127.0.0.1:8787` |
 | Antigravity CLI (`agy`) | `~/.local/bin/agy`, sesión en `~/.gemini/antigravity-cli/` | Modo `/pensar`. Ajustes del usuario: no los modifiques; si añade `permissions.allow`, Alfred deja de usarlo |
 
 **Reautorizar Google** (síntoma: `invalid_grant: Token has been expired or revoked`; con la app OAuth en modo "Testing" el token caduca a los 7 días):

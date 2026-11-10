@@ -113,6 +113,12 @@ BRIEFING_INBOX_NOTES = 20
 
 MAX_JOB_RETRIES = 3
 
+# Vigilante del termo (wiz-termo-pvpc): reenvía sus alertas sin LLM. El demonio solo genera
+# alertas por errores, así que el funcionamiento normal no envía nada
+TERMO_STATUS_TOOL = "termo_estado"
+# En la primera revisión (sin último id guardado) no se reenvían alertas más antiguas
+TERMO_FIRST_RUN_MAX_AGE = timedelta(hours=24)
+
 
 def is_quiet_time(now: datetime, start: str, end: str) -> bool:
     """Indica si `now` cae en el horario de silencio [start, end) (admite cruzar medianoche)."""
@@ -177,6 +183,18 @@ class ProactivityEngine:
                 ),
                 id="heartbeat",
                 name="Heartbeat",
+                coalesce=True,
+                replace_existing=True,
+            )
+
+        if self.settings.termo_watch_interval_minutes > 0:
+            self.scheduler.add_job(
+                self.run_termo_watch,
+                trigger=IntervalTrigger(
+                    minutes=self.settings.termo_watch_interval_minutes, timezone=self.tz
+                ),
+                id="termo_watch",
+                name="Vigilante del termo",
                 coalesce=True,
                 replace_existing=True,
             )
@@ -531,6 +549,80 @@ class ProactivityEngine:
         await self._send_proactive_message(chat_id=user_id, text=text)
         recent = (recent + [f"{now:%d/%m %H:%M} {text[:200]}"])[-3:]
         await set_state(self.db_path, "heartbeat_recent", json.dumps(recent, ensure_ascii=False))
+        return text
+
+    async def run_termo_watch(self) -> Optional[str]:
+        """Reenvía sin LLM las alertas nuevas del termo y avisa si su demonio no responde.
+
+        Se entrega también en hibernación (son errores que el usuario quiere saber), pero no en
+        horario de silencio: entonces ni se consulta, y como el último id no avanza, las alertas
+        llegan al terminar.
+        """
+        orchestrator, user_id, _ = self._context()
+        mcp_manager = self.app.bot_data.get("mcp_manager")
+        if not user_id or not mcp_manager:
+            return None
+        if TERMO_STATUS_TOOL not in {tool.name for tool in mcp_manager.get_tools()}:
+            return None
+        now = datetime.now(self.tz)
+        if not self._in_unsolicited_window(now):
+            return None
+
+        last_id = int(await get_state(self.db_path, "termo_last_alert_id") or 0)
+        try:
+            raw = await mcp_manager.call_tool(TERMO_STATUS_TOOL, {"desde_alerta": last_id})
+            status = json.loads(raw)
+            if not isinstance(status, dict) or "error" in status:
+                raise ValueError(status.get("error") if isinstance(status, dict) else raw[:200])
+        except Exception as err:
+            logger.warning("Vigilante del termo: el demonio no responde (%s).", err)
+            if await get_state(self.db_path, "termo_down_since"):
+                return None
+            text = (
+                "🚿 <b>Termo</b>\n⚠️ El servicio que controla el termo no responde. El enchufe "
+                "se queda como estaba hasta que vuelva."
+            )
+            return await self._send_termo_alert(
+                user_id, orchestrator, text, "termo_down_since", now.isoformat()
+            )
+        if await get_state(self.db_path, "termo_down_since"):
+            await set_state(self.db_path, "termo_down_since", "")
+            logger.info("Vigilante del termo: el demonio vuelve a responder.")
+
+        latest = int(status.get("ultima_alerta_id") or 0)
+        alerts = [a for a in status.get("alertas", []) if int(a.get("id", 0)) > last_id]
+        if not last_id:
+            oldest = now - TERMO_FIRST_RUN_MAX_AGE
+            alerts = [a for a in alerts if datetime.fromisoformat(a["ts"]) >= oldest]
+        if not alerts:
+            # Si el demonio estrenó base de datos, sus ids vuelven a empezar
+            if latest != last_id:
+                await set_state(self.db_path, "termo_last_alert_id", str(latest))
+            return None
+        lines = [
+            f"• {datetime.fromisoformat(a['ts']).astimezone(self.tz):%d/%m %H:%M} — "
+            f"{escape_html(str(a.get('mensaje', '')))}"
+            for a in alerts
+        ]
+        text = "🚿 <b>Termo</b>\n" + "\n".join(lines)
+        return await self._send_termo_alert(
+            user_id, orchestrator, text, "termo_last_alert_id", str(latest)
+        )
+
+    async def _send_termo_alert(
+        self, user_id: int, orchestrator: Any, text: str, state_key: str, state_value: str
+    ) -> Optional[str]:
+        """Envía el aviso y solo entonces guarda el estado, para no perderlo si Telegram falla."""
+        try:
+            await self._send_html(user_id, text)
+        except Exception as err:
+            logger.warning("Vigilante del termo: no se pudo enviar el aviso (%s).", err)
+            return None
+        await set_state(self.db_path, state_key, state_value)
+        if orchestrator:
+            await orchestrator.record_proactive_message(
+                str(user_id), "Vigilante del termo", strip_html_tags(text)
+            )
         return text
 
     async def run_hevy_weekly(self) -> str:

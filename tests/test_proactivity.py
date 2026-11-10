@@ -442,3 +442,100 @@ async def test_heartbeat_billing_error_alerts_once_a_day(mock_app, settings):
 
     mock_app.bot.send_message.assert_awaited_once()
     assert "saldo prepagado" in mock_app.bot.send_message.await_args.kwargs["text"]
+
+
+def _termo_manager(*responses):
+    """MCPManager falso con la herramienta termo_estado de wiz-termo-pvpc."""
+    manager = MagicMock()
+    tool = MagicMock()
+    tool.name = "termo_estado"
+    manager.get_tools.return_value = [tool]
+    manager.call_tool = AsyncMock(side_effect=list(responses))
+    return manager
+
+
+def _termo_status(*alerts, latest=None):
+    return json.dumps(
+        {
+            "alertas": [
+                {"id": i, "ts": ts, "gravedad": "error", "codigo": "x", "mensaje": msg}
+                for i, ts, msg in alerts
+            ],
+            "ultima_alerta_id": latest if latest is not None else max([0, *[a[0] for a in alerts]]),
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_termo_watch_forwards_only_new_alerts_without_llm(mock_app, settings):
+    now = datetime.now(TZ).isoformat()
+    mock_app.bot_data["mcp_manager"] = _termo_manager(
+        _termo_status((1, now, "El enchufe del termo no responde <desde las 03:00>")),
+        _termo_status(latest=1),
+    )
+    engine = ProactivityEngine(mock_app, settings)
+
+    text = await engine.run_termo_watch()
+    assert text and "no responde &lt;desde las 03:00&gt;" in text
+    mock_app.bot.send_message.assert_awaited_once()
+    assert mock_app.bot.send_message.await_args.kwargs["parse_mode"] == ParseMode.HTML
+    mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
+    mock_app.bot_data["orchestrator"].record_proactive_message.assert_awaited_once()
+
+    # La siguiente revisión pide solo las posteriores y no repite nada
+    assert await engine.run_termo_watch() is None
+    manager = mock_app.bot_data["mcp_manager"]
+    assert manager.call_tool.await_args.args == ("termo_estado", {"desde_alerta": 1})
+    mock_app.bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_termo_watch_first_run_skips_old_alerts(mock_app, settings):
+    old = (datetime.now(TZ) - timedelta(days=3)).isoformat()
+    mock_app.bot_data["mcp_manager"] = _termo_manager(_termo_status((7, old, "Antigua")))
+    engine = ProactivityEngine(mock_app, settings)
+
+    assert await engine.run_termo_watch() is None
+    mock_app.bot.send_message.assert_not_called()
+    assert await get_state(settings.database_path, "termo_last_alert_id") == "7"
+
+
+@pytest.mark.asyncio
+async def test_termo_watch_warns_once_when_daemon_is_down(mock_app, settings):
+    caido = json.dumps({"error": "El demonio wiz-termo-pvpc no responde en http://127.0.0.1:8787"})
+    mock_app.bot_data["mcp_manager"] = _termo_manager(
+        caido, RuntimeError("MCP caído"), _termo_status(), caido
+    )
+    engine = ProactivityEngine(mock_app, settings)
+
+    assert "no responde" in (await engine.run_termo_watch() or "")
+    assert await engine.run_termo_watch() is None
+    mock_app.bot.send_message.assert_awaited_once()
+    # Vuelve sin avisar (solo errores) y, si se cae otra vez, se avisa de nuevo
+    assert await engine.run_termo_watch() is None
+    assert "no responde" in (await engine.run_termo_watch() or "")
+    assert mock_app.bot.send_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_termo_watch_waits_for_quiet_hours_and_needs_the_server(mock_app, settings):
+    settings.quiet_hours_start = "00:00"
+    settings.quiet_hours_end = "23:59"
+    mock_app.bot_data["mcp_manager"] = _termo_manager(_termo_status())
+    engine = ProactivityEngine(mock_app, settings)
+    assert await engine.run_termo_watch() is None
+    mock_app.bot_data["mcp_manager"].call_tool.assert_not_called()
+
+    mock_app.bot_data["mcp_manager"].get_tools.return_value = []
+    settings.quiet_hours_start, settings.quiet_hours_end = "03:00", "03:01"
+    assert await engine.run_termo_watch() is None
+    mock_app.bot_data["mcp_manager"].call_tool.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_termo_watch_is_scheduled_every_15_minutes(mock_app, settings):
+    engine = ProactivityEngine(mock_app, settings)
+    await engine.start()
+    job = engine.scheduler.get_job("termo_watch")
+    assert job and job.trigger.interval == timedelta(minutes=15)
+    engine.stop()

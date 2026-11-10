@@ -60,6 +60,14 @@ tools:
   web_search: auto
   web_browse: auto
 
+  # Termo y lavadora (wiz-termo-pvpc): consultas y reservas de la lavadora
+  termo_plan: auto
+  termo_estado: auto
+  pvpc_precios: auto
+  lavadora_mejor_inicio: auto
+  lavadora_reservar: auto
+  lavadora_cancelar: auto
+
   # Herramientas internas de Alfred (lectura)
   conversation_search: auto
   schedule_list: auto
@@ -112,6 +120,9 @@ tools:
   obsidian_open_in_ui: confirm
 
   convert_to_markdown: confirm
+
+  # Cambiar el modo del termo (on/off/boost) actúa sobre un aparato de la casa
+  termo_modo: confirm
 
   # ----------------------------------------
   # 🟠 Borrados (confirm_destructive, 2 toques)

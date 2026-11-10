@@ -53,7 +53,7 @@ graph TD
     end
 
     subgraph Pro ["Motor proactivo (src/alfred/proactivity)"]
-        Sched[APScheduler: jobs de scheduled_jobs, heartbeat, Hevy watcher]
+        Sched[APScheduler: jobs de scheduled_jobs, heartbeat, vigilante del termo]
     end
 
     Auth --> Handlers --> Loop
@@ -109,7 +109,7 @@ graph TD
 - `db.py` — `alfred.db`:
   - `messages`: historial de todas las sesiones (`/clear` renombra la sesión a `archived_*`, no borra).
   - `messages_fts`: índice FTS5 sobre el contenido, alimentado por trigger; base de `conversation_search`.
-  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado).
+  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo).
   - `llm_usage` (`usage.py`): modelo, tarea, tokens y coste estimado de cada petición, sin contenido.
 - `schedules.py` — tabla `scheduled_jobs` (recordatorios y tareas; las de sistema llevan `system_key`).
 - `longterm.py` — `USER.md`, `MEMORY.md` y `HEARTBEAT.md` en `ALFRED_VAULT_DIR` del vault: editables por el usuario, inyectados en el prompt, con límite de tamaño para forzar la consolidación.
@@ -128,7 +128,7 @@ graph TD
 - Ver [`SECURITY.md`](SECURITY.md).
 
 ### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
-- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y el heartbeat.
+- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes), el heartbeat y el vigilante del termo (sin LLM).
 - Ver [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md).
 
 ### 3.8. Vault y Obsidian (`src/alfred/vault/`, `src/alfred/system/obsidian.py`)
@@ -141,7 +141,7 @@ graph TD
 - `vault/capture.py` → `ExtractStore`: guarda los documentos enviados con `#extracto` en la carpeta de extractos.
 
 ### 3.9. Integración MCP (`src/alfred/mcp/client.py`)
-- `segundo-cerebro`, `mcp-obsidian` (solo si Obsidian está abierto) y `markitdown`, configurados en `config/mcp_servers.json` con variables `${VAR}` resueltas desde `Settings`.
+- `segundo-cerebro`, `mcp-obsidian` (solo si Obsidian está abierto), `markitdown` y `wiz-termo-pvpc` (termo y lavadora), configurados en `config/mcp_servers.json` con variables `${VAR}` resueltas desde `Settings`.
 - `vault_search` se descompone en subconsultas si no hay resultados; las lecturas de `mcp-obsidian` caen a `vault_*` si la API REST no responde.
 
 ---

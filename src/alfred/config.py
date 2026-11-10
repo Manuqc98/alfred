@@ -180,6 +180,10 @@ class Settings(BaseSettings):
         default="07:30",
         description="Fin del horario de silencio para avisos no solicitados (HH:MM)",
     )
+    termo_watch_interval_minutes: int = Field(
+        default=15,
+        description="Minutos entre revisiones de alertas del termo (wiz-termo-pvpc); 0 = desactivado",
+    )
 
     # Audio & Transcripción
     voice_transcriber: str = Field(

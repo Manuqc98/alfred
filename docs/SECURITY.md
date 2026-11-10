@@ -40,6 +40,7 @@ El agente las invoca de forma autónoma:
 - **Finanzas y sincronizaciones:** `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync`.
 - **Lectura y Cine:** `books_search`, `books_get_summary`, `books_sync`, `letterboxd_search`, `letterboxd_get_summary`, `letterboxd_sync`.
 - **Web:** `web_search`, `web_browse`.
+- **Termo y lavadora (`wiz-termo-pvpc`):** `termo_plan`, `termo_estado`, `pvpc_precios`, `lavadora_mejor_inicio`, `lavadora_reservar`, `lavadora_cancelar`. Consultan el demonio local o guardan reservas de la lavadora; ninguna enciende ni apaga nada.
 - **Gmail (solo lectura, scope `gmail.readonly`):** `gmail_list_unread`, `gmail_search`, `gmail_read_thread`. El correo es la vía más probable de inyección de prompts (cualquiera puede escribirte): su contenido llega siempre como `<untrusted_external_content>` y Alfred no tiene herramientas para enviar, modificar ni borrar correo.
 - **Herramientas internas de Alfred:** `vault_append` (append-only, solo inbox y notas de captura), `memory_add`, `memory_replace`, `memory_remove` (ficheros de memoria del vault), `conversation_search`, `schedule_create`, `schedule_list`, `schedule_cancel`.
 - **Borrados sin confirmación (decisión del usuario, ADR-012):** `gcal_delete_event`, `hevy_delete_routine`.
@@ -50,6 +51,7 @@ El agente las invoca de forma autónoma:
 ### 🟡 Nivel 2: `confirm` (Sobrescritura de notas)
 - **Obsidian / Vault:** `vault_write_note` (sobrescribe la nota completa), `vault_convert_to_markdown`, `obsidian_append_content`, `obsidian_patch_content`, `obsidian_put_content`, `obsidian_open_in_ui`.
 - **Conversión:** `convert_to_markdown` (cuando la invoca el LLM; los documentos que envías tú se convierten directamente).
+- **Termo:** `termo_modo` (enciende o apaga un aparato de la casa).
 - Cualquier herramienta **no listada** en `permissions.yaml`.
 
 > **Flujo:** Alfred muestra los argumentos exactos (escapados en HTML) con `[✅ Aprobar]` `[❌ Rechazar]`. El texto con el que el modelo anuncia la acción va en el mismo mensaje que la tarjeta.
