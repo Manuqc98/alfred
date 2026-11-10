@@ -140,6 +140,10 @@ class Settings(BaseSettings):
         default="00_Inbox/{date}.md",
         description="Nota destino de las capturas rápidas ({date} = AAAA-MM-DD)",
     )
+    finance_extracts_dir: str = Field(
+        default="99_Attachments/Finanzas/Extractos",
+        description="Carpeta del vault con los extractos financieros (la de finance_sync y broker_sync)",
+    )
     read_later_note: str = Field(
         default="03_Resources/Leer_despues.md",
         description="Nota donde se guardan los enlaces para leer después",

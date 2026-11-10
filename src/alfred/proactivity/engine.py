@@ -17,6 +17,12 @@ from telegram.constants import ParseMode
 from telegram.ext import Application
 
 from alfred.config import Settings
+from alfred.finance.ibkr_report import (
+    FLEX_STATEMENT_FILE,
+    format_ibkr_report,
+    parse_flex_positions,
+)
+from alfred.finance.update import sync_ibkr
 from alfred.gateway.formatting import (
     escape_html,
     markdown_to_telegram_html,
@@ -38,18 +44,23 @@ from alfred.proactivity.prompts import (
     HEARTBEAT_PROMPT,
     HEVY_WORKOUT_PROMPT,
     MORNING_BRIEFING_PROMPT,
-    WEEKLY_FINANCE_PROMPT,
     WEEKLY_REVIEW_PROMPT,
 )
 
 logger = logging.getLogger("alfred.proactivity.engine")
 
+# Sin LLM: sincroniza el extracto Flex y calcula el informe a partir de él
+IBKR_WEEKLY_DESCRIPTION = (
+    "Sincroniza Interactive Brokers (extracto Flex) y envía las que más ganan y pierden y la "
+    "rentabilidad de cada activo, sin LLM."
+)
+
 # Tareas de sistema sembradas como filas editables/cancelables la primera vez que arranca Alfred.
 # Quitar una de aquí la desactiva en el siguiente arranque (ver _seed_system_jobs)
 SYSTEM_JOBS: List[Tuple[str, str, str, str]] = [
     ("morning_briefing", "Morning Briefing", "0 8 * * *", MORNING_BRIEFING_PROMPT),
-    ("weekly_finance", "Resumen Financiero Semanal", "0 10 * * sat", WEEKLY_FINANCE_PROMPT),
     ("weekly_review", "Revisión Semanal", "0 19 * * sun", WEEKLY_REVIEW_PROMPT),
+    ("ibkr_weekly", "Informe semanal de IBKR", "0 15 * * fri", IBKR_WEEKLY_DESCRIPTION),
 ]
 
 DEFAULT_HEARTBEAT_CHECKLIST = (
@@ -305,6 +316,13 @@ class ProactivityEngine:
             if job.message:
                 await self.send_reminder(job)
                 text = job.message
+            elif job.system_key == "ibkr_weekly":
+                text = await self.run_ibkr_report()
+                await self._send_html(user_id, text)
+                if orchestrator:
+                    await orchestrator.record_proactive_message(
+                        str(user_id), job.title, strip_html_tags(text)
+                    )
             elif job.system_key == "morning_briefing":
                 # El prompt guardado en la fila es el de la siembra: el actual vive en el código
                 text = await self.generate_morning_briefing(str(user_id), title=job.title)
@@ -406,6 +424,31 @@ class ProactivityEngine:
             logger.warning("No se pudo avisar del saldo agotado: %s", err)
             return
         await set_state(self.db_path, "billing_alert_day", today)
+
+    async def run_ibkr_report(self) -> str:
+        """Descarga el extracto Flex de IBKR y devuelve el informe de rentabilidad (HTML)."""
+        mcp_manager = self.app.bot_data.get("mcp_manager")
+        error = await sync_ibkr(mcp_manager) if mcp_manager else "herramientas MCP no disponibles"
+        path = self.settings.vault_path / self.settings.finance_extracts_dir / FLEX_STATEMENT_FILE
+        try:
+            report = parse_flex_positions(path)
+        except (OSError, ValueError) as err:
+            reason = escape_html(error or str(err))
+            return f"📈 <b>Interactive Brokers</b>\n⚠️ No he podido preparar el informe: {reason}"
+        return format_ibkr_report(report, sync_error=error)
+
+    async def _send_html(self, chat_id: int, text: str) -> None:
+        """Envía HTML ya formateado (sin pasar por Markdown), en trozos por líneas si es largo."""
+        chunk = ""
+        for line in text.splitlines():
+            if chunk and len(chunk) + len(line) + 1 > 3500:
+                await self.app.bot.send_message(
+                    chat_id=chat_id, text=chunk, parse_mode=ParseMode.HTML
+                )
+                chunk = ""
+            chunk = f"{chunk}\n{line}" if chunk else line
+        if chunk:
+            await self.app.bot.send_message(chat_id=chat_id, text=chunk, parse_mode=ParseMode.HTML)
 
     def _inbox_listing(self) -> str:
         """Notas más recientes del inbox del vault (nombre y fecha), leídas del disco."""

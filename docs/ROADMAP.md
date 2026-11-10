@@ -102,6 +102,7 @@ flowchart LR
 - [x] Implementar el *Resumen Financiero Semanal* (Sábados 10:00):
   - Consulta patrimonial (`finance_get_summary`, `finance_list_positions`).
   - Desglose por posición y rendimiento.
+  - Retirado en noviembre de 2026: solo leía la base de datos de finanzas y las plataformas no se sincronizan solas (no todas tienen API oficial).
 - [x] Implementar la *Evening Review* (21:30):
   - Cierre de jornada y primer evento del día siguiente.
   - Retirada después: el usuario solo quiere el briefing matutino.
@@ -159,6 +160,11 @@ flowchart LR
 
 ### Fase 12: Modo «piensa a fondo»
 - [x] `/pensar`: dossier con lecturas de Alfred, Gemini 4 Argon vía el CLI de Antigravity (aislado y sin permisos) y respaldo por API (ADR-015).
+
+### Fase 13: Finanzas sin LLM
+- [x] Informe semanal de IBKR (viernes 15:00): `broker_sync` + rentabilidad por activo desde el extracto Flex (ADR-016).
+- [x] Extractos por Telegram con `#extracto` y botón «📊 Actualizar patrimonio».
+- [x] Evento trimestral en Google Calendar para actualizar el patrimonio con los extractos manuales.
 
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).

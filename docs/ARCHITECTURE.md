@@ -135,6 +135,11 @@ graph TD
 - `VaultWriter`: escritura append-only con rutas canonicalizadas, sin carpetas ocultas, limitada al inbox y a las notas de captura (`config/capture_routes.yaml` + nota de lectura).
 - `start_obsidian` lanza Obsidian (Flatpak, `DISPLAY=:0`); tras arrancarlo desde `/status`, `MCPManager.connect_server("mcp-obsidian")` lo conecta en caliente.
 
+### 3.8b. Finanzas sin LLM (`src/alfred/finance/`)
+- `ibkr_report.py`: lee las posiciones abiertas del extracto Flex de IBKR (CSV), con coste y P&L latente, y genera el informe HTML de los viernes (`ibkr_weekly`).
+- `update.py`: llama directamente a las herramientas 🟢 de sincronización (`broker_sync`, `finance_sync`, `openbanking_sync`) y resume el patrimonio para el botón «📊 Actualizar patrimonio».
+- `vault/capture.py` → `ExtractStore`: guarda los documentos enviados con `#extracto` en la carpeta de extractos.
+
 ### 3.9. Integración MCP (`src/alfred/mcp/client.py`)
 - `segundo-cerebro`, `mcp-obsidian` (solo si Obsidian está abierto) y `markitdown`, configurados en `config/mcp_servers.json` con variables `${VAR}` resueltas desde `Settings`.
 - `vault_search` se descompone en subconsultas si no hay resultados; las lecturas de `mcp-obsidian` caen a `vault_*` si la API REST no responde.

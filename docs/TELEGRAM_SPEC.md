@@ -51,6 +51,9 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 ### 2.4. Fotos y Documentos
 - **Fotos:** se envían a Gemini como imagen junto al pie de foto. Sin pie, Alfred la describe y propone la acción útil (ticket → registrar gasto con `#gasto`, cartel/captura con fecha → evento, pizarra → nota), preguntando antes de guardar.
 - **Documentos** (PDF, Office, etc., ≤20 MB): se convierten a Markdown con `markitdown` (los de texto plano se leen directamente), se enmascaran y se pasan al LLM como contenido no confiable junto al pie del mensaje (por defecto: resumir y preguntar qué hacer).
+- **Extractos financieros** (`#extracto` en el pie; PDF, CSV o Excel): no pasan por el LLM. Se guardan tal cual en `FINANCE_EXTRACTS_DIR` del vault, sin sobrescribir; si el nombre existe, se añade la fecha. La respuesta trae el botón `[📊 Actualizar patrimonio]`:
+  - Importa los extractos (`finance_sync`) y sincroniza IBKR (`broker_sync`) y los bancos (`openbanking_sync`).
+  - Responde con el estado de cada fuente y el patrimonio neto por plataforma.
 - El historial guarda el texto del turno, no la imagen.
 
 ### 2.5. Notas de Voz (Voice-First)
@@ -121,7 +124,7 @@ Si ignoras un botón y escribes otra cosa, la acción se cancela y el botón que
 
 Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 
-1. **Morning Briefing** (08:00), **Resumen Financiero** (sábado 10:00) y **Revisión Semanal** (domingo 19:00): tareas de sistema editables/cancelables con `/reminders`.
+1. **Morning Briefing** (08:00), **Revisión Semanal** (domingo 19:00) e **Informe semanal de IBKR** (viernes 15:00, sin LLM): tareas de sistema editables/cancelables con `/reminders`.
 2. **Recordatorios** que pides por chat, con botones `[✅ Hecho] [⏰ +1h] [🌅 Mañana]`.
 3. **Heartbeat** cada 2 horas en horario despierto: solo escribe si hay algo accionable (checklist editable `HEARTBEAT.md`).
 4. **Vigilante post-entreno** (18:00–22:00): al detectar un entreno nuevo en Hevy lo sincroniza y te resume volumen y PRs.

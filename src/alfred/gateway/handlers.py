@@ -23,6 +23,7 @@ from telegram.ext import ContextTypes
 
 from alfred.agent.loop import ProcessResult, _truncate_output
 from alfred.agent.prompt import TONOS_DISPONIBLES
+from alfred.finance.update import update_wealth
 from alfred.gateway.formatting import (
     escape_html,
     markdown_to_telegram_html,
@@ -41,6 +42,9 @@ START_TIME = time.time()
 
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024  # Límite de descarga de la Bot API
 PLAIN_TEXT_SUFFIXES = {".txt", ".md", ".csv", ".json", ".log", ".yaml", ".yml"}
+# Documentos con esta etiqueta en el pie van a la carpeta de extractos, sin LLM
+EXTRACT_TAG = "#extracto"
+FIN_UPDATE_CALLBACK = "fin_update"
 # Más largo que esto, el texto previo a una confirmación se envía aparte (límite de 4096)
 MAX_APPROVAL_INTRO_CHARS = 2000
 _URL_ONLY = re.compile(r"^\s*(https?://\S+)\s*$")
@@ -286,6 +290,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "• <code>+idea rápida</code> — se guarda al instante en el inbox del vault (#idea, #gasto…)\n"
         "• Un enlace — lo resumo y lo guardo para leer después\n"
         "• Fotos (tickets, carteles, pizarras) y documentos PDF/Office\n"
+        "• Extractos de banco o bróker con <code>#extracto</code> en el pie — se guardan en el vault\n"
         "• «Recuérdame mañana a las 9…» o «cada lunes revisa…»\n\n"
         "<b>Comandos:</b>\n"
         "• /briefing — Morning Briefing bajo demanda\n"
@@ -920,6 +925,9 @@ async def document_message_handler(
     if doc.file_size and doc.file_size > MAX_DOCUMENT_BYTES:
         await update.message.reply_text("⚠️ El documento supera los 20 MB que permite Telegram.")
         return
+    if EXTRACT_TAG in (update.message.caption or "").lower():
+        await _save_extract(update, context)
+        return
 
     orchestrator = context.bot_data.get("orchestrator")
     _wake_if_sleeping(context, "document")
@@ -956,6 +964,50 @@ async def document_message_handler(
         "</untrusted_external_content>"
     )
     await _run_agent_turn(update, context, text)
+
+
+async def _save_extract(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Documento con #extracto: se guarda tal cual en la carpeta de extractos, sin LLM."""
+    message = update.message
+    store = context.bot_data.get("extract_store")
+    if not message or not message.document:
+        return
+    if not store:
+        await message.reply_text("❌ La carpeta de extractos no está configurada.")
+        return
+    file_name = message.document.file_name or "extracto"
+    try:
+        telegram_file = await message.document.get_file()
+        data = bytes(await telegram_file.download_as_bytearray())
+        saved = store.save(file_name, data)
+    except ValueError as err:
+        await message.reply_text(f"⚠️ {err}")
+        return
+    except Exception as err:
+        logger.error("Error guardando un extracto: %s", err)
+        await message.reply_text(f"⚠️ No pude guardar el extracto: {err}")
+        return
+    keyboard = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("📊 Actualizar patrimonio", callback_data=FIN_UPDATE_CALLBACK)]]
+    )
+    await message.reply_text(
+        f"📥 Guardado en <code>{escape_html(store.extracts_dir)}/{escape_html(saved.name)}</code>.\n"
+        "Cuando hayas enviado todos, pulsa el botón para importarlos con IBKR y los bancos.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=keyboard,
+    )
+
+
+async def _handle_finance_update(query, context: ContextTypes.DEFAULT_TYPE) -> None:
+    mcp_manager = context.bot_data.get("mcp_manager")
+    if not mcp_manager:
+        await query.edit_message_text("❌ Las herramientas de finanzas no están disponibles.")
+        return
+    await query.edit_message_text(
+        "⏳ <i>Importando extractos y sincronizando IBKR y bancos…</i>", parse_mode=ParseMode.HTML
+    )
+    if query.message:
+        await query.message.reply_text(await update_wealth(mcp_manager), parse_mode=ParseMode.HTML)
 
 
 async def _execute_approved(update: Update, context: ContextTypes.DEFAULT_TYPE, action) -> None:
@@ -1091,7 +1143,12 @@ async def callback_query_handler(
         asyncio.create_task(_graceful_exit())
         return
 
-    # 3. Recordatorios y tareas programadas
+    # 3. Patrimonio: importar los extractos recibidos con #extracto
+    if data == FIN_UPDATE_CALLBACK:
+        await _handle_finance_update(query, context)
+        return
+
+    # 3b. Recordatorios y tareas programadas
     if data.startswith(("rem_done:", "rem_snooze:", "job_cancel:")):
         await _handle_reminder_callback(query, context, data)
         return

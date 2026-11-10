@@ -193,3 +193,25 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - agy como cerebro principal: sin herramientas de Alfred, +4 s por llamada, gasta la cuota del IDE y convierte el uso en automatizado.
   - Gemini 4 Argon por la API: sin riesgo para la cuenta y con herramientas, pero ~0,15–0,20 $ por consulta. Sigue siendo la alternativa si Google aclara que este uso no está permitido.
 - **Consecuencias**: Respuestas de Argon sin coste de API. El prompt viaja con las condiciones del plan de consumo de Antigravity y queda un riesgo residual, sin aclarar, sobre los términos de uso.
+
+---
+
+## ADR-016: Finanzas Calculadas sin LLM y Extractos por Telegram
+
+- **Estado**: Aceptado.
+- **Contexto**:
+  - El resumen financiero semanal solo leía `finance.sqlite` y nada lo sincronizaba, así que mostraba datos desfasados.
+  - Otros brokers sin API oficial (ver `LIMITATIONS.md` §2.D) no se sincronizan solos; Interactive Brokers sí, con el servicio Flex.
+  - El usuario quiere cada viernes las posiciones de IBKR que más ganan y pierden y la rentabilidad por activo. Además, una vez al trimestre, importar a mano los extractos del resto de plataformas.
+- **Decisión**:
+  - Tarea de sistema `ibkr_weekly` (viernes 15:00, sin LLM): `broker_sync` y un informe calculado en código desde la sección de posiciones abiertas del extracto Flex (`CostBasisMoney`, `FifoPnlUnrealized`). No se toca `segundo-cerebro`.
+  - Documentos con `#extracto` → `ExtractStore` en `FINANCE_EXTRACTS_DIR`, con el botón «📊 Actualizar patrimonio» (`finance_sync`, `broker_sync`, `openbanking_sync`, `finance_get_summary`).
+  - El recordatorio trimestral es un evento recurrente de Google Calendar (primer domingo de enero, abril, julio y octubre, 17:00), no una tarea de Alfred, por decisión del usuario.
+- **Alternativas descartadas**:
+  - Que el LLM redacte el informe: las cifras financieras deben salir exactas y gratis; el usuario prefirió solo cifras.
+  - Ampliar `finance_engine` para guardar el coste de compra: obligaba a modificar `segundo-cerebro`.
+  - Automatizar brokers sin API oficial mediante librerías no oficiales: exige 2FA y es frágil.
+- **Consecuencias**:
+  - Informe semanal exacto y sin coste de API.
+  - Nueva escritura de ficheros en el vault, acotada a una carpeta, a extensiones de extracto y sin sobrescribir.
+  - La rentabilidad por activo excluye el efecto divisa.

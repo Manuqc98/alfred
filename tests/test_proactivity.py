@@ -86,7 +86,7 @@ async def test_start_seeds_system_jobs_once(mock_app, settings):
 
     jobs = await list_jobs(settings.database_path)
     keys = {j.system_key for j in jobs}
-    assert keys == {"morning_briefing", "weekly_finance", "weekly_review"}
+    assert keys == {"morning_briefing", "weekly_review", "ibkr_weekly"}
 
     scheduler_ids = {j.id for j in engine.scheduler.get_jobs()}
     assert "heartbeat" in scheduler_ids

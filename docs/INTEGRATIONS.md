@@ -157,6 +157,9 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 - `openbanking_sync()`: 🟢 Sincroniza cuentas bancarias corrientes mediante PSD2 / Open Banking.
 - `broker_live_login(code, phone_no, pin)`: 🔴 **Bloqueado** (flujo de autenticación 2FA fuera de prompts).
 - `broker_configure(token, query_id)`: 🔴 **Bloqueado** (gestión de credenciales de broker fuera de prompts).
+- **Llamadas automáticas, sin LLM** (`finance/update.py`):
+  - `broker_sync` cada viernes a las 15:00 (`ibkr_weekly`). El informe se calcula leyendo `IBKR_FlexStatement_Live.csv` de `FINANCE_EXTRACTS_DIR`: `CostBasisMoney` y `FifoPnlUnrealized`, que `finance.sqlite` no guarda.
+  - `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary` desde el botón «📊 Actualizar patrimonio».
 
 ### 4.5. Lectura, Cine y Conversión
 - `books_search(query, limit)` / `books_get_summary()`: 🟢 Consulta de biblioteca personal y listas de lectura.

@@ -137,3 +137,53 @@ class VaultWriter:
             return []
         items = [ln.strip()[6:].strip() for ln in lines if ln.strip().startswith("- [ ]")]
         return items[-limit:]
+
+
+EXTRACT_SUFFIXES = frozenset({".pdf", ".csv", ".xlsx", ".xls"})
+_UNSAFE_NAME_CHARS = re.compile(r"[^\w.\- ]+", re.UNICODE)
+
+
+class ExtractStore:
+    """Guarda en la carpeta de extractos del vault los documentos financieros que envía el usuario.
+
+    Es la única escritura binaria sin confirmación: solo ocurre cuando el usuario manda el
+    fichero con `#extracto`, solo en esa carpeta, solo con extensiones de extracto y sin
+    sobrescribir nunca (si el nombre existe, se añade la fecha y hora).
+    """
+
+    def __init__(
+        self, vault_path: Path, extracts_dir: str, timezone: str = "Europe/Madrid"
+    ) -> None:
+        self.vault_path = Path(vault_path)
+        self.extracts_dir = extracts_dir
+        self.tz = ZoneInfo(timezone)
+
+    def directory(self) -> Path:
+        rel = self.extracts_dir.strip()
+        if Path(rel).is_absolute():
+            raise ValueError("La carpeta de extractos debe ser relativa al vault.")
+        root = self.vault_path.resolve()
+        target = (root / rel).resolve()
+        if root not in target.parents:
+            raise ValueError("La carpeta de extractos queda fuera del vault.")
+        if any(part.startswith(".") for part in target.relative_to(root).parts):
+            raise ValueError("La carpeta de extractos no puede estar oculta.")
+        return target
+
+    def save(self, filename: str, data: bytes, now: Optional[datetime] = None) -> Path:
+        name = _UNSAFE_NAME_CHARS.sub("_", Path(filename).name).strip(" ._") or "extracto"
+        suffix = Path(name).suffix.lower()
+        if suffix not in EXTRACT_SUFFIXES:
+            raise ValueError(
+                f"Solo guardo extractos {', '.join(sorted(EXTRACT_SUFFIXES))}; no {suffix or 'sin extensión'}."
+            )
+        folder = self.directory()
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / name
+        if target.exists():
+            stamp = (now or datetime.now(self.tz)).strftime("%Y%m%d-%H%M%S")
+            target = folder / f"{Path(name).stem}_{stamp}{suffix}"
+        with target.open("xb") as handle:  # "x": nunca sobrescribe
+            handle.write(data)
+        logger.info("Extracto guardado en la carpeta de extractos (%d bytes).", len(data))
+        return target

@@ -8,7 +8,7 @@ Alfred no solo responde: te escribe cuando hay algo útil que decir, recuerda lo
 
 | Pieza | Disparador | ¿Usa LLM? | Persistencia |
 |---|---|---|---|
-| Tareas de sistema (briefing, finanzas, revisión semanal) | Crontab sembrado en `scheduled_jobs` | Sí (`run_background_task`) | Fila con `system_key`; cancelable con `/reminders` |
+| Tareas de sistema (briefing, revisión semanal, informe de IBKR) | Crontab sembrado en `scheduled_jobs` | Sí (`run_background_task`) | Fila con `system_key`; cancelable con `/reminders` |
 | Recordatorios del usuario (`message`) | Fecha ISO o crontab | No | `scheduled_jobs` |
 | Tareas del usuario (`prompt`) | Fecha ISO o crontab | Sí | `scheduled_jobs` |
 | Heartbeat | Cada `HEARTBEAT_INTERVAL_MINUTES` en `[HEARTBEAT_START_HOUR, HEARTBEAT_END_HOUR)` | Sí (modelo ligero si existe) | Últimos 3 avisos en `kv_state` |
@@ -43,12 +43,12 @@ sequenceDiagram
 | `system_key` | Cuándo | Contenido |
 |---|---|---|
 | `morning_briefing` | `0 8 * * *` | Eventos de hoy, tareas pendientes/vencidas, correos sin leer de la bandeja principal, notas del inbox. También bajo demanda con `/briefing`. Datos precargados sin LLM (`BRIEFING_SOURCES` y listado del inbox leído del disco): una sola petición, con las lecturas de `BRIEFING_TOOLS` por si falta algún detalle. Su prompt sale siempre del código, no de la fila sembrada. |
-| `weekly_finance` | `0 10 * * sat` | Valor neto, posiciones y rentabilidad frente a cost basis. |
+| `ibkr_weekly` | `0 15 * * fri` | Sin LLM.<br>1. Lanza `broker_sync`, que descarga el extracto Flex oficial de Interactive Brokers.<br>2. Lee las posiciones abiertas del CSV (`finance/ibkr_report.py`).<br>3. Envía el valor, el coste y la ganancia o pérdida latente, las 3 posiciones que más ganan y las 3 que más pierden, y la rentabilidad de cada activo en su divisa.<br>Si la sincronización falla, avisa y usa el último extracto con su fecha. Los datos son del cierre del día hábil anterior. |
 | `weekly_review` | `0 19 * * sun` | Entrenos de la semana, agenda destacada, tareas y notas nuevas; 3 focos para la siguiente. |
 
 Los prompts están en `proactivity/prompts.py`. Si una tarea de sistema falla porque la API se ha quedado sin saldo (HTTP 402), Alfred lo avisa por Telegram una vez al día. Se siembran **una sola vez**: si cancelas una desde `/reminders`, no reaparece al reiniciar. Se omiten mientras Alfred hiberna (`/sleep`).
 
-Una tarea que se quita de `SYSTEM_JOBS` se desactiva en el siguiente arranque, aunque su fila siga en `scheduled_jobs`. Así se retiró el `evening_review` (21:30).
+Una tarea que se quita de `SYSTEM_JOBS` se desactiva en el siguiente arranque, aunque su fila siga en `scheduled_jobs`. Así se retiraron el `evening_review` (21:30) y el `weekly_finance` (sábados 10:00): este último solo leía `finance.sqlite` y, sin sincronizaciones periódicas, resumía datos desfasados (ver `LIMITATIONS.md` §2.D).
 
 ---
 

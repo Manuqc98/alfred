@@ -83,7 +83,8 @@ src/alfred/
 │   ├── permissions.py   # PermissionGate (lee config/permissions.yaml, fail-closed)
 │   ├── approval.py      # ActionRegistry: acciones pendientes de confirmar (RAM, 10 min)
 │   └── redaction.py     # redact_sensitive_data (IBAN, tarjetas, CCC, DNI/NIE)
-├── vault/capture.py     # VaultWriter: escritura append-only y confinada al vault
+├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
+├── finance/             # Sin LLM: informe de IBKR desde el extracto Flex y actualización de patrimonio
 ├── voice/transcriber.py # Whisper local (CUDA → CPU) o Gemini
 └── system/obsidian.py   # Lanzar Obsidian (Flatpak, DISPLAY=:0)
 
@@ -143,6 +144,7 @@ alfred.db                # Base de datos en uso (gitignored)
   - No confíes en que el modelo, sobre todo el ligero, decida consultar algo por su cuenta.
 - El texto final se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
+- El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: `broker_sync` y un cálculo en código desde el extracto Flex (`finance/ibkr_report.py`).
 
 ---
 
@@ -199,6 +201,7 @@ alfred.db                # Base de datos en uso (gitignored)
    - No se añaden herramientas que envíen, modifiquen o borren correo sin decisión explícita del usuario, un ADR y confirmación `confirm`.
 6. **Escrituras en el vault**:
    - Sin confirmación, solo a través de `VaultWriter`, que es append-only, rechaza rutas absolutas, `../`, carpetas ocultas y ficheros que no sean `.md`, y escribe únicamente en el inbox, las rutas de captura o `READ_LATER_NOTE`.
+   - Única excepción: `ExtractStore`. Guarda PDF, CSV o Excel enviados con `#extracto` solo en `FINANCE_EXTRACTS_DIR` y nunca sobrescribe.
    - Borrar notas está en `deny`.
 7. **Pares tool-call/tool-result**:
    - Cada `ToolCall` guardado en SQLite tiene su `ToolResult` en el mensaje siguiente.

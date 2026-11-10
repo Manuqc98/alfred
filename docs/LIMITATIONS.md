@@ -42,6 +42,23 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - **Longitud máxima por mensaje**: Telegram impone un límite estricto de 4096 caracteres por mensaje. Alfred divide los mensajes extensos en bloques de 3500 caracteres respetando párrafos, pero respuestas extremadamente masivas pueden generar varios mensajes consecutivos.
 - **Long Polling**: Alfred utiliza Long Polling en lugar de Webhooks. Esto simplifica el despliegue al no requerir IP pública, puertos abiertos ni certificados SSL, pero introduce una latencia intrínseca de entre 200ms y 500ms en la recepción de mensajes.
 
+### D. Finanzas: datos solo tan recientes como la última importación
+- Las herramientas `finance_get_summary` y `finance_list_positions` **leen `finance.sqlite`**: no sincronizan nada. Sin una sincronización previa, devuelven lo último importado.
+- **Plataformas sin API oficial.**
+  - `broker_live_sync` usa una librería no oficial de cliente web en `segundo-cerebro`.
+  - Su sesión web caduca, y volver a entrar exige confirmar en el móvil o un código 2FA (`broker_live_login`, en `deny` para Alfred).
+  - Puede romperse con cualquier cambio del proveedor.
+  - La vía fiable es manual: el CSV de transacciones o los PDF de extractos que importa `finance_sync`.
+- **Interactive Brokers** (`broker_sync`, Flex Web Service oficial) y **los bancos** (`openbanking_sync`, PSD2) sí se pueden sincronizar sin intervención. En PSD2 hay que renovar el consentimiento en el banco cada 90–180 días.
+- Por todo esto se retiró el resumen financiero semanal automático. Para consultar las finanzas, primero hay que sincronizar.
+- **IBKR se sincroniza cada viernes a las 15:00** (`ibkr_weekly`), antes de que abra Wall Street, así que el informe refleja el cierre del día hábil anterior.
+  - La rentabilidad por activo va en la divisa de cada valor: no incluye el efecto del tipo de cambio en las acciones en USD.
+  - El token de Flex caduca (lo fijas al crearlo, hasta un año). Cuando caduque, el informe avisará del error.
+- **Patrimonio completo, una vez al trimestre:** el primer domingo de enero, abril, julio y octubre a las 17:00 tienes un evento en Google Calendar. Ese día:
+  1. Descargas los PDF de tus entidades financieras.
+  2. Se los reenvías a Alfred con `#extracto`.
+  3. Pulsas «📊 Actualizar patrimonio».
+
 ---
 
 ## 3. Gotchas Técnicos y Consideraciones

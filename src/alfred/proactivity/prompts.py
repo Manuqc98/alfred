@@ -10,13 +10,6 @@ Datos ya consultados para ti: eventos de hoy y mañana (gcal_list_events), tarea
 Presenta un resumen ejecutivo con viñetas y emojis: horarios, prioridades, correos que requieren atención (remitente y asunto, sin copiar su contenido) y enfoque del día.
 Si alguna fuente devolvió un error, indícalo en una línea y continúa con el resto. Usa herramientas solo si te falta un detalle que no esté en los datos."""
 
-WEEKLY_FINANCE_PROMPT = (
-    "Genera el Resumen Financiero Semanal. "
-    "Consulta con finance_get_summary y finance_list_positions el valor neto total, las posiciones "
-    "abiertas y su rentabilidad respecto al precio medio de compra (cost basis). "
-    "Presenta un informe patrimonial ejecutivo, estructurado y claro."
-)
-
 WEEKLY_REVIEW_PROMPT = (
     "Genera la Revisión Semanal del domingo. "
     "Resume la semana que termina: entrenamientos en Hevy (hevy_query_sql: sesiones y volumen de "

@@ -44,7 +44,7 @@ from alfred.mcp.client import MCPManager
 from alfred.memory.db import get_state, init_db
 from alfred.memory.longterm import LongTermMemory
 from alfred.proactivity.engine import ProactivityEngine
-from alfred.vault.capture import VaultWriter
+from alfred.vault.capture import ExtractStore, VaultWriter
 from alfred.voice.transcriber import GeminiTranscriber, WhisperTranscriber
 
 logger = logging.getLogger("alfred.gateway.bot")
@@ -139,6 +139,9 @@ def create_bot_application(
     application.bot_data["transcriber"] = transcriber
     application.bot_data["mcp_manager"] = mcp_manager
     application.bot_data["vault_writer"] = vault_writer
+    application.bot_data["extract_store"] = ExtractStore(
+        settings.vault_path, settings.finance_extracts_dir, timezone=settings.timezone
+    )
     application.bot_data["deep_thinker"] = deep_thinker
     application.bot_data["proactivity_engine"] = ProactivityEngine(
         application, settings, long_term_memory=long_term_memory

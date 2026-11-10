@@ -2,14 +2,14 @@
 
 > **Asistente personal proactivo, ubicuo y autónomo (inspirado en Alfred Pennyworth, mayordomo de Batman) vía Telegram.**
 
-Alfred es un agente personal diseñado para operar de forma continua como un servicio autónomo en segundo plano sobre tu PC local con Linux. A diferencia de un asistente reactivo de chat clásico, Alfred combina **mensajería instantánea (Telegram por Long Polling)**, **ejecución segura de herramientas (herramientas MCP y scripts locales)**, **memoria persistente de amplio contexto** y un **motor proactivo basado en eventos y cron** para anticiparse a necesidades, enviar briefings matutinos, resúmenes financieros semanales y gestionar la vida digital sin necesidad de intervención manual constante.
+Alfred es un agente personal diseñado para operar de forma continua como un servicio autónomo en segundo plano sobre tu PC local con Linux. A diferencia de un asistente reactivo de chat clásico, Alfred combina **mensajería instantánea (Telegram por Long Polling)**, **ejecución segura de herramientas (herramientas MCP y scripts locales)**, **memoria persistente de amplio contexto** y un **motor proactivo basado en eventos y cron** para anticiparse a necesidades, enviar briefings matutinos y revisiones semanales y gestionar la vida digital sin necesidad de intervención manual constante.
 
 ---
 
 ## 🎯 Visión y Objetivos
 
 1. **Ubicuo y accesible:** Accesible desde el teléfono móvil mediante Telegram (texto, notas de voz transcritas en local, botones inline y comandos rápidos).
-2. **Proactivo, no solo reactivo:** Morning briefing, resumen financiero y revisión semanal; recordatorios y tareas recurrentes que le pides hablando ("recuérdame mañana a las 9…", "cada viernes revisa…"); un heartbeat que solo te escribe si hay algo accionable; y felicitación con PRs al detectar un entreno nuevo en Hevy.
+2. **Proactivo, no solo reactivo:** Morning briefing, revisión semanal e informe de rentabilidad de Interactive Brokers cada viernes; extractos financieros que guardas enviándolos con `#extracto`; recordatorios y tareas recurrentes que le pides hablando ("recuérdame mañana a las 9…", "cada viernes revisa…"); un heartbeat que solo te escribe si hay algo accionable; y felicitación con PRs al detectar un entreno nuevo en Hevy.
 3. **Memoria y captura sin fricción:** Recuerda tus preferencias y hechos en `USER.md`/`MEMORY.md` dentro de tu vault (editables), busca en conversaciones pasadas, guarda ideas al instante con `+texto`, resume y archiva enlaces, y entiende fotos y documentos.
 4. **Integrado con tu ecosistema actual:** Se conecta a los servidores MCP ya existentes en tu entorno (`segundo-cerebro`, `mcp-obsidian`, `markitdown`), unificando 54 herramientas sin reinventar integraciones:
    - 🏋️‍♂️ **Entrenamientos (Hevy)**: Consultas SQL analíticas, sincronización incremental y control de regeneración de dashboards.

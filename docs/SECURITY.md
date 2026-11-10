@@ -93,6 +93,10 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 - La precarga de datos sin LLM (`collect_tool_context`, usada por el heartbeat y el briefing) comprueba que cada herramienta sea 🟢 `auto` y aplica la misma redacción y el mismo encapsulado `<untrusted_external_content>`.
 - La consolidación de memoria previa a `/clear` es la única tarea de fondo con `memory_*`, y solo con ellas.
 - Heartbeat y vigilante de Hevy respetan el horario de silencio (`QUIET_HOURS_*`) y la hibernación (`/sleep`).
+- Finanzas sin LLM (`finance/update.py`), con solo herramientas 🟢:
+  - El informe de IBKR de los viernes llama a `broker_sync`.
+  - El botón «📊 Actualizar patrimonio» llama a `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary`.
+  - Sus respuestas, con saldos y posiciones, no se registran en el log: solo «ok» o «fallo».
 
 ---
 
@@ -118,6 +122,12 @@ Para proteger la privacidad financiera y personal, el módulo `alfred.security.r
 - **Documentos de Identidad (DNI / NIE)**: Se sustituyen por etiquetas genéricas (`[DNI ENMASCARADO]`, `[NIE ENMASCARADO]`), salvo los identificadores propios listados en `REDACTION_ALLOWLIST` (opcional, en `.env`), necesarios para redactar cartas o contratos con tus datos.
 
 La redacción se aplica a: salidas de herramientas (internas y MCP), documentos adjuntos convertidos a texto y ficheros de memoria a largo plazo inyectados en el prompt.
+
+**Extractos por Telegram (ADR-016):** es la única escritura de ficheros no Markdown en el vault sin confirmación, y por eso está acotada (`ExtractStore`):
+- Solo ocurre si el usuario envía el documento con `#extracto`.
+- Solo escribe en `FINANCE_EXTRACTS_DIR`, que debe estar dentro del vault y no oculta.
+- Solo acepta PDF, CSV y Excel, con el nombre saneado y sin directorios.
+- Nunca sobrescribe: si el nombre existe, añade la fecha.
 
 **Modo `/pensar` (Antigravity, ADR-015):**
 - El prompt (perfil, conversación reciente y dossier, ya enmascarados) llega a Google a través de la sesión de Antigravity del usuario. Se rige por las condiciones de su plan de consumo, no por las del API de pago.
