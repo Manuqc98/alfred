@@ -34,7 +34,7 @@ Este fichero es el punto de entrada para cualquier agente que trabaje en el repo
 - **python-telegram-bot 22** con long polling (sin webhooks ni puertos abiertos). Las actualizaciones se procesan una a una.
 - **google-genai** con `gemini-3.5-flash-lite` como modelo principal y una cadena de modelos de respaldo (ver §7).
 - **mcp ≥ 2.3**: cliente stdio contra tres servidores (`segundo-cerebro`, `mcp-obsidian`, `markitdown`).
-- **APScheduler 3.x** (`AsyncIOScheduler`) para recordatorios, briefings, heartbeat y el vigilante de Hevy.
+- **APScheduler 3.x** (`AsyncIOScheduler`) para recordatorios, briefings, heartbeat y las tareas semanales (Hevy, IBKR).
 - **aiosqlite** sobre `alfred.db`, con FTS5 para buscar en conversaciones.
 - **faster-whisper** para la voz en local, con `av==14.2.0` fijado (ver ADR-002).
 - **pydantic-settings**: toda la configuración entra por `.env` y se lee en `src/alfred/config.py`.
@@ -77,7 +77,8 @@ src/alfred/
 │   ├── usage.py         # Tabla llm_usage: tokens y coste por petición (sin contenido)
 │   └── longterm.py      # USER.md, MEMORY.md y HEARTBEAT.md del vault
 ├── proactivity/
-│   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, heartbeat, vigilante de Hevy
+│   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, heartbeat, revisión de Hevy, IBKR
+│   ├── hevy_week.py     # Revisión del viernes: carpetas «Semana …», SQL de la semana, resumen del plan
 │   └── prompts.py       # Prompts autocontenidos de las tareas proactivas
 ├── security/
 │   ├── permissions.py   # PermissionGate (lee config/permissions.yaml, fail-closed)
@@ -140,7 +141,7 @@ alfred.db                # Base de datos en uso (gitignored)
   - Solo ejecuta herramientas `auto`, sin pasar por el LLM, con la misma redacción y encapsulado.
   - El resultado va en el prompt.
   - El heartbeat lo usa con `HEARTBEAT_SOURCES` (calendario, tareas y correo) y el briefing con `BRIEFING_SOURCES` más el listado del inbox. Los dos reciben solo unas pocas lecturas (`HEARTBEAT_TOOLS` / `BRIEFING_TOOLS`), no el catálogo entero.
-  - El vigilante de Hevy hace lo mismo con `hevy_check_new_workouts`.
+  - La revisión de Hevy de los viernes precarga con `hevy_query_sql` los entrenos y las marcas de la semana.
   - No confíes en que el modelo, sobre todo el ligero, decida consultar algo por su cuenta.
 - El texto final se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
@@ -193,6 +194,7 @@ alfred.db                # Base de datos en uso (gitignored)
    - `permissions.yaml` ausente o inválido → `deny` a todo.
    - `deny` se bloquea tanto en el orquestador como en `MCPManager.call_tool`.
 3. **Tareas de fondo**: solo herramientas `auto`, nunca `schedule_*`, `memory_*` ni los borrados `auto` (`AUTO_DELETE_TOOLS`: eventos y rutinas de Hevy). Si piden una de nivel `confirm`, reciben un error en lugar de quedarse esperando.
+   - Única excepción, por decisión del usuario (ADR-017): la revisión de Hevy de los viernes borra con código, no el LLM, las rutinas de las carpetas «Semana …». Solo esas.
 4. **Privacidad**:
    - Toda salida de herramienta, todo documento adjunto y todos los ficheros de memoria pasan por `redact_sensitive_data()` antes de llegar a Gemini, y se envuelven en `<untrusted_external_content>`.
    - Los logs registran nombres de herramientas y niveles de permiso, **nunca** contenido: ni transcripciones, ni correos, ni argumentos con datos personales.
@@ -279,7 +281,7 @@ alfred.db                # Base de datos en uso (gitignored)
 El script abre un servidor local en `:8080` y una URL de consentimiento. **El agente no introduce credenciales de Google**: abre la URL en el navegador del usuario (Brave: `brave-browser "<url>"`) y es el usuario quien inicia sesión y acepta. Después: `systemctl --user restart alfred`.
 
 **Control desde Telegram**:
-- `/sleep`: descarga Whisper de memoria y omite las tareas de sistema, el heartbeat y el vigilante de Hevy. Los recordatorios se entregan igualmente, y cualquier mensaje del usuario lo despierta.
+- `/sleep`: descarga Whisper de memoria y omite las tareas de sistema (también la revisión de Hevy y su borrado de rutinas) y el heartbeat. Los recordatorios se entregan igualmente, y cualquier mensaje del usuario lo despierta.
 - `/wake`: lo reactiva.
 - `/shutdown`: con doble confirmación, para el proceso. `SuccessExitStatus` evita que systemd lo relance.
 

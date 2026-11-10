@@ -8,11 +8,10 @@ Alfred no solo responde: te escribe cuando hay algo útil que decir, recuerda lo
 
 | Pieza | Disparador | ¿Usa LLM? | Persistencia |
 |---|---|---|---|
-| Tareas de sistema (briefing, revisión semanal, informe de IBKR) | Crontab sembrado en `scheduled_jobs` | Sí (`run_background_task`) | Fila con `system_key`; cancelable con `/reminders` |
+| Tareas de sistema (briefing, revisión semanal, revisión de Hevy, informe de IBKR) | Crontab sembrado en `scheduled_jobs` | Sí (`run_background_task`) | Fila con `system_key`; cancelable con `/reminders` |
 | Recordatorios del usuario (`message`) | Fecha ISO o crontab | No | `scheduled_jobs` |
 | Tareas del usuario (`prompt`) | Fecha ISO o crontab | Sí | `scheduled_jobs` |
 | Heartbeat | Cada `HEARTBEAT_INTERVAL_MINUTES` en `[HEARTBEAT_START_HOUR, HEARTBEAT_END_HOUR)` | Sí (modelo ligero si existe) | Últimos 3 avisos en `kv_state` |
-| Vigilante de Hevy | 18:00–22:00 cada 30 min | Solo si hay entreno nuevo | Entrenos notificados en `kv_state` |
 
 ```mermaid
 sequenceDiagram
@@ -43,6 +42,7 @@ sequenceDiagram
 | `system_key` | Cuándo | Contenido |
 |---|---|---|
 | `morning_briefing` | `0 8 * * *` | Eventos de hoy, tareas pendientes/vencidas, correos sin leer de la bandeja principal, notas del inbox. También bajo demanda con `/briefing`. Datos precargados sin LLM (`BRIEFING_SOURCES` y listado del inbox leído del disco): una sola petición, con las lecturas de `BRIEFING_TOOLS` por si falta algún detalle. Su prompt sale siempre del código, no de la fila sembrada. |
+| `hevy_weekly` | `0 10 * * fri` | Repaso de la semana de gimnasio con IA y borrado de las rutinas de las carpetas «Semana …» (ver §5). |
 | `ibkr_weekly` | `0 15 * * fri` | Sin LLM.<br>1. Lanza `broker_sync`, que descarga el extracto Flex oficial de Interactive Brokers.<br>2. Lee las posiciones abiertas del CSV (`finance/ibkr_report.py`).<br>3. Envía el valor, el coste y la ganancia o pérdida latente, las 3 posiciones que más ganan y las 3 que más pierden, y la rentabilidad de cada activo en su divisa.<br>Si la sincronización falla, avisa y usa el último extracto con su fecha. Los datos son del cierre del día hábil anterior. |
 | `weekly_review` | `0 19 * * sun` | Entrenos de la semana, agenda destacada, tareas y notas nuevas; 3 focos para la siguiente. |
 
@@ -83,11 +83,20 @@ Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario 
 
 ---
 
-## 5. Vigilante Post-Entreno (Hevy)
+## 5. Revisión semanal de Hevy (viernes 10:00)
 
-1. Llama directamente (sin LLM) a `hevy_check_new_workouts`, que compara la API de Hevy con `hevy_workouts.sqlite` sin escribir nada.
-2. Filtra entrenos **de hoy** que no se hayan notificado ya (`kv_state["hevy_notified"]`, sobrevive a reinicios).
-3. Solo entonces lanza una tarea de fondo que ejecuta `hevy_sync_incremental` (🟢) para importarlo y resume duración, volumen y PRs con una felicitación.
+Sustituye al vigilante post-entreno, que miraba Hevy cada 30 minutos de 18:00 a 22:00. El usuario prefiere un repaso por semana; si quiere ajustar algo, se lo pide a Alfred en el chat.
+
+1. **Importa** los entrenos nuevos con `hevy_sync_incremental` (sin LLM).
+2. **Lee lo planificado**: rutinas de las carpetas cuyo nombre empieza por «Semana» (`hevy_get_folders` + `hevy_list_routines`, `proactivity/hevy_week.py`). Las rutinas de otras carpetas o sin carpeta no se tocan.
+3. **Precarga** con `hevy_query_sql` los entrenos desde el lunes y, por ejercicio, el mejor 1RM estimado de la semana frente al de antes, para detectar marcas personales.
+4. **Repasa con IA** (Flash-Lite, `HEVY_WEEKLY_PROMPT`, lecturas `HEVY_WEEKLY_TOOLS`): sesiones hechas frente a las planificadas, duración, volumen, marcas y 2–3 recomendaciones para la semana siguiente.
+5. **Borra** con código, no con el LLM, las rutinas de las carpetas «Semana …» (`hevy_delete_routine`), para dejar sitio a la planificación de la semana que viene.
+   - Se borran aunque falle el repaso.
+   - No se borra nada si no se pueden leer las rutinas.
+   - El mensaje lista las borradas y las que fallaron.
+
+El mensaje queda en la conversación, así que puedes pedir ajustes o la nueva planificación respondiendo a él.
 
 ---
 

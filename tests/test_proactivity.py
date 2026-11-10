@@ -86,11 +86,11 @@ async def test_start_seeds_system_jobs_once(mock_app, settings):
 
     jobs = await list_jobs(settings.database_path)
     keys = {j.system_key for j in jobs}
-    assert keys == {"morning_briefing", "weekly_review", "ibkr_weekly"}
+    assert keys == {"morning_briefing", "weekly_review", "ibkr_weekly", "hevy_weekly"}
 
     scheduler_ids = {j.id for j in engine.scheduler.get_jobs()}
     assert "heartbeat" in scheduler_ids
-    assert "hevy_watcher" in scheduler_ids
+    assert "hevy_watcher" not in scheduler_ids  # Sustituido por la revisión de los viernes
 
     briefing = next(j for j in jobs if j.system_key == "morning_briefing")
     next_run = engine.get_next_run(f"job:{briefing.id}")
@@ -268,45 +268,119 @@ async def test_heartbeat_respects_quiet_hours(mock_app, settings):
     mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_hevy_watcher_without_new_workouts_skips_llm(mock_app, settings):
+def test_week_folder_detection_and_routines():
+    from alfred.proactivity.hevy_week import is_week_folder, plan_summary, week_routines
+
+    assert is_week_folder("🏐 Semana 09/11–15/11 — Fuerza y partido")
+    assert is_week_folder("semana 3")
+    assert not is_week_folder("Fijas") and not is_week_folder("Mis semanas")
+    folders = [{"id": 1, "title": "🏐 Semana 09/11–15/11"}, {"id": 2, "title": "Fijas"}]
+    routines = [
+        {
+            "id": "a",
+            "title": "Lunes",
+            "folder_id": 1,
+            "exercises": [{"es_title": "Sentadilla", "sets_count": 4}],
+        },
+        {"id": "b", "title": "Estiramientos", "folder_id": 2, "exercises": []},
+        {"id": "c", "title": "Suelta", "folder_id": None, "exercises": []},
+    ]
+    planned = week_routines(folders, routines)
+    assert [r["id"] for r in planned] == ["a"]
+    assert plan_summary(planned) == "- Lunes\n  - Sentadilla (4 series)"
+
+
+def _hevy_mcp(delete_fails: frozenset = frozenset()):
+    folders = [{"id": 1, "title": "🏐 Semana 09/11–15/11"}, {"id": 2, "title": "Fijas"}]
+    routines = [
+        {"id": "a", "title": "Lunes — Pierna", "folder_id": 1, "exercises": []},
+        {"id": "b", "title": "Jueves — Torso", "folder_id": 1, "exercises": []},
+        {"id": "c", "title": "Estiramientos", "folder_id": 2, "exercises": []},
+    ]
+
+    async def call_tool(name, args):
+        if name == "hevy_get_folders":
+            return json.dumps(folders)
+        if name == "hevy_list_routines":
+            return json.dumps(routines)
+        if name == "hevy_delete_routine":
+            if args["routine_id"] in delete_fails:
+                return "Error eliminando rutina"
+            return json.dumps({"status": "success"})
+        return json.dumps({"status": "ok"})
+
     mcp = MagicMock()
-    mcp.call_tool = AsyncMock(return_value=json.dumps({"has_new_workouts": False}))
+    mcp.call_tool = AsyncMock(side_effect=call_tool)
+    return mcp
+
+
+@pytest.mark.asyncio
+async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, settings):
+    from alfred.proactivity.engine import HEVY_WEEKLY_TOOLS
+
+    mcp = _hevy_mcp(delete_fails=frozenset({"b"}))
     mock_app.bot_data["mcp_manager"] = mcp
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.run_background_task = AsyncMock(return_value="**Gran semana**: 3 de 3 sesiones.")
     engine = ProactivityEngine(mock_app, settings)
 
-    assert await engine.run_hevy_watcher() is None
-    mcp.call_tool.assert_awaited_once_with("hevy_check_new_workouts", {"limit": 5})
-    mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
-    mock_app.bot.send_message.assert_not_called()
+    text = await engine.run_hevy_weekly()
+
+    calls = [c.args for c in mcp.call_tool.await_args_list]
+    assert calls[0] == ("hevy_sync_incremental", {})  # Primero importa los entrenos nuevos
+    assert [a for n, a in calls if n == "hevy_delete_routine"] == [
+        {"routine_id": "a"},
+        {"routine_id": "b"},
+    ]  # «Estiramientos» (carpeta «Fijas») no se toca
+    sql = [c[1]["sql_query"] for c in orchestrator.collect_tool_context.await_args.args[0]]
+    monday = datetime.now(TZ).date() - timedelta(days=datetime.now(TZ).weekday())
+    assert all(monday.isoformat() in q for q in sql)
+    review = orchestrator.run_background_task.await_args
+    assert review.kwargs["include_tools"] == HEVY_WEEKLY_TOOLS
+    assert "Lunes — Pierna" in review.args[0] and "Estiramientos" not in review.args[0]
+    assert text.startswith("**Gran semana**")
+    assert "• Lunes — Pierna" in text and "No he podido borrar:** Jueves — Torso" in text
 
 
 @pytest.mark.asyncio
-async def test_hevy_watcher_notifies_once_per_workout(mock_app, settings):
-    today = datetime.now(TZ).strftime("%Y-%m-%d")
-    payload = {
-        "has_new_workouts": True,
-        "new_workouts": [
-            {"title": "Pierna", "date": today, "start_time": f"{today} 19:00:00"},
-            {"title": "Antiguo", "date": "2020-01-01", "start_time": "2020-01-01 10:00:00"},
-        ],
-    }
-    mcp = MagicMock()
-    mcp.call_tool = AsyncMock(return_value=json.dumps(payload))
+async def test_hevy_weekly_still_deletes_if_the_review_fails(mock_app, settings):
+    mcp = _hevy_mcp()
     mock_app.bot_data["mcp_manager"] = mcp
-    mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(
-        return_value="¡Enhorabuena! Nuevo PR en sentadilla."
-    )
+    error = Exception("402 RESOURCE_EXHAUSTED prepayment credits")
+    mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(side_effect=error)
+
+    text = await ProactivityEngine(mock_app, settings).run_hevy_weekly()
+
+    assert "No he podido preparar el repaso" in text and "saldo prepagado" in text
+    assert "• Jueves — Torso" in text
+
+
+@pytest.mark.asyncio
+async def test_hevy_weekly_does_not_delete_if_routines_cannot_be_read(mock_app, settings):
+    mcp = MagicMock()
+    mcp.call_tool = AsyncMock(return_value="Error obteniendo carpetas de Hevy: timeout")
+    mock_app.bot_data["mcp_manager"] = mcp
+    mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(return_value="Repaso")
+
+    text = await ProactivityEngine(mock_app, settings).run_hevy_weekly()
+
+    assert "no he borrado ninguna" in text
+    assert all(c.args[0] != "hevy_delete_routine" for c in mcp.call_tool.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_hevy_weekly_job_is_friday_morning_and_recorded(mock_app, settings):
+    mock_app.bot_data["mcp_manager"] = _hevy_mcp()
     engine = ProactivityEngine(mock_app, settings)
+    await engine._seed_system_jobs()
+    job = next(j for j in await list_jobs(settings.database_path) if j.system_key == "hevy_weekly")
+    assert job.spec == "0 10 * * fri"
 
-    await engine.run_hevy_watcher()
-    prompt = mock_app.bot_data["orchestrator"].run_background_task.call_args.args[0]
-    assert "Pierna" in prompt and "Antiguo" not in prompt
-    assert mock_app.bot.send_message.await_count == 1
+    await engine._run_job(job.id)
 
-    # El mismo entreno no se vuelve a notificar (estado persistido en SQLite)
-    await ProactivityEngine(mock_app, settings).run_hevy_watcher()
-    assert mock_app.bot.send_message.await_count == 1
+    mock_app.bot.send_message.assert_awaited()
+    recorded = mock_app.bot_data["orchestrator"].record_proactive_message.await_args.args
+    assert recorded[1] == "Revisión semanal de Hevy"
 
 
 @pytest.mark.asyncio

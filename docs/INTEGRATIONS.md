@@ -123,7 +123,8 @@ Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cere
 - `hevy_query_sql(sql_query)`: 🟢 Consultas analíticas SQL en modo solo lectura (`mode=ro`) sobre `hevy_workouts.sqlite`.
 - `hevy_exercise_progression(exercise_query, limit)`: 🟢 Historial de cargas y repeticiones de un ejercicio.
 - `hevy_get_folders()` / `hevy_list_routines()` / `hevy_search_exercises(query)`: 🟢 Catálogo de rutinas y ejercicios.
-- `hevy_check_new_workouts()` *(Nueva)*: 🟢 Comprueba en la API de Hevy si existen entrenos posteriores al último registrado en SQLite sin realizar escrituras.
+- `hevy_check_new_workouts()`: 🟢 Comprueba en la API de Hevy si existen entrenos posteriores al último registrado en SQLite sin realizar escrituras. Ya no lo usa ninguna tarea automática.
+- **Revisión de los viernes (sin LLM salvo el repaso)**: `hevy_sync_incremental`, `hevy_get_folders`, `hevy_list_routines` y `hevy_query_sql`. Después `hevy_delete_routine` sobre las rutinas de las carpetas «Semana …» (ADR-017).
 - `hevy_sync_incremental(limit=15)` *(Nueva)*: 🟢 Sincroniza entrenamientos e incrementa el contador `pending_dashboards_count` en la tabla `sync_metadata`. Solo regenera dashboards Markdown si el contador alcanza 10.
 - `hevy_regenerate_dashboards()` *(Nueva)*: 🟢 Regeneración manual inmediata de dashboards Markdown en Obsidian y puesta a cero del contador.
 - `hevy_sync(limit)` / `hevy_sync_csv(csv_path)`: 🟢 Sincronizaciones completas directas.

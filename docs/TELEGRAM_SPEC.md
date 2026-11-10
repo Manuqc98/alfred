@@ -127,7 +127,7 @@ Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 1. **Morning Briefing** (08:00), **Revisión Semanal** (domingo 19:00) e **Informe semanal de IBKR** (viernes 15:00, sin LLM): tareas de sistema editables/cancelables con `/reminders`.
 2. **Recordatorios** que pides por chat, con botones `[✅ Hecho] [⏰ +1h] [🌅 Mañana]`.
 3. **Heartbeat** cada 2 horas en horario despierto: solo escribe si hay algo accionable (checklist editable `HEARTBEAT.md`).
-4. **Vigilante post-entreno** (18:00–22:00): al detectar un entreno nuevo en Hevy lo sincroniza y te resume volumen y PRs.
+4. **Revisión semanal de Hevy** (viernes 10:00): repaso de la semana frente a lo planificado (sesiones, volumen, marcas y recomendaciones) y borrado de las rutinas de las carpetas «Semana …» para planificar la siguiente.
 5. **Avisos de gasto**: al cruzar el 50, 80 y 100 % de `LLM_MONTHLY_BUDGET_USD` (una vez por umbral y mes), con enlace a `/consumo`.
 6. **Saldo agotado**: si una tarea automática falla porque la API no tiene saldo (HTTP 402), Alfred lo avisa una vez al día en lugar de fallar en silencio.
 

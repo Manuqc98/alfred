@@ -128,7 +128,7 @@ graph TD
 - Ver [`SECURITY.md`](SECURITY.md).
 
 ### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
-- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas, el heartbeat y el vigilante de Hevy.
+- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y el heartbeat.
 - Ver [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md).
 
 ### 3.8. Vault y Obsidian (`src/alfred/vault/`, `src/alfred/system/obsidian.py`)

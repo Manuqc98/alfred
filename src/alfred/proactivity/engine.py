@@ -40,9 +40,15 @@ from alfred.memory.schedules import (
     set_job_enabled,
     system_job_exists,
 )
+from alfred.proactivity.hevy_week import (
+    exercises_sql,
+    plan_summary,
+    week_routines,
+    workouts_sql,
+)
 from alfred.proactivity.prompts import (
     HEARTBEAT_PROMPT,
-    HEVY_WORKOUT_PROMPT,
+    HEVY_WEEKLY_PROMPT,
     MORNING_BRIEFING_PROMPT,
     WEEKLY_REVIEW_PROMPT,
 )
@@ -55,12 +61,20 @@ IBKR_WEEKLY_DESCRIPTION = (
     "rentabilidad de cada activo, sin LLM."
 )
 
+HEVY_WEEKLY_DESCRIPTION = (
+    "Importa los entrenos de Hevy, repasa la semana con IA frente a lo planificado y borra las "
+    "rutinas de las carpetas «Semana …» para planificar la siguiente."
+)
+# Lecturas extra para el repaso de Hevy, por si los datos precargados no bastan
+HEVY_WEEKLY_TOOLS: FrozenSet[str] = frozenset({"hevy_query_sql", "hevy_exercise_progression"})
+
 # Tareas de sistema sembradas como filas editables/cancelables la primera vez que arranca Alfred.
 # Quitar una de aquí la desactiva en el siguiente arranque (ver _seed_system_jobs)
 SYSTEM_JOBS: List[Tuple[str, str, str, str]] = [
     ("morning_briefing", "Morning Briefing", "0 8 * * *", MORNING_BRIEFING_PROMPT),
     ("weekly_review", "Revisión Semanal", "0 19 * * sun", WEEKLY_REVIEW_PROMPT),
     ("ibkr_weekly", "Informe semanal de IBKR", "0 15 * * fri", IBKR_WEEKLY_DESCRIPTION),
+    ("hevy_weekly", "Revisión semanal de Hevy", "0 10 * * fri", HEVY_WEEKLY_DESCRIPTION),
 ]
 
 DEFAULT_HEARTBEAT_CHECKLIST = (
@@ -166,17 +180,6 @@ class ProactivityEngine:
                 coalesce=True,
                 replace_existing=True,
             )
-
-        # Vigilante post-entreno: comprobación directa contra la API de Hevy (sin LLM)
-        self.scheduler.add_job(
-            self.run_hevy_watcher,
-            trigger=CronTrigger(hour="18-22", minute="0,30", timezone=self.tz),
-            id="hevy_watcher",
-            name="Vigilante Post-Entreno Hevy",
-            misfire_grace_time=900,
-            coalesce=True,
-            replace_existing=True,
-        )
 
         self.scheduler.start()
         upcoming = self.upcoming(limit=1)
@@ -316,6 +319,11 @@ class ProactivityEngine:
             if job.message:
                 await self.send_reminder(job)
                 text = job.message
+            elif job.system_key == "hevy_weekly":
+                text = await self.run_hevy_weekly()
+                await self._send_proactive_message(chat_id=user_id, text=text)
+                if orchestrator:
+                    await orchestrator.record_proactive_message(str(user_id), job.title, text)
             elif job.system_key == "ibkr_weekly":
                 text = await self.run_ibkr_report()
                 await self._send_html(user_id, text)
@@ -525,50 +533,82 @@ class ProactivityEngine:
         await set_state(self.db_path, "heartbeat_recent", json.dumps(recent, ensure_ascii=False))
         return text
 
-    async def run_hevy_watcher(self) -> Optional[str]:
-        """Detecta entrenos nuevos de hoy en Hevy sin LLM; solo los resume si hay novedad."""
-        orchestrator, user_id, tone = self._context()
+    async def run_hevy_weekly(self) -> str:
+        """Repaso semanal de Hevy con IA y borrado de las rutinas de las carpetas «Semana …».
+
+        El borrado lo hace este código, no el LLM, por decisión del usuario (ADR-017): deja
+        sitio para planificar la semana siguiente. Se hace aunque falle el repaso.
+        """
+        orchestrator, _, tone = self._context()
         mcp_manager = self.app.bot_data.get("mcp_manager")
-        if self._is_sleeping() or not orchestrator or not user_id or not mcp_manager:
-            return None
-        now = datetime.now(self.tz)
-        if not self._in_unsolicited_window(now):
-            return None
+        if not mcp_manager or not orchestrator:
+            return "🏋️ No he podido hacer la revisión de Hevy: herramientas no disponibles."
+        today = datetime.now(self.tz).date()
+        monday = today - timedelta(days=today.weekday())
 
         try:
-            raw = await mcp_manager.call_tool("hevy_check_new_workouts", {"limit": 5})
-            data = json.loads(raw)
-        except Exception as e:
-            logger.debug("Hevy watcher: comprobación no disponible (%s).", e)
-            return None
-        if not data.get("has_new_workouts"):
-            return None
-
-        today = now.strftime("%Y-%m-%d")
-        notified: List[str] = json.loads(await get_state(self.db_path, "hevy_notified") or "[]")
-        fresh = [
-            w
-            for w in data.get("new_workouts", [])
-            if w.get("date") == today and f"{w.get('start_time')}|{w.get('title')}" not in notified
-        ]
-        if not fresh:
-            return None
-
-        workouts = ", ".join(f"{w.get('title')} ({w.get('start_time')})" for w in fresh)
+            await mcp_manager.call_tool("hevy_sync_incremental", {})
+        except Exception as err:
+            logger.warning("Revisión de Hevy: no se pudieron importar entrenos nuevos (%s).", err)
         try:
-            text = await orchestrator.run_background_task(
-                HEVY_WORKOUT_PROMPT.format(workouts=workouts),
-                tone=tone,
-                deliver_session_id=str(user_id),
-                title="Entreno en Hevy",
+            planned = week_routines(
+                json.loads(await mcp_manager.call_tool("hevy_get_folders", {})),
+                json.loads(await mcp_manager.call_tool("hevy_list_routines", {})),
             )
-        except Exception as e:
-            logger.warning("Error silencioso en hevy_watcher: %s", e)
-            return None
+        except (ValueError, TypeError) as err:
+            logger.warning("Revisión de Hevy: rutinas no disponibles (%s).", err)
+            planned = None
 
-        notified = (notified + [f"{w.get('start_time')}|{w.get('title')}" for w in fresh])[-50:]
-        await set_state(self.db_path, "hevy_notified", json.dumps(notified, ensure_ascii=False))
-        if text:
-            await self._send_proactive_message(chat_id=user_id, text=text)
-            logger.info("Hevy watcher: notificación de entrenamiento enviada.")
-        return text
+        try:
+            data = await orchestrator.collect_tool_context(
+                [
+                    ("hevy_query_sql", {"sql_query": workouts_sql(monday)}),
+                    ("hevy_query_sql", {"sql_query": exercises_sql(monday)}),
+                ]
+            )
+            review = await orchestrator.run_background_task(
+                HEVY_WEEKLY_PROMPT.format(
+                    monday=f"{monday:%d/%m/%Y}",
+                    planned=orchestrator.external_block(
+                        "hevy_list_routines", plan_summary(planned or [])
+                    ),
+                    data=data or "(sin datos)",
+                ),
+                tone=tone,
+                title="Revisión semanal de Hevy",
+                include_tools=HEVY_WEEKLY_TOOLS,
+            )
+        except Exception as err:
+            logger.warning("Revisión de Hevy: repaso con IA fallido (%s).", err)
+            review = f"⚠️ No he podido preparar el repaso: {describe_llm_error(err, self.tz) or err}"
+
+        return f"{review or '🏋️ Semana sin datos que repasar.'}\n\n{await self._delete_week_routines(mcp_manager, planned)}"
+
+    async def _delete_week_routines(
+        self, mcp_manager: Any, planned: Optional[List[Dict[str, Any]]]
+    ) -> str:
+        if planned is None:
+            return "⚠️ No he podido leer las rutinas de Hevy, así que no he borrado ninguna."
+        if not planned:
+            return "🗂️ No había rutinas en carpetas «Semana …» que borrar."
+        deleted: List[str] = []
+        failed: List[str] = []
+        for routine in planned:
+            try:
+                raw = await mcp_manager.call_tool(
+                    "hevy_delete_routine", {"routine_id": str(routine["id"])}
+                )
+                ok = str(json.loads(raw).get("status", "")).lower() == "success"
+            except Exception:
+                ok = False
+            (deleted if ok else failed).append(str(routine.get("title")))
+        logger.info(
+            "Revisión de Hevy: %d rutinas borradas, %d fallidas.", len(deleted), len(failed)
+        )
+        lines = []
+        if deleted:
+            lines.append("🗑️ **Rutinas borradas para planificar la semana que viene:**")
+            lines += [f"• {title}" for title in deleted]
+        if failed:
+            lines.append("⚠️ **No he podido borrar:** " + ", ".join(failed))
+        return "\n".join(lines)

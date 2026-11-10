@@ -92,7 +92,8 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 - El heartbeat y el briefing solo reciben las pocas lecturas de `HEARTBEAT_TOOLS` / `BRIEFING_TOOLS`.
 - La precarga de datos sin LLM (`collect_tool_context`, usada por el heartbeat y el briefing) comprueba que cada herramienta sea 🟢 `auto` y aplica la misma redacción y el mismo encapsulado `<untrusted_external_content>`.
 - La consolidación de memoria previa a `/clear` es la única tarea de fondo con `memory_*`, y solo con ellas.
-- Heartbeat y vigilante de Hevy respetan el horario de silencio (`QUIET_HOURS_*`) y la hibernación (`/sleep`).
+- El heartbeat respeta el horario de silencio (`QUIET_HOURS_*`), y todas las tareas de sistema respetan la hibernación (`/sleep`).
+- La revisión de Hevy de los viernes borra rutinas por decisión del usuario (ADR-017). Lo hace el código, no el LLM, y solo en carpetas cuyo nombre empieza por «Semana». El LLM del repaso solo tiene `hevy_query_sql` y `hevy_exercise_progression`.
 - Finanzas sin LLM (`finance/update.py`), con solo herramientas 🟢:
   - El informe de IBKR de los viernes llama a `broker_sync`.
   - El botón «📊 Actualizar patrimonio» llama a `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary`.

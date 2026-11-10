@@ -99,6 +99,7 @@ flowchart LR
 - [x] Implementar el vigilante post-entreno (18:00–22:00, cada 30 min):
   - Consulta silenciosa (`hevy_query_sql`).
   - Envío de felicitación con volumen, series y récords (PRs).
+  - Sustituido en noviembre de 2026 por la revisión semanal de los viernes (ADR-017).
 - [x] Implementar el *Resumen Financiero Semanal* (Sábados 10:00):
   - Consulta patrimonial (`finance_get_summary`, `finance_list_positions`).
   - Desglose por posición y rendimiento.
@@ -165,6 +166,9 @@ flowchart LR
 - [x] Informe semanal de IBKR (viernes 15:00): `broker_sync` + rentabilidad por activo desde el extracto Flex (ADR-016).
 - [x] Extractos por Telegram con `#extracto` y botón «📊 Actualizar patrimonio».
 - [x] Evento trimestral en Google Calendar para actualizar el patrimonio con los extractos manuales.
+
+### Fase 14: Revisión semanal de Hevy
+- [x] Viernes 10:00: importar entrenos, repaso con IA frente a lo planificado y borrado de las rutinas de las carpetas «Semana …» (ADR-017).
 
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).
