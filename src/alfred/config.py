@@ -192,6 +192,28 @@ class Settings(BaseSettings):
         default=5,
         description="Minutos entre revisiones del bot de Tradeando en horario de sesión; 0 = desactivado",
     )
+    due_dates_interval_minutes: int = Field(
+        default=60,
+        ge=0,
+        description="Minutos entre revisiones de VENCIMIENTOS.md; 0 = desactivado",
+    )
+    pc_watch_interval_minutes: int = Field(
+        default=15,
+        ge=0,
+        description="Minutos entre revisiones del estado del PC (config/pc_watch.yaml); 0 = desactivado",
+    )
+    weather_latitude: Optional[float] = Field(
+        default=None,
+        ge=-90,
+        le=90,
+        description="Latitud para la previsión del tiempo del briefing (sin definir = sin previsión)",
+    )
+    weather_longitude: Optional[float] = Field(
+        default=None,
+        ge=-180,
+        le=180,
+        description="Longitud para la previsión del tiempo del briefing",
+    )
 
     # Audio & Transcripción
     voice_transcriber: str = Field(

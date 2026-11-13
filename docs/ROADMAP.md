@@ -170,8 +170,16 @@ flowchart LR
 ### Fase 14: Revisión semanal de Hevy
 - [x] Viernes 10:00: importar entrenos, repaso con IA frente a lo planificado y borrado de las rutinas de las carpetas «Semana …» (ADR-017).
 
+### Fase 15: Vencimientos, vigilante del PC y briefing ampliado
+- [x] Bloque «Casa y día» en el Morning Briefing: tiempo (Open-Meteo), horas de luz, plan del termo y sesión de Tradeando, sin peticiones extra (ADR-018).
+- [x] Avisos de vencimientos desde `VENCIMIENTOS.md` del vault, con antelación y botón «✅ Hecho».
+- [x] Vigilante del PC sin LLM: systemd, crons y copias de seguridad, discos y batería (`config/pc_watch.yaml`).
+- [x] Manejador de errores del gateway de Telegram.
+
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).
 - [ ] Temas de foro de Telegram por dominio (Gym, Dinero, Notas) con sesiones separadas.
 - [ ] Vigilantes por condición (p. ej. caída de un valor > 5 %).
 - [ ] Procedimientos guardados ("recetas") reutilizables.
+- [ ] Datos del reloj (pulso, sueño, peso) a través de Health Connect.
+- [ ] Gastos del mes, bajo demanda o en el briefing.

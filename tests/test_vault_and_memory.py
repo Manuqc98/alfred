@@ -1,6 +1,6 @@
 """Tests de captura en el vault, memoria a largo plazo, estado persistente y búsqueda FTS."""
 
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -15,6 +15,7 @@ from alfred.memory.db import (
     set_state,
 )
 from alfred.memory.longterm import LongTermMemory
+from alfred.proactivity.due_dates import parse_due_dates
 from alfred.vault.capture import VaultWriter, load_capture_routes
 
 NOW = datetime(2026, 11, 3, 10, 15, tzinfo=ZoneInfo("Europe/Madrid"))
@@ -78,9 +79,12 @@ def test_long_term_memory_lifecycle(tmp_path):
     vault.mkdir()
     memory = LongTermMemory(vault, "02_Areas/Alfred", max_chars=400)
     memory.ensure_files()
-    for name in ("USER.md", "MEMORY.md", "HEARTBEAT.md"):
+    for name in ("USER.md", "MEMORY.md", "HEARTBEAT.md", "VENCIMIENTOS.md"):
         assert (vault / "02_Areas/Alfred" / name).exists()
     assert "Google Calendar" in memory.read_heartbeat()
+    # La plantilla de vencimientos solo trae el formato, dentro de un comentario
+    assert "AAAA-MM-DD | Qué vence" in memory.read_due_dates()
+    assert parse_due_dates(memory.read_due_dates(), date(2026, 11, 13)) == ([], 0)
 
     assert memory.add("user", "Trabaja en remoto los viernes").startswith("OK")
     assert "Sin cambios" in memory.add("user", "Trabaja en remoto los viernes")

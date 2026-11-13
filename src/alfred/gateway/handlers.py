@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 import psutil
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ChatAction, ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, Conflict, NetworkError
 from telegram.ext import ContextTypes
 
 from alfred.agent.loop import ProcessResult, _truncate_output
@@ -370,6 +370,13 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             title, when = upcoming[0]
             next_task_str = f"{escape_html(title)} — {when.strftime('%d/%m/%Y %H:%M')}"
 
+    # Incidencias del PC que el vigilante ya ha avisado y siguen sin resolver
+    pc_line = ""
+    incidents = await engine.pc_incidents() if engine and hasattr(engine, "pc_incidents") else None
+    if incidents is not None:
+        pc_status = "⚠️ " + escape_html("; ".join(incidents)) if incidents else "✅ Sin incidencias"
+        pc_line = f"\n• <b>PC:</b> {pc_status}"
+
     status_text = (
         "📊 <b>Estado del Sistema — Alfred</b>\n\n"
         f"• <b>Modo operativo:</b> <code>{mode_str}</code>\n"
@@ -381,6 +388,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"• <b>Obsidian:</b> {obsidian_status}\n"
         f"• <b>Modo de conexión:</b> Long Polling (Seguro)\n"
         f"• <b>Próxima tarea:</b> <code>{next_task_str}</code>"
+        f"{pc_line}"
     )
 
     reply_markup = None
@@ -1042,6 +1050,16 @@ async def _handle_reminder_callback(query, context: ContextTypes.DEFAULT_TYPE, d
         await query.edit_message_text(f"{original}\n\n✅ <i>Hecho</i>", parse_mode=ParseMode.HTML)
         return
 
+    if data.startswith("due_done:"):
+        found = await engine.mark_due_done(data.split(":", 1)[1])
+        note = (
+            "✅ <i>Hecho: no avisaré más de esta fecha</i>"
+            if found
+            else "⚠️ <i>Vencimiento no encontrado</i>"
+        )
+        await query.edit_message_text(f"{original}\n\n{note}", parse_mode=ParseMode.HTML)
+        return
+
     if data.startswith("rem_snooze:"):
         _, snooze_id, minutes = data.split(":")
         new_job = await engine.snooze(int(snooze_id), int(minutes))
@@ -1149,7 +1167,7 @@ async def callback_query_handler(
         return
 
     # 3b. Recordatorios y tareas programadas
-    if data.startswith(("rem_done:", "rem_snooze:", "job_cancel:")):
+    if data.startswith(("rem_done:", "rem_snooze:", "job_cancel:", "due_done:")):
         await _handle_reminder_callback(query, context, data)
         return
 
@@ -1212,3 +1230,33 @@ async def callback_query_handler(
             parse_mode=ParseMode.HTML,
         )
         await _execute_approved(update, context, action)
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Último recurso para los errores que ningún handler capturó y para los del long polling.
+
+    Los cortes de red se resuelven solos (el polling reintenta): una línea, sin traza. El resto
+    se registra con traza y, si venía de un mensaje del usuario, se le avisa. El contenido del
+    update nunca se registra.
+    """
+    error = context.error
+    # BadRequest hereda de NetworkError, pero es un fallo de la petición, no de la red
+    if isinstance(error, NetworkError) and not isinstance(error, BadRequest):
+        logger.warning("Fallo de red con Telegram (%s): %s", type(error).__name__, error)
+        return
+    if isinstance(error, Conflict):
+        logger.warning("Otro proceso está usando el token del bot (409 Conflict).")
+        return
+
+    logger.error("Error no capturado (%s).", type(error).__name__, exc_info=error)
+    if not isinstance(update, Update) or not update.effective_chat or not update.effective_user:
+        return
+    if update.effective_user.id != context.bot_data.get("allowed_user_id"):
+        return
+    try:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="⚠️ Ha ocurrido un error interno al procesar su mensaje. Ha quedado registrado.",
+        )
+    except Exception as err:
+        logger.warning("No se pudo avisar del error interno: %s", err)

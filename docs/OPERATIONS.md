@@ -103,3 +103,24 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
 - **"auto-aprueba herramientas"**: has añadido reglas `permissions.allow` en `~/.gemini/antigravity-cli/settings.json`. Alfred no usa agy mientras existan, porque también valdrían para él.
 - **"sin respuesta en N s"**: Argon tardó más de `DEEP_THINK_TIMEOUT_SECONDS`. Súbelo o usa `DEEP_THINK_MODEL=gemini-4-argon-medium`.
 - **Cuota de Antigravity agotada**: se renueva cada 5 horas hasta el límite semanal de tu plan, y es la misma que usas en el IDE.
+
+### H. Ajustar el vigilante del PC
+- Qué vigila está en `config/pc_watch.yaml`, que se relee en cada revisión: los cambios se aplican sin reiniciar.
+- Para silenciar una regla, quítala del fichero o añade el servicio a `systemd.ignore`. Si tenía una incidencia activa, en la siguiente revisión llega su «✅ Resuelto».
+- Fuera de temporada, la regla del informe SM1 avisa una vez: quítala hasta que vuelvan los informes.
+- `PC_WATCH_INTERVAL_MINUTES=0` en `.env` lo desactiva (requiere reinicio). El estado está en `kv_state` (`pc_watch_state`).
+- `Vigilante del PC: no se pudo revisar (…)` en el log: falló una comprobación inesperadamente; el estado no cambia y se reintenta en la siguiente revisión.
+
+### I. Vencimientos
+- Se editan en `VENCIMIENTOS.md` (`ALFRED_VAULT_DIR`), con el formato de `PROACTIVITY_ENGINE.md` §11. Alfred relee la nota en cada revisión, sin reiniciar.
+- `Vencimientos: N líneas de la nota no se entienden.` en el log: revisa el formato (fecha, `|` entre campos, `avisar` con números).
+- Para dejar de recibir avisos de una fecha, pulsa «✅ Hecho» o márcala `[x]` en la nota.
+
+### J. El briefing no trae el tiempo
+- Define `WEATHER_LATITUDE` y `WEATHER_LONGITUDE` en `.env` (con punto decimal) y reinicia Alfred.
+- Con las coordenadas definidas, `Briefing: previsión del tiempo no disponible (…)` en el log indica que Open-Meteo falló o tardó más de 10 s: el briefing sale sin el tiempo.
+
+### K. «Error no capturado» en el log
+- Lo escribe el manejador de errores de Telegram, con la traza completa. El usuario recibe un aviso de error interno.
+- `Otro proceso está usando el token del bot (409 Conflict).`: hay otra instancia en marcha (por ejemplo, `uv run alfred` con el servicio activo). Para una de las dos.
+- `Fallo de red con Telegram (…)`: cortes de red. El long polling se reconecta solo.

@@ -77,7 +77,35 @@ async def test_status_command():
     assert "Estado del Sistema" in args[0]
     assert "Memoria del daemon" in args[0]
     assert "Obsidian" in args[0]
+    assert "PC:" not in args[0]  # Sin motor proactivo no hay vigilante del PC
     assert kwargs.get("parse_mode") == ParseMode.HTML
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "incidents, expected",
+    [
+        ([], "• <b>PC:</b> ✅ Sin incidencias"),
+        (["Disco /mnt/x", "a<b>.service"], "• <b>PC:</b> ⚠️ Disco /mnt/x; a&lt;b&gt;.service"),
+        (None, None),  # Vigilante apagado: la línea no aparece
+    ],
+)
+async def test_status_command_shows_open_pc_incidents(incidents, expected):
+    update = MagicMock()
+    update.message.reply_text = AsyncMock()
+    engine = MagicMock()
+    engine.upcoming.return_value = []
+    engine.pc_incidents = AsyncMock(return_value=incidents)
+    context = MagicMock()
+    context.bot_data = {"proactivity_engine": engine}
+
+    await status_command(update, context)
+
+    text = update.message.reply_text.call_args[0][0]
+    if expected is None:
+        assert "PC:" not in text
+    else:
+        assert text.endswith(expected)
 
 
 @pytest.mark.asyncio
@@ -413,6 +441,16 @@ async def test_reminder_buttons_snooze_and_done():
     await callback_query_handler(done, context)
     assert "Hecho" in done.callback_query.edit_message_text.call_args.args[0]
 
+    # Botón «Hecho» de un vencimiento: se marca en el motor y deja de avisarse
+    engine.mark_due_done = AsyncMock(side_effect=[True, False])
+    due = _cb("due_done:abc123def456")
+    await callback_query_handler(due, context)
+    engine.mark_due_done.assert_awaited_once_with("abc123def456")
+    assert "no avisaré más" in due.callback_query.edit_message_text.call_args.args[0]
+    missing = _cb("due_done:000000000000")
+    await callback_query_handler(missing, context)
+    assert "no encontrado" in missing.callback_query.edit_message_text.call_args.args[0]
+
 
 @pytest.mark.asyncio
 async def test_tone_command_persists(tmp_path):
@@ -461,3 +499,75 @@ async def test_quota_error_is_reported_without_raw_dump():
     reply = update.message.reply_text.call_args.args[0]
     assert "cuota diaria" in reply and "09:00" in reply
     assert "quotaId" not in reply
+
+
+def _error_context(error: Exception) -> MagicMock:
+    context = MagicMock()
+    context.error = error
+    context.bot.send_message = AsyncMock()
+    context.bot_data = {"allowed_user_id": 123456789}
+    return context
+
+
+async def test_error_handler_logs_network_errors_in_one_line(caplog):
+    """Un corte de red del long polling no deja traza ni escribe al usuario."""
+    from telegram.error import Conflict, NetworkError, TimedOut
+
+    from alfred.gateway.handlers import error_handler
+
+    for error in (NetworkError("httpx.ConnectError"), TimedOut(), Conflict("otro getUpdates")):
+        context = _error_context(error)
+        with caplog.at_level("WARNING", logger="alfred.gateway.handlers"):
+            await error_handler(None, context)
+        context.bot.send_message.assert_not_called()
+
+    assert [r.levelname for r in caplog.records] == ["WARNING"] * 3
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+async def test_error_handler_reports_unexpected_errors_to_the_owner(caplog):
+    """Un fallo de código se registra con traza (sin contenido) y se avisa al usuario."""
+    from telegram import Update
+    from telegram.error import BadRequest
+
+    from alfred.gateway.handlers import error_handler
+
+    update = MagicMock(spec=Update)
+    update.effective_chat.id = 123456789
+    update.effective_user.id = 123456789
+    update.message.text = "texto privado del usuario"
+
+    for error in (ValueError("boom"), BadRequest("Message is not modified")):
+        context = _error_context(error)
+        with caplog.at_level("ERROR", logger="alfred.gateway.handlers"):
+            await error_handler(update, context)
+        assert context.bot.send_message.call_args.kwargs["chat_id"] == 123456789
+
+    assert all(r.levelname == "ERROR" and r.exc_info for r in caplog.records)
+    assert "texto privado" not in caplog.text
+
+    # Sin update (tarea de fondo) o de otro usuario: solo el registro
+    for target in (None, MagicMock(spec=Update, **{"effective_user.id": 999})):
+        context = _error_context(ValueError("boom"))
+        await error_handler(target, context)
+        context.bot.send_message.assert_not_called()
+
+    # Si ni siquiera se puede avisar, no se propaga otro error
+    context = _error_context(ValueError("boom"))
+    context.bot.send_message.side_effect = RuntimeError("sin red")
+    await error_handler(update, context)
+
+
+def test_error_handler_is_registered(tmp_path):
+    from alfred.config import Settings
+    from alfred.gateway.bot import create_bot_application
+    from alfred.gateway.handlers import error_handler
+
+    settings = Settings(
+        telegram_bot_token="123456:fake-token",
+        telegram_allowed_user_id=123456789,
+        database_path=tmp_path / "t.db",
+        vault_path=tmp_path,
+    )
+    application = create_bot_application(settings)
+    assert error_handler in application.error_handlers

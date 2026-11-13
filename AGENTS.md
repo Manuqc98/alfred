@@ -75,9 +75,11 @@ src/alfred/
 │   ├── db.py            # Esquema SQLite: messages (+ messages_fts), kv_state; get/set_state, search_messages
 │   ├── schedules.py     # Tabla scheduled_jobs
 │   ├── usage.py         # Tabla llm_usage: tokens y coste por petición (sin contenido)
-│   └── longterm.py      # USER.md, MEMORY.md y HEARTBEAT.md del vault
+│   └── longterm.py      # USER.md, MEMORY.md, HEARTBEAT.md y VENCIMIENTOS.md del vault
 ├── proactivity/
-│   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, heartbeat, revisión de Hevy, IBKR
+│   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, heartbeat, vigilantes, vencimientos
+│   ├── briefing_data.py # «Casa y día» del briefing: previsión de Open-Meteo y resumen de precios PVPC
+│   ├── due_dates.py     # VENCIMIENTOS.md: formato de línea y umbral de aviso de cada fecha
 │   ├── hevy_week.py     # Revisión del viernes: carpetas «Semana …», SQL de la semana, resumen del plan
 │   └── prompts.py       # Prompts autocontenidos de las tareas proactivas
 ├── security/
@@ -87,12 +89,14 @@ src/alfred/
 ├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
 ├── finance/             # Sin LLM: informe de IBKR desde el extracto Flex y actualización de patrimonio
 ├── voice/transcriber.py # Whisper local (CUDA → CPU) o Gemini
-└── system/obsidian.py   # Lanzar Obsidian (Flatpak, DISPLAY=:0)
+├── system/obsidian.py   # Lanzar Obsidian (Flatpak, DISPLAY=:0)
+└── system/pc_watch.py   # Vigilante del PC: systemd, ficheros que deben renovarse, discos y batería
 
 config/
 ├── permissions.yaml     # Nivel de permiso de CADA herramienta (MCP e internas)
 ├── mcp_servers.json     # Servidores MCP; ${VAR} se resuelve desde Settings/entorno
-└── capture_routes.yaml  # Hashtag → nota de destino para las capturas (#idea, #gasto, #leer)
+├── capture_routes.yaml  # Hashtag → nota de destino para las capturas (#idea, #gasto, #leer)
+└── pc_watch.yaml        # Qué comprueba el vigilante del PC (se relee en cada revisión)
 
 tests/                   # pytest + pytest-asyncio (asyncio_mode = auto)
 docs/                    # Documentación viva (ver §10)
@@ -148,6 +152,9 @@ alfred.db                # Base de datos en uso (gitignored)
 - El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: `broker_sync` y un cálculo en código desde el extracto Flex (`finance/ibkr_report.py`).
 - El vigilante del termo (`run_termo_watch`, cada 15 min) tampoco: reenvía las alertas nuevas de `termo_estado` y avisa una vez si el demonio no responde.
 - El vigilante de Tradeando (`run_tradeando_watch`, cada 5 min) tampoco: en horario de sesión, avisa una vez si `tradeando_status` marca `health.alert` dos revisiones seguidas, y otra vez cuando se recupera.
+- Los vencimientos (`run_due_dates_check`, cada hora) tampoco: leen `VENCIMIENTOS.md` del vault y avisan con antelación, con el botón `due_done`.
+- El vigilante del PC (`run_pc_watch`, cada 15 min) tampoco: comprueba lo declarado en `config/pc_watch.yaml` y avisa de una incidencia vista en dos revisiones seguidas, una vez, y otra al resolverse.
+- El briefing cierra con un bloque «Casa y día» preparado en código (`proactivity/briefing_data.py`): tiempo de Open-Meteo (solo con `WEATHER_LATITUDE` / `WEATHER_LONGITUDE`), resumen de precios PVPC, plan del termo y sesión de Tradeando.
 
 ---
 
@@ -267,7 +274,7 @@ alfred.db                # Base de datos en uso (gitignored)
 | Servicio | `~/.config/systemd/user/alfred.service` | `ExecStart=.venv/bin/alfred`, `EnvironmentFile=.env`, `Restart=on-failure`, `PrivateTmp=yes`, linger activado |
 | Configuración | `.env` en la raíz (gitignored) | Plantilla: `.env.example` |
 | Base de datos | `alfred.db` | Tablas `messages`, `messages_fts`, `kv_state`, `scheduled_jobs` y `llm_usage`. La CLI `sqlite3` no está instalada: inspecciona con `uv run python -c "import sqlite3; …"` |
-| Vault | `VAULT_PATH` (`~/SegundoCerebro`) | Memoria de Alfred en `02_Areas/Alfred/{USER,MEMORY,HEARTBEAT}.md`, editable por el usuario |
+| Vault | `VAULT_PATH` (`~/SegundoCerebro`) | Memoria de Alfred en `02_Areas/Alfred/{USER,MEMORY,HEARTBEAT,VENCIMIENTOS}.md`, editable por el usuario |
 | MCP `segundo-cerebro` | `~/.gemini/config/` (venv en `mcp-venv/`) | **Fuera de git y privado: solo con consentimiento** |
 | Token Google (Calendar, Tasks, Gmail) | `~/.gemini/config/gcal_token.json` | Ver "Reautorizar Google" abajo |
 | Obsidian | Flatpak + plugin Local REST API (`127.0.0.1:27124`) | `mcp-obsidian` solo conecta si Obsidian está abierto; si no, las lecturas caen a `vault_*` |
@@ -316,7 +323,7 @@ Si añades o renombras un documento, actualiza `docs/index.md` y este fichero.
 
 - **Conventional Commits en inglés**: `feat(scope): …`, `fix(scope): …`, `docs: …`, `refactor(scope): …`.
 - Autor: la identidad git del usuario. **Sin trailers `Co-Authored-By` de asistentes de IA.**
-- Se trabaja directamente sobre `main`. Commit y push solo cuando el usuario lo pida.
+- Se trabaja en `develop`. Cuando los cambios están probados, se abre un PR a `main`, que guarda la última versión estable. Commit y push solo cuando el usuario lo pida.
 - Antes de commitear: la verificación completa de §1 en verde y la documentación sincronizada.
 - Nunca se versionan `.env`, `*.db`, tokens, credenciales ni `bin/` (todo cubierto por `.gitignore`).
 
