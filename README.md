@@ -9,7 +9,7 @@ Alfred es un agente personal diseñado para operar de forma continua como un ser
 ## 🎯 Visión y Objetivos
 
 1. **Ubicuo y accesible:** Accesible desde el teléfono móvil mediante Telegram (texto, notas de voz transcritas en local, botones inline y comandos rápidos).
-2. **Proactivo, no solo reactivo:** Morning briefing, revisión semanal e informe de rentabilidad de Interactive Brokers cada viernes; extractos financieros que guardas enviándolos con `#extracto`; recordatorios y tareas recurrentes que le pides hablando ("recuérdame mañana a las 9…", "cada viernes revisa…"); un heartbeat que solo te escribe si hay algo accionable; y cada viernes, un repaso de tus entrenos de Hevy que deja libres las rutinas de la semana para planificar la siguiente.
+2. **Proactivo, no solo reactivo:** Morning briefing con el tiempo y las horas baratas de luz, revisión semanal e informe de rentabilidad de Interactive Brokers cada viernes; extractos financieros que guardas enviándolos con `#extracto`; recordatorios y tareas recurrentes que le pides hablando ("recuérdame mañana a las 9…", "cada viernes revisa…"); un heartbeat que solo te escribe si hay algo accionable; avisos con antelación de vencimientos (seguros, impuestos, renovaciones); un vigilante del PC que avisa si falla un servicio, una copia de seguridad o el disco; y cada viernes, un repaso de tus entrenos de Hevy que deja libres las rutinas de la semana para planificar la siguiente.
 3. **Memoria y captura sin fricción:** Recuerda tus preferencias y hechos en `USER.md`/`MEMORY.md` dentro de tu vault (editables), busca en conversaciones pasadas, guarda ideas al instante con `+texto`, resume y archiva enlaces, y entiende fotos y documentos.
 4. **Integrado con tu ecosistema actual:** Se conecta a los servidores MCP ya existentes en tu entorno (`segundo-cerebro`, `mcp-obsidian`, `markitdown`), unificando 54 herramientas sin reinventar integraciones:
    - 🏋️‍♂️ **Entrenamientos (Hevy)**: Consultas SQL analíticas, sincronización incremental y control de regeneración de dashboards.
@@ -78,7 +78,7 @@ Toda la especificación técnica y de diseño se encuentra detallada en la carpe
 6. [**Limitaciones y Gotchas (`docs/LIMITATIONS.md`)**](docs/LIMITATIONS.md): Restricciones conocidas, dependencias de entorno gráfico y supuestos del sistema.
 7. [**Especificación de Telegram (`docs/TELEGRAM_SPEC.md`)**](docs/TELEGRAM_SPEC.md): Comandos, gestión de notas de voz, botones de aprobación interactivos y seguridad Zero-Trust.
 8. [**Integraciones y Conectores MCP (`docs/INTEGRATIONS.md`)**](docs/INTEGRATIONS.md): Detalle técnico de los servidores MCP (`segundo-cerebro`, `mcp-obsidian`), comandos de inicio reales y catálogo completo de herramientas.
-9. [**Motor Proactivo (`docs/PROACTIVITY_ENGINE.md`)**](docs/PROACTIVITY_ENGINE.md): Lógica de eventos autónomos, Morning Briefing, heartbeat, revisión de Hevy e informe de IBKR de los viernes.
+9. [**Motor Proactivo (`docs/PROACTIVITY_ENGINE.md`)**](docs/PROACTIVITY_ENGINE.md): Lógica de eventos autónomos, Morning Briefing, heartbeat, revisión de Hevy, informe de IBKR de los viernes, vencimientos y vigilantes sin LLM.
 10. [**Plan de Implementación (`docs/ROADMAP.md`)**](docs/ROADMAP.md): Fases de desarrollo paso a paso, estado actual y próximas fases.
 
 ---

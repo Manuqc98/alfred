@@ -40,6 +40,15 @@ from alfred.memory.schedules import (
     set_job_enabled,
     system_job_exists,
 )
+from alfred.proactivity.briefing_data import fetch_forecast, format_forecast, pvpc_summary
+from alfred.proactivity.due_dates import (
+    DONE,
+    describe_due,
+    key_token,
+    parse_due_dates,
+    pending_threshold,
+    prune_state,
+)
 from alfred.proactivity.hevy_week import (
     exercises_sql,
     week_folders,
@@ -52,6 +61,7 @@ from alfred.proactivity.prompts import (
     MORNING_BRIEFING_PROMPT,
     WEEKLY_REVIEW_PROMPT,
 )
+from alfred.system.pc_watch import advance_state, collect_problems, load_pc_watch_config
 
 logger = logging.getLogger("alfred.proactivity.engine")
 
@@ -110,6 +120,13 @@ BRIEFING_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
 ]
 BRIEFING_TOOLS = HEARTBEAT_TOOLS
 BRIEFING_INBOX_NOTES = 20
+# Datos de casa y de Tradeando para el briefing: se añaden solo si su servidor MCP está conectado
+TERMO_PLAN_TOOL = "termo_plan"
+PVPC_TOOL = "pvpc_precios"
+TRADEANDO_TODAY_TOOL = "tradeando_today"
+TRADEANDO_SESSION_NOTE = (
+    "Tradeando: hoy es día laborable, así que hay sesión de mercado salvo festivo en EE. UU."
+)
 
 MAX_JOB_RETRIES = 3
 
@@ -123,6 +140,14 @@ TERMO_FIRST_RUN_MAX_AGE = timedelta(hours=24)
 # el bot debería estar en marcha (días laborables, en sesión) y marca `health.alert` si no arrancó,
 # se cayó o se quedó sin datos
 TRADEANDO_STATUS_TOOL = "tradeando_status"
+
+# Vencimientos (VENCIMIENTOS.md): avisos con antelación sin LLM. Estado: umbral ya avisado de
+# cada vencimiento
+DUE_DATES_STATE_KEY = "due_dates_notified"
+
+# Vigilante del PC (config/pc_watch.yaml): sin LLM. Estado: incidencias vistas una vez
+# (`pending`) y ya avisadas (`active`), cada una con su título
+PC_WATCH_STATE_KEY = "pc_watch_state"
 
 
 def is_quiet_time(now: datetime, start: str, end: str) -> bool:
@@ -212,6 +237,30 @@ class ProactivityEngine:
                 ),
                 id="tradeando_watch",
                 name="Vigilante del bot de Tradeando",
+                coalesce=True,
+                replace_existing=True,
+            )
+
+        if self.settings.due_dates_interval_minutes > 0:
+            self.scheduler.add_job(
+                self.run_due_dates_check,
+                trigger=IntervalTrigger(
+                    minutes=self.settings.due_dates_interval_minutes, timezone=self.tz
+                ),
+                id="due_dates",
+                name="Vencimientos",
+                coalesce=True,
+                replace_existing=True,
+            )
+
+        if self.settings.pc_watch_interval_minutes > 0:
+            self.scheduler.add_job(
+                self.run_pc_watch,
+                trigger=IntervalTrigger(
+                    minutes=self.settings.pc_watch_interval_minutes, timezone=self.tz
+                ),
+                id="pc_watch",
+                name="Vigilante del PC",
                 coalesce=True,
                 replace_existing=True,
             )
@@ -506,21 +555,80 @@ class ProactivityEngine:
         return "\n".join(lines) or "(inbox vacío)"
 
     async def generate_morning_briefing(
-        self, deliver_session_id: Optional[str], title: str = "Morning Briefing"
+        self,
+        deliver_session_id: Optional[str],
+        title: str = "Morning Briefing",
+        now: Optional[datetime] = None,
     ) -> Optional[str]:
         """Briefing con los datos precargados: una sola petición al LLM en el caso normal."""
         orchestrator, _, tone = self._context()
         if not orchestrator:
             return None
-        data = await orchestrator.collect_tool_context(BRIEFING_SOURCES)
-        inbox = orchestrator.external_block("vault_inbox", self._inbox_listing())
+        now = now or datetime.now(self.tz)
+        available = self._mcp_tool_names()
+        blocks = [
+            await orchestrator.collect_tool_context(self._briefing_sources(now, available)),
+            orchestrator.external_block("vault_inbox", self._inbox_listing()),
+        ]
+        forecast = await self._forecast_text(now)
+        if forecast:
+            blocks.append(orchestrator.external_block("open_meteo", forecast))
+        prices = await self._pvpc_text(now, available)
+        if prices:
+            blocks.append(orchestrator.external_block(PVPC_TOOL, prices))
+        if TRADEANDO_TODAY_TOOL in available and now.weekday() < 5:
+            blocks.append(TRADEANDO_SESSION_NOTE)
         return await orchestrator.run_background_task(
-            MORNING_BRIEFING_PROMPT.format(data="\n\n".join(b for b in (data, inbox) if b)),
+            MORNING_BRIEFING_PROMPT.format(data="\n\n".join(b for b in blocks if b)),
             tone=tone,
             deliver_session_id=deliver_session_id,
             title=title,
             include_tools=BRIEFING_TOOLS,
         )
+
+    def _mcp_tool_names(self) -> FrozenSet[str]:
+        mcp_manager = self.app.bot_data.get("mcp_manager")
+        return (
+            frozenset(tool.name for tool in mcp_manager.get_tools()) if mcp_manager else frozenset()
+        )
+
+    @staticmethod
+    def _briefing_sources(
+        now: datetime, available: FrozenSet[str]
+    ) -> List[Tuple[str, Dict[str, Any]]]:
+        """Fuentes fijas más el plan del termo y la sesión de ayer de Tradeando, si están conectados."""
+        today = now.date()
+        yesterday = today - timedelta(days=1)
+        extra: List[Tuple[str, Dict[str, Any]]] = [(TERMO_PLAN_TOOL, {"fecha": today.isoformat()})]
+        if yesterday.weekday() < 5:
+            extra.append((TRADEANDO_TODAY_TOOL, {"fecha": yesterday.isoformat()}))
+        return BRIEFING_SOURCES + [call for call in extra if call[0] in available]
+
+    async def _forecast_text(self, now: datetime) -> Optional[str]:
+        """Previsión de hoy y mañana (Open-Meteo), o None si no hay coordenadas o falla."""
+        latitude, longitude = self.settings.weather_latitude, self.settings.weather_longitude
+        if latitude is None or longitude is None:
+            return None
+        try:
+            data = await fetch_forecast(latitude, longitude, self.settings.timezone)
+            return format_forecast(data, now.date())
+        except Exception as err:
+            # Solo el tipo: el mensaje de httpx lleva la URL, con las coordenadas
+            logger.warning("Briefing: previsión del tiempo no disponible (%s).", type(err).__name__)
+            return None
+
+    async def _pvpc_text(self, now: datetime, available: FrozenSet[str]) -> Optional[str]:
+        """Precio de la luz de hoy, resumido en código (horas baratas y caras)."""
+        mcp_manager = self.app.bot_data.get("mcp_manager")
+        if not mcp_manager or PVPC_TOOL not in available:
+            return None
+        today = now.date()
+        try:
+            raw = await mcp_manager.call_tool(PVPC_TOOL, {"fecha": today.isoformat()})
+        except Exception as err:
+            logger.warning("Briefing: precios de la luz no disponibles (%s).", err)
+            return None
+        return pvpc_summary(raw, today)
 
     def _in_unsolicited_window(self, now: datetime) -> bool:
         """Horario en el que se permiten avisos no solicitados (heartbeat, Hevy)."""
@@ -696,6 +804,131 @@ class ProactivityEngine:
         if sent:
             await set_state(self.db_path, "tradeando_pending", "")
         return sent
+
+    async def run_due_dates_check(self, now: Optional[datetime] = None) -> List[str]:
+        """Avisa sin LLM de los vencimientos de VENCIMIENTOS.md que cruzan un umbral de antelación.
+
+        Se entrega también en hibernación (son avisos que el usuario pidió al apuntar la fecha),
+        pero no en horario de silencio: llegan en la primera revisión posterior.
+        """
+        orchestrator, user_id, _ = self._context()
+        if not user_id or not self.long_term_memory:
+            return []
+        now = now or datetime.now(self.tz)
+        if not self._in_unsolicited_window(now):
+            return []
+        today = now.date()
+        items, invalid = parse_due_dates(self.long_term_memory.read_due_dates(), today)
+        if invalid:
+            logger.warning("Vencimientos: %d líneas de la nota no se entienden.", invalid)
+
+        stored = await get_state(self.db_path, DUE_DATES_STATE_KEY)
+        notified: Dict[str, int] = prune_state(json.loads(stored or "{}"), today)
+        sent: List[str] = []
+        for item in items:
+            threshold = pending_threshold(item, today, notified)
+            if threshold is None:
+                continue
+            text = f"📅 <b>{escape_html(item.title)}</b>\n{describe_due(item, today)}"
+            keyboard = InlineKeyboardMarkup(
+                [[InlineKeyboardButton("✅ Hecho", callback_data=f"due_done:{item.token}")]]
+            )
+            try:
+                await self.app.bot.send_message(
+                    chat_id=user_id, text=text, parse_mode=ParseMode.HTML, reply_markup=keyboard
+                )
+            except Exception as err:
+                logger.warning("Vencimientos: no se pudo enviar un aviso (%s).", err)
+                continue
+            # Se guarda tras cada envío: si Telegram falla a medias, lo ya avisado no se repite
+            notified[item.key] = threshold
+            await set_state(
+                self.db_path, DUE_DATES_STATE_KEY, json.dumps(notified, ensure_ascii=False)
+            )
+            if orchestrator:
+                await orchestrator.record_proactive_message(
+                    str(user_id), "Vencimientos", orchestrator.redact(strip_html_tags(text))
+                )
+            sent.append(text)
+        if sent:
+            logger.info("Vencimientos: %d avisos enviados.", len(sent))
+        elif json.dumps(notified, ensure_ascii=False) != (stored or "{}"):
+            await set_state(
+                self.db_path, DUE_DATES_STATE_KEY, json.dumps(notified, ensure_ascii=False)
+            )
+        return sent
+
+    async def mark_due_done(self, token: str) -> bool:
+        """Botón «Hecho» de un vencimiento: no se vuelve a avisar de esa fecha."""
+        notified: Dict[str, int] = json.loads(
+            await get_state(self.db_path, DUE_DATES_STATE_KEY) or "{}"
+        )
+        key = next((k for k in notified if key_token(k) == token), None)
+        if key is None:
+            return False
+        notified[key] = DONE
+        await set_state(self.db_path, DUE_DATES_STATE_KEY, json.dumps(notified, ensure_ascii=False))
+        return True
+
+    async def run_pc_watch(self, now: Optional[datetime] = None) -> Optional[str]:
+        """Avisa sin LLM de las incidencias del PC declaradas en config/pc_watch.yaml.
+
+        Servicios de systemd fallidos, ficheros que han dejado de renovarse (un cron o una copia
+        que no se ejecuta), discos llenos o sin montar y el portátil sin cargador. Cada incidencia
+        tiene que verse en dos revisiones seguidas, se avisa una sola vez y se avisa también
+        cuando se resuelve.
+        """
+        orchestrator, user_id, _ = self._context()
+        if not user_id:
+            return None
+        now = now or datetime.now(self.tz)
+        if not self._in_unsolicited_window(now):
+            return None
+        config = load_pc_watch_config()
+        if not config:
+            return None
+        try:
+            current, unknown = await collect_problems(config, now)
+        except Exception as err:
+            logger.warning("Vigilante del PC: no se pudo revisar (%s).", type(err).__name__)
+            return None
+
+        stored = await get_state(self.db_path, PC_WATCH_STATE_KEY) or ""
+        try:
+            previous = json.loads(stored or "{}")
+        except ValueError:
+            previous = {}
+        state, alerts, resolved = advance_state(previous, current, unknown)
+        new_value = json.dumps(state, ensure_ascii=False, sort_keys=True)
+        if not alerts and not resolved:
+            if new_value != stored:
+                await set_state(self.db_path, PC_WATCH_STATE_KEY, new_value)
+            return None
+
+        logger.info(
+            "Vigilante del PC: %d incidencias nuevas y %d resueltas.", len(alerts), len(resolved)
+        )
+        lines = ["🖥️ <b>PC</b>"]
+        lines += [f"⚠️ {escape_html(problem.text)}" for problem in alerts]
+        lines += [f"✅ Resuelto: {escape_html(title)}" for title in resolved]
+        return await self._send_watch_alert(
+            user_id,
+            orchestrator,
+            "\n".join(lines),
+            "Vigilante del PC",
+            PC_WATCH_STATE_KEY,
+            new_value,
+        )
+
+    async def pc_incidents(self) -> Optional[List[str]]:
+        """Incidencias del PC ya avisadas y sin resolver (None si el vigilante está apagado)."""
+        if self.settings.pc_watch_interval_minutes <= 0:
+            return None
+        try:
+            state = json.loads(await get_state(self.db_path, PC_WATCH_STATE_KEY) or "{}")
+        except ValueError:
+            return []
+        return sorted((state.get("active") or {}).values())
 
     async def _send_watch_alert(
         self,

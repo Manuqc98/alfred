@@ -235,3 +235,29 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Menos peticiones a Hevy y al LLM.
   - Una sola notificación de gimnasio por semana, sin dejar carpetas «Semana …» vacías colgadas.
   - Las rutinas planificadas se pierden cada viernes, salvo las de carpetas que no se llamen «Semana …».
+
+---
+
+## ADR-018: Vigilantes Locales sin LLM y Datos del Briefing Preparados en Código
+
+- **Estado**: Aceptado.
+- **Contexto**:
+  - Las fechas que no se pueden pasar (seguros, impuestos, renovaciones, el consentimiento PSD2) estaban repartidas por notas del vault, sin ningún aviso.
+  - Los fallos del PC (un servicio caído, un cron o una copia de seguridad que dejan de ejecutarse, el disco lleno, el portátil sin cargador) pasaban desapercibidos hasta que hacían daño.
+  - El briefing no traía el tiempo ni datos de casa que Alfred ya tiene (precios de la luz, plan del termo, sesión de Tradeando).
+  - Un error no capturado en el gateway solo quedaba en el log de la librería, y el usuario no recibía respuesta.
+- **Decisión**:
+  - **Vencimientos**: una nota del vault, `VENCIMIENTOS.md`, editable por el usuario, con una línea por fecha. Un job sin LLM avisa con antelación (30, 7 y 1 días por defecto, y el mismo día), con botón «✅ Hecho».
+  - **Vigilante del PC**: comprobaciones locales sin LLM declaradas en `config/pc_watch.yaml` (systemd, ficheros que deben renovarse, discos y batería). Avisa de una incidencia vista en dos revisiones seguidas, una sola vez, y otra vez al resolverse.
+  - **Briefing**: tiempo de Open-Meteo, resumen de precios PVPC, plan del termo y sesión de Tradeando, precargados y resumidos en código. Sigue siendo una petición y `BRIEFING_TOOLS` no crece (ADR-014).
+  - **Manejador de errores** del gateway: registra el tipo y la traza, sin el contenido del update, y avisa al usuario.
+- **Alternativas descartadas**:
+  - Un recordatorio de `schedule_create` por vencimiento: no avisa con antelación escalonada, y las fechas saldrían del vault, donde el usuario ya las tiene.
+  - Que el heartbeat revise vencimientos o el PC: gastaría peticiones, y el modelo ligero puede no mirarlos.
+  - Una herramienta del LLM para el estado del PC: no necesita esos datos para razonar; basta con avisar.
+  - Un servicio de tiempo con clave: Open-Meteo no pide cuenta ni clave.
+- **Consecuencias**:
+  - Open-Meteo es un destino de red nuevo: recibe solo coordenadas redondeadas a 2 decimales, y nada si no están configuradas.
+  - Dos jobs más (cada 60 y cada 15 minutos), sin coste de LLM.
+  - Ni el vigilante del PC ni los vencimientos pueden avisar si Alfred o el portátil están parados.
+  - Qué vigilar y de qué fechas avisar se cambia sin tocar código ni reiniciar.

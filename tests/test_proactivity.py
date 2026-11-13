@@ -11,6 +11,7 @@ from telegram.constants import ParseMode
 
 from alfred.config import Settings
 from alfred.memory.db import get_state, init_db, set_state
+from alfred.memory.longterm import LongTermMemory
 from alfred.memory.schedules import add_job, get_job, list_jobs
 from alfred.proactivity.engine import (
     BRIEFING_SOURCES,
@@ -50,6 +51,7 @@ def mock_app():
     orchestrator.record_proactive_message = AsyncMock()
     orchestrator.collect_tool_context = AsyncMock(return_value="Reunión con el banco a las 10:00")
     orchestrator.external_block = MagicMock(side_effect=lambda source, text: f"[{source}] {text}")
+    orchestrator.redact = MagicMock(side_effect=lambda text: text)
     app.bot_data = {
         "allowed_user_id": 123456789,
         "alfred_tone": "jarvis",
@@ -448,6 +450,96 @@ async def test_briefing_command_manual_execution():
     assert msg.reply_text.call_count >= 2
 
 
+def _briefing_manager(*names, prices="{}"):
+    """MCPManager falso con las herramientas de casa y Tradeando que usa el briefing."""
+    manager = MagicMock()
+    tools = []
+    for name in names:
+        tool = MagicMock()
+        tool.name = name
+        tools.append(tool)
+    manager.get_tools.return_value = tools
+    manager.call_tool = AsyncMock(return_value=prices)
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_briefing_adds_home_weather_and_tradeando_data(mock_app, settings, monkeypatch):
+    prices = json.dumps(
+        {
+            "dias": [
+                {
+                    "fecha": "2026-11-13",
+                    "publicados": True,
+                    "precios": [
+                        {"inicio": f"2026-11-13T{h:02d}:00:00+01:00", "eur_kwh": 0.1 + h / 100}
+                        for h in range(24)
+                    ],
+                }
+            ]
+        }
+    )
+    manager = _briefing_manager("termo_plan", "pvpc_precios", "tradeando_today", prices=prices)
+    mock_app.bot_data["mcp_manager"] = manager
+    settings.weather_latitude, settings.weather_longitude = 40.0, -3.0
+    forecast = AsyncMock(return_value={"daily": {"time": ["2026-11-13"], "weather_code": [3]}})
+    monkeypatch.setattr("alfred.proactivity.engine.fetch_forecast", forecast)
+    engine = ProactivityEngine(mock_app, settings)
+    friday = datetime(2026, 11, 13, 8, 0, tzinfo=TZ)
+
+    await engine.generate_morning_briefing("123456789", now=friday)
+
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.collect_tool_context.assert_awaited_once_with(
+        BRIEFING_SOURCES
+        + [
+            ("termo_plan", {"fecha": "2026-11-13"}),
+            ("tradeando_today", {"fecha": "2026-11-12"}),
+        ]
+    )
+    forecast.assert_awaited_once_with(40.0, -3.0, "Europe/Madrid")
+    # Los precios se resumen en código: al prompt no llegan las 24 horas
+    manager.call_tool.assert_awaited_once_with("pvpc_precios", {"fecha": "2026-11-13"})
+    prompt = orchestrator.run_background_task.call_args.args[0]
+    assert "[open_meteo] Hoy (viernes 13/11): cubierto." in prompt
+    assert "[pvpc_precios] Precio de la luz (PVPC) del 13/11" in prompt
+    assert "Horas más baratas: 0–6 h" in prompt and "eur_kwh" not in prompt
+    assert "hay sesión de mercado" in prompt
+    assert orchestrator.run_background_task.call_args.kwargs["include_tools"] == BRIEFING_TOOLS
+
+
+@pytest.mark.asyncio
+async def test_briefing_skips_data_that_is_not_available(mock_app, settings, monkeypatch, caplog):
+    # Sábado: ayer hubo sesión (se consulta), hoy no. Lunes: ni lo uno ni lo otro
+    manager = _briefing_manager("tradeando_today")
+    mock_app.bot_data["mcp_manager"] = manager
+    forecast = AsyncMock(side_effect=RuntimeError("https://api.example/?latitude=40.0"))
+    monkeypatch.setattr("alfred.proactivity.engine.fetch_forecast", forecast)
+    engine = ProactivityEngine(mock_app, settings)
+    orchestrator = mock_app.bot_data["orchestrator"]
+
+    # Sin coordenadas no se pide la previsión; sin wiz-termo-pvpc, ni plan ni precios
+    await engine.generate_morning_briefing("1", now=datetime(2026, 11, 14, 8, 0, tzinfo=TZ))
+    assert orchestrator.collect_tool_context.call_args.args[0] == BRIEFING_SOURCES + [
+        ("tradeando_today", {"fecha": "2026-11-13"})
+    ]
+    forecast.assert_not_called()
+    manager.call_tool.assert_not_called()
+    prompt = orchestrator.run_background_task.call_args.args[0]
+    assert "[open_meteo]" not in prompt and "hay sesión de mercado" not in prompt
+
+    await engine.generate_morning_briefing("1", now=datetime(2026, 11, 16, 8, 0, tzinfo=TZ))
+    assert orchestrator.collect_tool_context.call_args.args[0] == BRIEFING_SOURCES
+    assert "hay sesión de mercado" in orchestrator.run_background_task.call_args.args[0]
+
+    # Si Open-Meteo falla, el briefing sale sin el tiempo y el log no lleva la URL (coordenadas)
+    settings.weather_latitude, settings.weather_longitude = 40.0, -3.0
+    with caplog.at_level("WARNING"):
+        await engine.generate_morning_briefing("1", now=datetime(2026, 11, 16, 8, 0, tzinfo=TZ))
+    assert "[open_meteo]" not in orchestrator.run_background_task.call_args.args[0]
+    assert "RuntimeError" in caplog.text and "latitude" not in caplog.text
+
+
 def test_inbox_listing_reads_note_names_from_disk(mock_app, settings, tmp_path):
     vault = tmp_path / "vault"
     (vault / "00_Inbox").mkdir(parents=True)
@@ -659,3 +751,222 @@ async def test_tradeando_watch_needs_the_server_and_runs_every_5_minutes(mock_ap
     job = engine.scheduler.get_job("tradeando_watch")
     assert job and job.trigger.interval == timedelta(minutes=5)
     engine.stop()
+
+
+def _due_dates_memory(tmp_path, *lines):
+    """Memoria con un VENCIMIENTOS.md de prueba en un vault temporal."""
+    vault = tmp_path / "vault"
+    (vault / "Alfred").mkdir(parents=True, exist_ok=True)
+    (vault / "Alfred" / "VENCIMIENTOS.md").write_text("# Vencimientos\n\n" + "\n".join(lines))
+    return LongTermMemory(vault, "Alfred")
+
+
+@pytest.mark.asyncio
+async def test_due_dates_notify_each_threshold_once_without_llm(mock_app, settings, tmp_path):
+    memory = _due_dates_memory(
+        tmp_path,
+        "- 2026-12-13 | Seguro del <coche> | anual",
+        "- 2027-06-01 | Queda lejos",
+        "- esto no se entiende",
+    )
+    engine = ProactivityEngine(mock_app, settings, long_term_memory=memory)
+    day = datetime(2026, 11, 13, 10, 0, tzinfo=TZ)
+
+    sent = await engine.run_due_dates_check(now=day)
+
+    assert sent == ["📅 <b>Seguro del &lt;coche&gt;</b>\nVence el 13/12/2026 (en 30 días)."]
+    call = mock_app.bot.send_message.await_args.kwargs
+    assert call["parse_mode"] == ParseMode.HTML
+    button = call["reply_markup"].inline_keyboard[0][0]
+    assert button.callback_data.startswith("due_done:")
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.run_background_task.assert_not_called()
+    orchestrator.record_proactive_message.assert_awaited_once_with(
+        "123456789", "Vencimientos", "📅 Seguro del <coche>\nVence el 13/12/2026 (en 30 días)."
+    )
+
+    # Misma antelación: no se repite; al cruzar el siguiente umbral, sí
+    assert await engine.run_due_dates_check(now=day + timedelta(hours=1)) == []
+    assert await engine.run_due_dates_check(now=day + timedelta(days=5)) == []
+    week_before = await engine.run_due_dates_check(now=datetime(2026, 12, 6, 10, 0, tzinfo=TZ))
+    assert "en 7 días" in week_before[0]
+    assert mock_app.bot.send_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_due_dates_done_button_stops_the_notices(mock_app, settings, tmp_path):
+    memory = _due_dates_memory(tmp_path, "- 2026-11-20 | Tarjeta de residentes")
+    engine = ProactivityEngine(mock_app, settings, long_term_memory=memory)
+
+    await engine.run_due_dates_check(now=datetime(2026, 11, 13, 10, 0, tzinfo=TZ))
+    button = mock_app.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    token = button.callback_data.split(":", 1)[1]
+
+    assert await engine.mark_due_done("no-existe") is False
+    assert await engine.mark_due_done(token) is True
+    for day in (19, 20, 21):
+        assert await engine.run_due_dates_check(now=datetime(2026, 11, day, 10, 0, tzinfo=TZ)) == []
+    mock_app.bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_due_dates_retry_after_a_failed_send_and_keep_quiet_hours(
+    mock_app, settings, tmp_path
+):
+    memory = _due_dates_memory(tmp_path, "- 2026-11-13 | Renovar el abono")
+    engine = ProactivityEngine(mock_app, settings, long_term_memory=memory)
+    morning = datetime(2026, 11, 13, 10, 0, tzinfo=TZ)
+
+    # Horario de silencio: ni se lee la nota
+    settings.quiet_hours_start, settings.quiet_hours_end = "00:00", "23:59"
+    assert await engine.run_due_dates_check(now=morning) == []
+    settings.quiet_hours_start, settings.quiet_hours_end = "03:00", "03:01"
+
+    mock_app.bot.send_message.side_effect = RuntimeError("sin red")
+    assert await engine.run_due_dates_check(now=morning) == []
+    mock_app.bot.send_message.side_effect = None
+    sent = await engine.run_due_dates_check(now=morning + timedelta(hours=1))
+    assert sent == ["📅 <b>Renovar el abono</b>\nVence hoy (13/11/2026)."]
+
+    # En hibernación también se avisa: son fechas que apuntó el propio usuario
+    mock_app.bot_data["is_sleeping"] = True
+    (tmp_path / "vault" / "Alfred" / "VENCIMIENTOS.md").write_text("- 2026-11-14 | Otra cosa")
+    assert len(await engine.run_due_dates_check(now=morning + timedelta(hours=2))) == 1
+
+
+@pytest.mark.asyncio
+async def test_due_dates_need_the_note_and_run_every_hour(mock_app, settings, tmp_path):
+    day = datetime(2026, 11, 13, 10, 0, tzinfo=TZ)
+    assert await ProactivityEngine(mock_app, settings).run_due_dates_check(now=day) == []
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    engine = ProactivityEngine(mock_app, settings, long_term_memory=LongTermMemory(vault, "Alfred"))
+    assert await engine.run_due_dates_check(now=day) == []
+    mock_app.bot.send_message.assert_not_called()
+
+    await engine.start()
+    job = engine.scheduler.get_job("due_dates")
+    assert job and job.trigger.interval == timedelta(hours=1)
+    engine.stop()
+
+
+def _pc_checks(monkeypatch, *rounds, config=None):
+    """Sustituye la configuración y las comprobaciones del PC por una secuencia de resultados."""
+    from alfred.system.pc_watch import Problem
+
+    pending = [
+        ({key: Problem(key=key, title=title, text=text) for key, title, text in problems}, unknown)
+        for problems, unknown in rounds
+    ]
+
+    async def fake_collect(config, now):
+        return pending.pop(0)
+
+    monkeypatch.setattr(
+        "alfred.proactivity.engine.load_pc_watch_config",
+        lambda: {"disks": []} if config is None else config,
+    )
+    monkeypatch.setattr("alfred.proactivity.engine.collect_problems", fake_collect)
+    return pending
+
+
+@pytest.mark.asyncio
+async def test_pc_watch_alerts_after_two_checks_and_on_recovery(mock_app, settings, monkeypatch):
+    disk = ("disk:/mnt/x", "Disco /mnt/x", "Disco /mnt/x: queda un 5 % libre (10 GB).")
+    unit = ("unit:user:a<b>.service", "a<b>.service (systemd de usuario)", "a<b>.service falla.")
+    _pc_checks(
+        monkeypatch,
+        ([disk], ()),
+        ([disk, unit], ()),
+        ([disk, unit], ()),
+        ([disk, unit], ()),
+        ([unit], ()),
+        ([unit], ()),
+    )
+    engine = ProactivityEngine(mock_app, settings)
+
+    # La primera vez solo se apunta: puede ser un fallo momentáneo
+    assert await engine.run_pc_watch() is None
+    mock_app.bot.send_message.assert_not_called()
+    assert await engine.pc_incidents() == []
+
+    assert await engine.run_pc_watch() == (
+        "🖥️ <b>PC</b>\n⚠️ Disco /mnt/x: queda un 5 % libre (10 GB)."
+    )
+    assert await engine.pc_incidents() == ["Disco /mnt/x"]
+    assert await engine.run_pc_watch() == "🖥️ <b>PC</b>\n⚠️ a&lt;b&gt;.service falla."
+    # Una sola vez por incidencia
+    assert await engine.run_pc_watch() is None
+    assert mock_app.bot.send_message.await_count == 2
+
+    assert await engine.run_pc_watch() == "🖥️ <b>PC</b>\n✅ Resuelto: Disco /mnt/x"
+    assert await engine.run_pc_watch() is None
+    assert await engine.pc_incidents() == ["a<b>.service (systemd de usuario)"]
+
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.run_background_task.assert_not_called()
+    assert orchestrator.record_proactive_message.await_args.args == (
+        "123456789",
+        "Vigilante del PC",
+        "🖥️ PC\n✅ Resuelto: Disco /mnt/x",
+    )
+
+
+@pytest.mark.asyncio
+async def test_pc_watch_keeps_state_when_a_check_or_the_send_fails(mock_app, settings, monkeypatch):
+    unit = ("unit:system:a.service", "a.service (systemd de sistema)", "a.service ha fallado.")
+    _pc_checks(
+        monkeypatch,
+        ([unit], ()),
+        ([unit], ()),  # El envío falla: se reintenta en la siguiente revisión
+        ([unit], ()),
+        ([], ("unit:system:",)),  # systemctl no responde: no se da por resuelto
+        ([], ()),
+    )
+    engine = ProactivityEngine(mock_app, settings)
+
+    assert await engine.run_pc_watch() is None
+    mock_app.bot.send_message.side_effect = RuntimeError("sin red")
+    assert await engine.run_pc_watch() is None
+    assert await engine.pc_incidents() == []
+    mock_app.bot.send_message.side_effect = None
+
+    assert "a.service ha fallado." in (await engine.run_pc_watch() or "")
+    assert await engine.run_pc_watch() is None
+    assert await engine.pc_incidents() == ["a.service (systemd de sistema)"]
+    assert "Resuelto: a.service" in (await engine.run_pc_watch() or "")
+
+
+@pytest.mark.asyncio
+async def test_pc_watch_respects_quiet_hours_config_and_schedule(mock_app, settings, monkeypatch):
+    disk = ("disk:/", "Disco /", "Disco /: no está montado.")
+    rounds = _pc_checks(monkeypatch, ([disk], ()), ([disk], ()), config={})
+    engine = ProactivityEngine(mock_app, settings)
+
+    # Sin configuración no se vigila nada
+    assert await engine.run_pc_watch() is None
+    assert len(rounds) == 2
+
+    monkeypatch.setattr("alfred.proactivity.engine.load_pc_watch_config", lambda: {"disks": []})
+    settings.quiet_hours_start, settings.quiet_hours_end = "00:00", "23:59"
+    assert await engine.run_pc_watch(now=datetime(2026, 11, 13, 10, 0, tzinfo=TZ)) is None
+    assert len(rounds) == 2
+    settings.quiet_hours_start, settings.quiet_hours_end = "03:00", "03:01"
+
+    # Hibernando también se avisa: es una alerta, no una tarea de sistema
+    mock_app.bot_data["is_sleeping"] = True
+    assert await engine.run_pc_watch() is None
+    assert await engine.run_pc_watch() == "🖥️ <b>PC</b>\n⚠️ Disco /: no está montado."
+
+    await engine.start()
+    job = engine.scheduler.get_job("pc_watch")
+    assert job and job.trigger.interval == timedelta(minutes=15)
+    engine.stop()
+
+    settings.pc_watch_interval_minutes = 0
+    off = ProactivityEngine(mock_app, settings)
+    assert await off.pc_incidents() is None
+    await off.start()
+    assert off.scheduler.get_job("pc_watch") is None
+    off.stop()
