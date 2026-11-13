@@ -225,13 +225,13 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - El vigilante consultaba Hevy cada 30 minutos de 18:00 a 22:00 para felicitar tras cada entreno. El usuario no lo necesita.
   - Cada semana planifica sus rutinas en una carpeta «Semana …», y el plan gratuito de Hevy admite pocas rutinas. Al terminar la semana hay que borrarlas para planificar la siguiente.
 - **Decisión**:
-  - Tarea de sistema `hevy_weekly` (viernes 10:00): importar entrenos, precargar con SQL los de la semana y las marcas, y repasar con IA frente a lo planificado.
-  - Después, **borrar automáticamente** las rutinas de las carpetas cuyo nombre empieza por «Semana».
+  - Tarea de sistema `hevy_weekly` (viernes 10:00): importar entrenos, precargar con SQL los de la semana y las marcas (redondeadas a 1 decimal), y generar un resumen breve con entrenos realizados, nuevos récords (si los hay) y análisis conciso.
+  - Después, **borrar automáticamente** las rutinas de las carpetas cuyo nombre empieza por «Semana» y, una vez vaciadas sin fallos, también esas carpetas «Semana …» (`hevy_delete_folder`).
   - Es una excepción explícita a la regla de que las tareas de fondo no borran: borra el código, no el LLM, y solo esas carpetas. Se borra aunque falle el repaso. No se borra nada si no se pueden leer las rutinas.
 - **Alternativas descartadas**:
   - Un botón de confirmación: el usuario prefirió el borrado automático.
   - Borrar todas las rutinas: respetar las de otras carpetas protege rutinas fijas.
 - **Consecuencias**:
   - Menos peticiones a Hevy y al LLM.
-  - Una sola notificación de gimnasio por semana.
+  - Una sola notificación de gimnasio por semana, sin dejar carpetas «Semana …» vacías colgadas.
   - Las rutinas planificadas se pierden cada viernes, salvo las de carpetas que no se llamen «Semana …».

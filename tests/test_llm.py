@@ -342,3 +342,36 @@ async def test_billing_error_does_not_walk_the_fallback_chain():
         await provider.generate(messages=[Message.user("hola")])
 
     assert provider._client.aio.models.generate_content.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_gemini_thinking_level_mapping():
+    """Gemini 3.x usa thinking_level, 2.5 usa thinking_budget y desconocidos lo omiten."""
+    from google.genai import types
+
+    p3 = GeminiProvider(api_key="k", model_name="gemini-3.5-flash-lite")
+    p3._client.aio.models.generate_content = AsyncMock(return_value=_ok_response())
+    await p3.generate(
+        messages=[Message.user("plan")],
+        options=GenerateOptions(thinking_level="medium"),
+    )
+    cfg3 = p3._client.aio.models.generate_content.await_args.kwargs["config"]
+    assert cfg3.thinking_config.thinking_level == types.ThinkingLevel.MEDIUM
+
+    p25 = GeminiProvider(api_key="k", model_name="gemini-2.5-flash")
+    p25._client.aio.models.generate_content = AsyncMock(return_value=_ok_response())
+    await p25.generate(
+        messages=[Message.user("plan")],
+        options=GenerateOptions(thinking_level="low"),
+    )
+    cfg25 = p25._client.aio.models.generate_content.await_args.kwargs["config"]
+    assert cfg25.thinking_config.thinking_budget == 512
+
+    p_alias = GeminiProvider(api_key="k", model_name="gemini-flash-lite-latest")
+    p_alias._client.aio.models.generate_content = AsyncMock(return_value=_ok_response())
+    await p_alias.generate(
+        messages=[Message.user("plan")],
+        options=GenerateOptions(thinking_level="medium"),
+    )
+    cfg_alias = p_alias._client.aio.models.generate_content.await_args.kwargs["config"]
+    assert cfg_alias.thinking_config is None

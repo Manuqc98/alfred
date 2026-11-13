@@ -68,6 +68,11 @@ tools:
   lavadora_reservar: auto
   lavadora_cancelar: auto
 
+  # Bot de alertas de Tradeando (tradeando-bot): lee el estado que publica, no opera
+  tradeando_status: auto
+  tradeando_today: auto
+  tradeando_why_no_entry: auto
+
   # Herramientas internas de Alfred (lectura)
   conversation_search: auto
   schedule_list: auto
@@ -94,7 +99,9 @@ tools:
   hevy_sync_csv: auto
   hevy_sync_incremental: auto
   hevy_regenerate_dashboards: auto
+  hevy_create_folder: auto
   hevy_create_routine: auto
+  hevy_update_routine: auto
 
   finance_sync: auto
   broker_live_sync: auto
@@ -108,6 +115,7 @@ tools:
   # ----------------------------------------
   gcal_delete_event: auto
   hevy_delete_routine: auto
+  hevy_delete_folder: auto
 
   # ----------------------------------------
   # 🟡 Mutaciones y Edición (confirm)

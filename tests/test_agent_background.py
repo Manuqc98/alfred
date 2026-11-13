@@ -385,3 +385,83 @@ async def test_each_llm_request_is_metered_with_its_task(settings):
     assert budget.track.await_args_list[0].args == ("gemini-3.5-flash-lite", "Conversación", usage)
     # Sin modelo en la respuesta se usa el del proveedor
     assert budget.track.await_args_list[1].args == ("scripted", "Heartbeat", usage)
+
+
+@pytest.mark.asyncio
+async def test_conversation_uses_thinking_level_while_heartbeat_stays_minimal(settings):
+    """La conversación usa llm_thinking_level ('medium') y el heartbeat queda en 'minimal'."""
+    provider = ScriptedProvider(
+        [
+            LLMResponse(content="respuesta normal"),
+            LLMResponse(content="[SILENT]"),
+            LLMResponse(content="resumen"),
+        ]
+    )
+    orchestrator = AgentOrchestrator(settings, provider, permission_gate=_gate({}))
+
+    await orchestrator.process_user_message("hola", session_id="u")
+    await orchestrator.run_background_task("latido", title="Heartbeat", light=True)
+    await orchestrator.run_background_task("repaso", title="Briefing")
+
+    assert provider.calls[0]["options"].thinking_level == "medium"
+    assert provider.calls[1]["options"].thinking_level == "minimal"
+    assert provider.calls[2]["options"].thinking_level == "low"
+
+
+@pytest.mark.asyncio
+async def test_unfulfilled_action_promise_is_nudged_once_without_persisting_nudge(settings):
+    """Si anuncia acciones inmediatas sin herramientas, reintenta una vez y no persiste el nudge."""
+    mcp = MagicMock()
+    mcp.get_tools.return_value = [
+        ToolSpec(name="hevy_delete_routine", description="Borra rutina", parameters={})
+    ]
+    mcp.call_tool = AsyncMock(return_value='{"status": "success"}')
+    provider = ScriptedProvider(
+        [
+            LLMResponse(
+                content="Voy a solucionarlo ahora mismo: 1. Eliminaré la rutina. Procedo a limpiar y reconstruir."
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="hevy_delete_routine",
+                        arguments={"routine_id": "r1"},
+                    )
+                ]
+            ),
+            LLMResponse(content="Listo, rutina eliminada."),
+        ]
+    )
+    orchestrator = AgentOrchestrator(
+        settings,
+        provider,
+        mcp_manager=mcp,
+        permission_gate=_gate({"hevy_delete_routine": PermissionLevel.AUTO}),
+    )
+
+    result = await orchestrator.process_user_message("Arregla las rutinas", session_id="u")
+
+    assert result.text == "Listo, rutina eliminada."
+    mcp.call_tool.assert_awaited_once_with("hevy_delete_routine", {"routine_id": "r1"})
+    history = await get_recent_messages(settings.database_path, session_id="u")
+    assert [m.role for m in history] == [Role.USER, Role.ASSISTANT, Role.TOOL, Role.ASSISTANT]
+    assert history[-1].content == "Listo, rutina eliminada."
+
+
+@pytest.mark.asyncio
+async def test_clarification_question_is_not_nudged(settings):
+    """Una pregunta al usuario no dispara el reintento automático de acciones."""
+    mcp = MagicMock()
+    mcp.get_tools.return_value = [
+        ToolSpec(name="hevy_delete_routine", description="Borra rutina", parameters={})
+    ]
+    provider = ScriptedProvider(
+        [LLMResponse(content="¿Quieres que proceda a limpiar la carpeta anterior?")]
+    )
+    orchestrator = AgentOrchestrator(settings, provider, mcp_manager=mcp, permission_gate=_gate({}))
+
+    res = await orchestrator.process_user_message("Qué hago con la carpeta", session_id="u")
+
+    assert "¿Quieres que proceda a limpiar" in res.text
+    assert len(provider.calls) == 1

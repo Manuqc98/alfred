@@ -37,12 +37,37 @@ STEP_LIMIT_REPLY = "He completado las consultas pero alcancé el límite de paso
 MEMORY_TOOLS: FrozenSet[str] = frozenset({"memory_add", "memory_replace", "memory_remove"})
 # Borrados que el usuario permite sin confirmar en la conversación, pero no a una tarea de
 # fondo: el heartbeat lee correo no confiable y nadie revisaría lo que borra.
-AUTO_DELETE_TOOLS: FrozenSet[str] = frozenset({"gcal_delete_event", "hevy_delete_routine"})
+AUTO_DELETE_TOOLS: FrozenSet[str] = frozenset(
+    {"gcal_delete_event", "hevy_delete_routine", "hevy_delete_folder"}
+)
 # Herramientas que una tarea de fondo no debe usar por su cuenta (evita tareas que se
 # reprograman a sí mismas, que reescriben la memoria o que borran sin que el usuario esté presente).
 BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = (
     MEMORY_TOOLS | AUTO_DELETE_TOOLS | {"schedule_create", "schedule_cancel"}
 )
+
+_UNFULFILLED_ACTION_RE = re.compile(
+    r"(?i)\b(?:"
+    r"procedo a\s+(?:limpiar|reconstruir|crear|eliminar|borrar|actualizar|modificar|revisar|hacer|ejecutar)|"
+    r"voy a\s+(?:solucionarlo|eliminarl[oa]s?|recrearl[oa]s?|crearl[oa]s?|actualizarl[oa]s?|modificarl[oa]s?|limpiar|reconstruir)\b|"
+    r"empiezo\s+(?:a|por)\s+(?:eliminar|borrar|crear|recrear|limpiar)|"
+    r"(?:eliminaré|borraré|recrearé|crearé|actualizaré)\s+(?:las?|los?|el|esta|estas|ahora)\b"
+    r")"
+)
+_DEFERRAL_GUARD_RE = re.compile(
+    r"(?i)(?:\?|no puedo|no es posible|no tengo acceso|necesito que|¿quieres|confirma)"
+)
+_UNFULFILLED_ACTION_NUDGE = (
+    "[Sistema: No describas acciones pendientes ni pasos futuros como respuesta final. "
+    "Ejecuta AHORA mediante llamadas a herramientas todo lo que acabas de anunciar y "
+    "responde al usuario únicamente cuando los cambios estén ya hechos y verificados.]"
+)
+
+
+def _looks_like_unfulfilled_action(text: str) -> bool:
+    """Detecta respuestas que anuncian ejecución inmediata sin haber lanzado herramientas."""
+    return bool(_UNFULFILLED_ACTION_RE.search(text)) and not _DEFERRAL_GUARD_RE.search(text)
+
 
 # Historial que se envía al LLM: los resultados de herramientas de turnos anteriores a estos
 # últimos se recortan (la base de datos conserva el resultado completo)
@@ -363,6 +388,7 @@ class AgentOrchestrator:
             session_id=session_id,
             active_tone=active_tone,
             progress=progress,
+            thinking_level=self.settings.llm_thinking_level,
         )
 
     async def _run_tool_loop(
@@ -377,6 +403,7 @@ class AgentOrchestrator:
         progress: Optional[ProgressCallback] = None,
         provider: Optional[LLMProvider] = None,
         task: str = CONVERSATION_TASK,
+        thinking_level: Optional[str] = None,
     ) -> ProcessResult:
         """Ejecuta el ciclo de razonamiento y despacho de herramientas hasta respuesta final o confirmación.
 
@@ -385,10 +412,14 @@ class AgentOrchestrator:
         herramientas ofrecidas.
         """
         llm = provider or self.provider
-        options = GenerateOptions(temperature=self.settings.llm_temperature)
+        options = GenerateOptions(
+            temperature=self.settings.llm_temperature,
+            thinking_level=thinking_level,
+        )
         offered = {t.name for t in available_tools}
         executed: List[ToolCall] = []
         gathered: List[ToolResult] = []
+        nudged = False
         messages_to_send = _stamp_current_time(
             messages_to_send, current_time_note(self.settings.timezone)
         )
@@ -407,8 +438,30 @@ class AgentOrchestrator:
             )
             await self._track_usage(response, task, llm)
 
-            # Si el modelo no pide herramientas, es la respuesta final
+            # Si el modelo no pide herramientas, comprobar antes si prometió ejecutar ahora algo pendiente
             if not response.has_tool_calls:
+                if (
+                    interactive
+                    and available_tools
+                    and not nudged
+                    and iteration < self.max_tool_iterations
+                    and response.content
+                    and _looks_like_unfulfilled_action(response.content)
+                ):
+                    nudged = True
+                    logger.warning(
+                        "El LLM anunció acciones inmediatas sin llamar herramientas; reintentando."
+                    )
+                    messages_to_send.extend(
+                        [
+                            Message.assistant(
+                                text=response.content, provider_meta=response.provider_meta
+                            ),
+                            Message.user(_UNFULFILLED_ACTION_NUDGE),
+                        ]
+                    )
+                    continue
+
                 reply_text = response.content or ("Entendido." if interactive else None)
                 if persist:
                     await save_message(
@@ -537,6 +590,7 @@ class AgentOrchestrator:
             session_id=session_id,
             active_tone=active_tone,
             progress=progress,
+            thinking_level=self.settings.llm_thinking_level,
         )
         return result.text or f"Acción '{call.name}' ejecutada con éxito."
 
@@ -627,6 +681,11 @@ class AgentOrchestrator:
         )
         messages = [Message.system(self._system_prompt(active_tone)), Message.user(prompt)]
         llm = self.light_provider if (light and self.light_provider) else self.provider
+        bg_thinking = (
+            "minimal"
+            if light or (self.settings.llm_thinking_level or "").strip().lower() == "minimal"
+            else "low"
+        )
         return await self._run_tool_loop(
             messages_to_send=messages,
             available_tools=tools,
@@ -636,6 +695,7 @@ class AgentOrchestrator:
             interactive=False,
             provider=llm,
             task=title,
+            thinking_level=bg_thinking,
         )
 
     async def record_proactive_message(self, session_id: str, title: str, text: str) -> None:

@@ -17,6 +17,7 @@ graph LR
         OB["mcp-obsidian MCP (15 tools)"]
         MD["markitdown MCP (1 tool)"]
         TP["wiz-termo-pvpc MCP (7 tools)"]
+        TR["tradeando MCP (3 tools)"]
     end
     
     subgraph DataSources ["Bases de Datos & Servicios"]
@@ -27,12 +28,14 @@ graph LR
         VaultDirect[(Vault Markdown Files: Disco)]
         VaultREST[(Obsidian Local REST API)]
         Termo[(Demonio del termo · API 127.0.0.1:8787)]
+        TradeState[(Estado del bot de Tradeando · state/*.json)]
     end
     
     Alfred <-->|stdio JSON-RPC| SC
     Alfred <-->|stdio JSON-RPC| OB
     Alfred <-->|stdio JSON-RPC| MD
     Alfred <-->|stdio JSON-RPC| TP
+    Alfred <-->|stdio JSON-RPC| TR
     
     SC --> VaultDirect
     SC --> Hevy
@@ -41,6 +44,7 @@ graph LR
     SC --> Books
     OB --> VaultREST
     TP -->|HTTP| Termo
+    TR -->|lectura| TradeState
 ```
 
 ---
@@ -82,6 +86,11 @@ Alfred utiliza los binarios, entornos virtuales y scripts existentes en tu siste
       "command": "${HOME}/reposPersonales/wiz-termo-pvpc/.venv/bin/wiz-termo-pvpc-mcp",
       "args": [],
       "env": {"WIZ_TERMO_API_URL": "${WIZ_TERMO_API_URL}"}
+    },
+    "tradeando": {
+      "command": "${HOME}/reposPersonales/tradeando-bot/.venv/bin/python",
+      "args": ["${HOME}/reposPersonales/tradeando-bot/scripts/mcp_server.py"],
+      "env": {}
     }
   }
 }
@@ -131,20 +140,21 @@ Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cere
 ### 4.2. Entrenamiento y Salud (`hevy_*`)
 - `hevy_query_sql(sql_query)`: 🟢 Consultas analíticas SQL en modo solo lectura (`mode=ro`) sobre `hevy_workouts.sqlite`.
 - `hevy_exercise_progression(exercise_query, limit)`: 🟢 Historial de cargas y repeticiones de un ejercicio.
-- `hevy_get_folders()` / `hevy_list_routines()` / `hevy_search_exercises(query)`: 🟢 Catálogo de rutinas y ejercicios.
+- `hevy_get_folders()` / `hevy_list_routines()` / `hevy_search_exercises(query, limit=15, custom_only=False)`: 🟢 Catálogo de carpetas, rutinas (con sus series planificadas) y ejercicios oficiales o personalizados.
 - `hevy_check_new_workouts()`: 🟢 Comprueba en la API de Hevy si existen entrenos posteriores al último registrado en SQLite sin realizar escrituras. Ya no lo usa ninguna tarea automática.
-- **Revisión de los viernes (sin LLM salvo el repaso)**: `hevy_sync_incremental`, `hevy_get_folders`, `hevy_list_routines` y `hevy_query_sql`. Después `hevy_delete_routine` sobre las rutinas de las carpetas «Semana …» (ADR-017).
+- **Revisión de los viernes (sin LLM salvo el repaso)**: `hevy_sync_incremental`, `hevy_get_folders`, `hevy_list_routines` y `hevy_query_sql`. Después `hevy_delete_routine` y `hevy_delete_folder` sobre las rutinas y carpetas «Semana …» (ADR-017).
 - `hevy_sync_incremental(limit=15)` *(Nueva)*: 🟢 Sincroniza entrenamientos e incrementa el contador `pending_dashboards_count` en la tabla `sync_metadata`. Solo regenera dashboards Markdown si el contador alcanza 10.
 - `hevy_regenerate_dashboards()` *(Nueva)*: 🟢 Regeneración manual inmediata de dashboards Markdown en Obsidian y puesta a cero del contador.
 - `hevy_sync(limit)` / `hevy_sync_csv(csv_path)`: 🟢 Sincronizaciones completas directas.
-- `hevy_create_routine(...)`: 🟢 Crea una nueva plantilla de entrenamiento.
-- `hevy_delete_routine(routine_id)`: 🟢 Borra una rutina sin confirmación, solo en la conversación (vetada en tareas de fondo).
+- `hevy_create_folder(title)`: 🟢 Crea una carpeta de rutinas en Hevy.
+- `hevy_create_routine(...)` / `hevy_update_routine(...)`: 🟢 Crea o actualiza una plantilla de entrenamiento en Hevy.
+- `hevy_delete_routine(routine_id)` / `hevy_delete_folder(folder_id)`: 🟢 Borra una rutina o carpeta sin confirmación, solo en la conversación (vetadas en tareas de fondo).
 
 ### 4.3. Agenda y Tareas (`gcal_*`, `gtasks_*`)
 - `gcal_status()`: 🟢 Comprueba la validez del token OAuth2 de Google Calendar y Tasks.
-- `gcal_list_events(days_ahead=7, days_behind=1, query=None)`: 🟢 Obtiene eventos del calendario en formato estructurado.
-- `gcal_create_event(summary, start_time, end_time, description=None, location=None)`: 🟢 Crea un evento en el calendario de forma autónoma.
-- `gcal_update_event(event_id, summary=None, start_time=None, end_time=None, description=None, location=None)`: 🟢 Modifica o edita un evento existente en el calendario de forma autónoma.
+- `gcal_list_events(days_ahead=7, days_behind=1, query=None)`: 🟢 Obtiene eventos del calendario en formato estructurado (incluyendo `color_id`).
+- `gcal_create_event(summary, start_time, end_time, description="", location="", color_id=None)`: 🟢 Crea un evento en el calendario de forma autónoma.
+- `gcal_update_event(event_id, summary=None, start_time=None, end_time=None, description=None, location=None, color_id=None)`: 🟢 Modifica o edita un evento existente en el calendario de forma autónoma.
 - `gtasks_list_tasks(tasklist_id='@default', show_completed=False, max_results=20)`: 🟢 Lista tareas activas o completadas en Google Tasks (visibles en Google Calendar).
 - `gtasks_create_task(title, notes=None, due=None, tasklist_id='@default')`: 🟢 Crea una nueva tarea en Google Tasks con fecha límite opcional.
 - `gtasks_update_task(task_id, title=None, notes=None, status=None, due=None, tasklist_id='@default')`: 🟢 Actualiza o completa una tarea en Google Tasks.
@@ -201,6 +211,16 @@ Proyecto aparte, en `~/reposPersonales/wiz-termo-pvpc` (ver su `README.md` y `SP
 - `lavadora_mejor_inicio(duracion_min, temperatura_c, fin_max?, fin_min?)`: 🟢 Horas de inicio diferido que hay que programar en la lavadora, sin que salte el ICP con el termo. Devuelve una `instruccion` lista para el usuario y avisos (p. ej. no usar el horno mientras coinciden).
 - `lavadora_reservar(inicio, duracion_min, temperatura_c?)` / `lavadora_cancelar(id)`: 🟢 Guardan o anulan la franja de la lavadora una vez programada.
 - `termo_modo(modo, hasta?, minutos?)`: 🟡 `auto`, `on`, `off` (vacaciones) o `boost`. Actúa sobre un aparato de la casa, así que pide confirmación.
+
+### 4.9. Bot de alertas de Tradeando (`tradeando`)
+Proyecto aparte, en `~/reposPersonales/tradeando-bot` (ver su `AGENTS.md`):
+- El bot vigila TSLA y NVDA de lunes a viernes de 15:30 a 22:00 (Madrid) y envía sus alertas por su propio bot de Telegram. **No envía órdenes a ningún broker.**
+- Mientras corre publica su estado en `tradeando-bot/state/`: latido e indicadores (`live_state.json`), avisos (`events.jsonl`) y las condiciones de entrada de cada vela (`checks/AAAA-MM-DD.jsonl`).
+- El servidor MCP (`scripts/mcp_server.py`, solo biblioteca estándar) solo lee esos ficheros: no descarga datos, no lanza backtests y no envía nada. Funciona igual con el bot parado (dice que está caído).
+
+- `tradeando_status()`: 🟢 Si el bot está funcionando (`health`), posición abierta, indicadores de la última vela, qué condiciones fallan ahora y operaciones del día. Lo usa también el vigilante de Tradeando (`PROACTIVITY_ENGINE.md` §9).
+- `tradeando_today(fecha?)`: 🟢 Avisos de la sesión (entradas, paquete 2, breakeven, salidas) con P&L neto y si llegaron a Telegram.
+- `tradeando_why_no_entry(symbol?, hora?, zona?, fecha?)`: 🟢 Por qué no hubo aviso, condición a condición. Con `hora` (Madrid por defecto) analiza esa vela y las de alrededor; sin ella, la última vela y las que más cerca estuvieron de entrar.
 
 ---
 

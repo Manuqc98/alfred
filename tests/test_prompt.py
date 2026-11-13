@@ -61,3 +61,23 @@ def test_system_prompt_is_stable_and_time_goes_in_a_note():
 
 def test_system_prompt_asks_for_parallel_tool_calls():
     assert "pídelas todas a la vez" in build_system_prompt()
+
+
+def test_system_prompt_covers_hevy_overload_folders_and_calendar():
+    prompt = build_system_prompt()
+    for token in (
+        "hevy_create_folder",
+        "hevy_update_routine",
+        "hevy_delete_folder",
+        "custom_only=True",
+        'color_id="1"',
+        "Sobrecarga progresiva",
+    ):
+        assert token in prompt
+
+
+def test_deep_think_prompt_forbids_mcp_calls_and_write_claims():
+    from alfred.agent.prompt import DEEP_THINK_PROMPT
+
+    assert "NO intentes invocar MCP" in DEEP_THINK_PROMPT
+    assert "solo lectura" in DEEP_THINK_PROMPT

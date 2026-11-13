@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
@@ -10,7 +10,7 @@ import pytest
 from telegram.constants import ParseMode
 
 from alfred.config import Settings
-from alfred.memory.db import get_state, init_db
+from alfred.memory.db import get_state, init_db, set_state
 from alfred.memory.schedules import add_job, get_job, list_jobs
 from alfred.proactivity.engine import (
     BRIEFING_SOURCES,
@@ -269,7 +269,13 @@ async def test_heartbeat_respects_quiet_hours(mock_app, settings):
 
 
 def test_week_folder_detection_and_routines():
-    from alfred.proactivity.hevy_week import is_week_folder, plan_summary, week_routines
+    from alfred.proactivity.hevy_week import (
+        exercises_sql,
+        is_week_folder,
+        plan_summary,
+        week_folders,
+        week_routines,
+    )
 
     assert is_week_folder("🏐 Semana 09/11–15/11 — Fuerza y partido")
     assert is_week_folder("semana 3")
@@ -285,18 +291,24 @@ def test_week_folder_detection_and_routines():
         {"id": "b", "title": "Estiramientos", "folder_id": 2, "exercises": []},
         {"id": "c", "title": "Suelta", "folder_id": None, "exercises": []},
     ]
+    assert [f["id"] for f in week_folders(folders)] == [1]
     planned = week_routines(folders, routines)
     assert [r["id"] for r in planned] == ["a"]
     assert plan_summary(planned) == "- Lunes\n  - Sentadilla (4 series)"
+    assert "ROUND(MAX(s.estimated_1rm_kg), 1)" in exercises_sql(date(2026, 11, 9))
 
 
-def _hevy_mcp(delete_fails: frozenset = frozenset()):
+def _hevy_mcp(delete_fails: frozenset = frozenset(), *, routines_override=None):
     folders = [{"id": 1, "title": "🏐 Semana 09/11–15/11"}, {"id": 2, "title": "Fijas"}]
-    routines = [
-        {"id": "a", "title": "Lunes — Pierna", "folder_id": 1, "exercises": []},
-        {"id": "b", "title": "Jueves — Torso", "folder_id": 1, "exercises": []},
-        {"id": "c", "title": "Estiramientos", "folder_id": 2, "exercises": []},
-    ]
+    routines = (
+        [
+            {"id": "a", "title": "Lunes — Pierna", "folder_id": 1, "exercises": []},
+            {"id": "b", "title": "Jueves — Torso", "folder_id": 1, "exercises": []},
+            {"id": "c", "title": "Estiramientos", "folder_id": 2, "exercises": []},
+        ]
+        if routines_override is None
+        else routines_override
+    )
 
     async def call_tool(name, args):
         if name == "hevy_get_folders":
@@ -306,6 +318,8 @@ def _hevy_mcp(delete_fails: frozenset = frozenset()):
         if name == "hevy_delete_routine":
             if args["routine_id"] in delete_fails:
                 return "Error eliminando rutina"
+            return json.dumps({"status": "success"})
+        if name == "hevy_delete_folder":
             return json.dumps({"status": "success"})
         return json.dumps({"status": "ok"})
 
@@ -321,7 +335,9 @@ async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, 
     mcp = _hevy_mcp(delete_fails=frozenset({"b"}))
     mock_app.bot_data["mcp_manager"] = mcp
     orchestrator = mock_app.bot_data["orchestrator"]
-    orchestrator.run_background_task = AsyncMock(return_value="**Gran semana**: 3 de 3 sesiones.")
+    orchestrator.run_background_task = AsyncMock(
+        return_value="**Entrenos realizados**: 3 sesiones."
+    )
     engine = ProactivityEngine(mock_app, settings)
 
     text = await engine.run_hevy_weekly()
@@ -332,14 +348,19 @@ async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, 
         {"routine_id": "a"},
         {"routine_id": "b"},
     ]  # «Estiramientos» (carpeta «Fijas») no se toca
+    # Si falló una rutina de la carpeta 1, la carpeta 1 no se intenta borrar
+    assert not [a for n, a in calls if n == "hevy_delete_folder"]
     sql = [c[1]["sql_query"] for c in orchestrator.collect_tool_context.await_args.args[0]]
     monday = datetime.now(TZ).date() - timedelta(days=datetime.now(TZ).weekday())
     assert all(monday.isoformat() in q for q in sql)
     review = orchestrator.run_background_task.await_args
     assert review.kwargs["include_tools"] == HEVY_WEEKLY_TOOLS
-    assert "Lunes — Pierna" in review.args[0] and "Estiramientos" not in review.args[0]
-    assert text.startswith("**Gran semana**")
-    assert "• Lunes — Pierna" in text and "No he podido borrar:** Jueves — Torso" in text
+    assert "Entrenos realizados" in review.args[0]
+    assert "Nuevos récords" in review.args[0]
+    assert "Análisis conciso" in review.args[0]
+    assert "frente a las planificadas" not in review.args[0]
+    assert text.startswith("**Entrenos realizados**")
+    assert "• Lunes — Pierna" in text and "No he podido borrar rutinas:** Jueves — Torso" in text
 
 
 @pytest.mark.asyncio
@@ -351,8 +372,24 @@ async def test_hevy_weekly_still_deletes_if_the_review_fails(mock_app, settings)
 
     text = await ProactivityEngine(mock_app, settings).run_hevy_weekly()
 
+    calls = [c.args for c in mcp.call_tool.await_args_list]
+    assert [a for n, a in calls if n == "hevy_delete_folder"] == [{"folder_id": 1}]
     assert "No he podido preparar el repaso" in text and "saldo prepagado" in text
     assert "• Jueves — Torso" in text
+    assert "• 🏐 Semana 09/11–15/11" in text
+
+
+@pytest.mark.asyncio
+async def test_hevy_weekly_deletes_empty_week_folders(mock_app, settings):
+    mcp = _hevy_mcp(routines_override=[])
+    mock_app.bot_data["mcp_manager"] = mcp
+    mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(return_value="Resumen")
+
+    text = await ProactivityEngine(mock_app, settings).run_hevy_weekly()
+
+    calls = [c.args for c in mcp.call_tool.await_args_list]
+    assert [a for n, a in calls if n == "hevy_delete_folder"] == [{"folder_id": 1}]
+    assert "• 🏐 Semana 09/11–15/11" in text
 
 
 @pytest.mark.asyncio
@@ -538,4 +575,87 @@ async def test_termo_watch_is_scheduled_every_15_minutes(mock_app, settings):
     await engine.start()
     job = engine.scheduler.get_job("termo_watch")
     assert job and job.trigger.interval == timedelta(minutes=15)
+    engine.stop()
+
+
+def _tradeando_manager(*responses):
+    """MCPManager falso con la herramienta tradeando_status de tradeando-bot."""
+    manager = MagicMock()
+    tool = MagicMock()
+    tool.name = "tradeando_status"
+    manager.get_tools.return_value = [tool]
+    manager.call_tool = AsyncMock(side_effect=list(responses))
+    return manager
+
+
+def _tradeando_health(alert=False, ok=True, problem=None):
+    return json.dumps({"health": {"alert": alert, "ok": ok, "problem": problem}})
+
+
+@pytest.mark.asyncio
+async def test_tradeando_watch_alerts_after_two_checks_and_on_recovery(mock_app, settings):
+    caido = _tradeando_health(alert=True, ok=False, problem="El bot no ha arrancado <hoy>")
+    mock_app.bot_data["mcp_manager"] = _tradeando_manager(
+        caido, caido, caido, _tradeando_health(), _tradeando_health()
+    )
+    engine = ProactivityEngine(mock_app, settings)
+
+    # La primera vez solo se apunta: puede ser un latido tardío al despertar el portátil
+    assert await engine.run_tradeando_watch() is None
+    mock_app.bot.send_message.assert_not_called()
+    text = await engine.run_tradeando_watch()
+    assert text and "no ha arrancado &lt;hoy&gt;" in text
+    mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
+    # Una sola vez por incidencia
+    assert await engine.run_tradeando_watch() is None
+    mock_app.bot.send_message.assert_awaited_once()
+
+    assert "Vuelve a funcionar" in (await engine.run_tradeando_watch() or "")
+    assert await engine.run_tradeando_watch() is None
+    assert mock_app.bot.send_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_tradeando_watch_ignores_blips_and_session_end(mock_app, settings):
+    caido = _tradeando_health(alert=True, ok=False, problem="Sin latido")
+    fuera = _tradeando_health(alert=False, ok=False, problem="Sin latido")
+    mock_app.bot_data["mcp_manager"] = _tradeando_manager(
+        caido, _tradeando_health(), caido, caido, fuera
+    )
+    engine = ProactivityEngine(mock_app, settings)
+
+    # Un fallo suelto seguido de una revisión correcta no avisa
+    assert await engine.run_tradeando_watch() is None
+    assert await engine.run_tradeando_watch() is None
+    assert await engine.run_tradeando_watch() is None
+    mock_app.bot.send_message.assert_not_called()
+    assert "Sin latido" in (await engine.run_tradeando_watch() or "")
+    # Fin de sesión sin recuperarse: no se anuncia una recuperación que no ha ocurrido
+    assert await engine.run_tradeando_watch() is None
+    mock_app.bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_tradeando_watch_resets_each_day(mock_app, settings):
+    yesterday = (datetime.now(TZ) - timedelta(days=1)).isoformat()
+    await set_state(settings.database_path, "tradeando_down_since", yesterday)
+    await set_state(settings.database_path, "tradeando_pending", yesterday)
+    caido = _tradeando_health(alert=True, ok=False, problem="El bot no ha arrancado hoy")
+    mock_app.bot_data["mcp_manager"] = _tradeando_manager(caido)
+    engine = ProactivityEngine(mock_app, settings)
+
+    assert "no ha arrancado hoy" in (await engine.run_tradeando_watch() or "")
+
+
+@pytest.mark.asyncio
+async def test_tradeando_watch_needs_the_server_and_runs_every_5_minutes(mock_app, settings):
+    mock_app.bot_data["mcp_manager"] = _tradeando_manager()
+    mock_app.bot_data["mcp_manager"].get_tools.return_value = []
+    engine = ProactivityEngine(mock_app, settings)
+    assert await engine.run_tradeando_watch() is None
+    mock_app.bot_data["mcp_manager"].call_tool.assert_not_called()
+
+    await engine.start()
+    job = engine.scheduler.get_job("tradeando_watch")
+    assert job and job.trigger.interval == timedelta(minutes=5)
     engine.stop()

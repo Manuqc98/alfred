@@ -53,7 +53,7 @@ graph TD
     end
 
     subgraph Pro ["Motor proactivo (src/alfred/proactivity)"]
-        Sched[APScheduler: jobs de scheduled_jobs, heartbeat, vigilante del termo]
+        Sched[APScheduler: jobs de scheduled_jobs, heartbeat, vigilantes del termo y de Tradeando]
     end
 
     Auth --> Handlers --> Loop
@@ -88,8 +88,8 @@ graph TD
 
 ### 3.2. Orquestador (`src/alfred/agent/loop.py`)
 - `process_user_message`: carga la ventana de historial (`MEMORY_WINDOW_SIZE`), la recorta para que empiece en un turno de usuario (`_trim_to_turn_boundary`), cierra llamadas huérfanas del turno anterior e invalida sus botones, y ejecuta `_run_tool_loop`.
-- `_run_tool_loop`: hasta `MAX_TOOL_ITERATIONS` iteraciones. `_execute_call` despacha a herramientas internas o MCP, enmascara (`redact_sensitive_data`), trunca (`MAX_TOOL_OUTPUT_CHARS`) y encapsula en `<untrusted_external_content>`.
-- `run_background_task`: contexto efímero (system + prompt), solo herramientas `auto` (sin `schedule_*`, `memory_*` ni los borrados de `AUTO_DELETE_TOOLS`), nada persistido salvo el resultado final, que `record_proactive_message` añade a la sesión principal como par usuario/asistente. `[SILENT]` = no enviar nada.
+- `_run_tool_loop`: hasta `MAX_TOOL_ITERATIONS` iteraciones. `_execute_call` despacha a herramientas internas o MCP, enmascara (`redact_sensitive_data`), trunca (`MAX_TOOL_OUTPUT_CHARS`) y encapsula en `<untrusted_external_content>`. En conversación, si el modelo anuncia acciones inmediatas sin emitir herramientas, reintenta una vez sin persistir el recordatorio interno.
+- `run_background_task`: contexto efímero (system + prompt), solo herramientas `auto` (sin `schedule_*`, `memory_*` ni los borrados de `AUTO_DELETE_TOOLS`), nada persistido salvo el resultado final, que `record_proactive_message` añade a la sesión principal como par usuario/asistente. `[SILENT]` = no enviar nada. En tareas ligeras (`light=True`, heartbeat) fija `thinking_level="minimal"`; en el resto usa `"low"`, y la conversación usa `LLM_THINKING_LEVEL` (por defecto `"medium"`).
 - `collect_tool_context`: ejecuta herramientas `auto` sin LLM (con redacción y encapsulado) para que las tareas de fondo, como el heartbeat y el briefing, reciban los datos en el prompt.
 - Ahorro de tokens (ADR-014):
   - La hora se antepone al último mensaje del usuario (`current_time_note`), no al system prompt, para que instrucciones y herramientas sean idénticas entre peticiones y Gemini las sirva desde su caché implícita.
@@ -100,7 +100,7 @@ graph TD
 
 ### 3.3. Capa LLM (`src/alfred/llm/`)
 - Tipos neutros; `Message.attachments` lleva imágenes del turno actual (no se persisten).
-- `GeminiProvider`: SDK `google-genai` (sin reintentos internos). Ante un 429/503 recorre una cadena de modelos (`LLM_MODEL`, `LLM_FALLBACK_MODEL` y la cadena fija `_DEFAULT_FALLBACK_CHAIN`). Los modelos con cuota diaria agotada quedan al final de la cadena hasta el reinicio de la cuota (medianoche del Pacífico).
+- `GeminiProvider`: SDK `google-genai` (sin reintentos internos). Ante un 429/503 recorre una cadena de modelos (`LLM_MODEL`, `LLM_FALLBACK_MODEL` y la cadena fija `_DEFAULT_FALLBACK_CHAIN`). Los modelos con cuota diaria agotada quedan al final de la cadena hasta el reinicio de la cuota (medianoche del Pacífico). Mapea `GenerateOptions.thinking_level` al parámetro nativo de cada familia Gemini.
 - `errors.py`: distingue la cuota diaria (`PerDay`) del límite por minuto y del saldo de prepago agotado (402), y traduce los errores del proveedor a mensajes legibles (`describe_llm_error`) para el chat.
 - `pricing.py`: precios por modelo para estimar el coste de cada petición (entrada, entrada en caché y salida, con el pensamiento incluido).
 - `get_light_llm_provider`: instancia opcional con `LLM_LIGHT_MODEL` para el heartbeat.
@@ -109,7 +109,7 @@ graph TD
 - `db.py` — `alfred.db`:
   - `messages`: historial de todas las sesiones (`/clear` renombra la sesión a `archived_*`, no borra).
   - `messages_fts`: índice FTS5 sobre el contenido, alimentado por trigger; base de `conversation_search`.
-  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo).
+  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, caída del bot de Tradeando).
   - `llm_usage` (`usage.py`): modelo, tarea, tokens y coste estimado de cada petición, sin contenido.
 - `schedules.py` — tabla `scheduled_jobs` (recordatorios y tareas; las de sistema llevan `system_key`).
 - `longterm.py` — `USER.md`, `MEMORY.md` y `HEARTBEAT.md` en `ALFRED_VAULT_DIR` del vault: editables por el usuario, inyectados en el prompt, con límite de tamaño para forzar la consolidación.
@@ -128,7 +128,7 @@ graph TD
 - Ver [`SECURITY.md`](SECURITY.md).
 
 ### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
-- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes), el heartbeat y el vigilante del termo (sin LLM).
+- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes), el heartbeat y los vigilantes del termo y de Tradeando (sin LLM).
 - Ver [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md).
 
 ### 3.8. Vault y Obsidian (`src/alfred/vault/`, `src/alfred/system/obsidian.py`)
@@ -141,7 +141,7 @@ graph TD
 - `vault/capture.py` → `ExtractStore`: guarda los documentos enviados con `#extracto` en la carpeta de extractos.
 
 ### 3.9. Integración MCP (`src/alfred/mcp/client.py`)
-- `segundo-cerebro`, `mcp-obsidian` (solo si Obsidian está abierto), `markitdown` y `wiz-termo-pvpc` (termo y lavadora), configurados en `config/mcp_servers.json` con variables `${VAR}` resueltas desde `Settings`.
+- `segundo-cerebro`, `mcp-obsidian` (solo si Obsidian está abierto), `markitdown`, `wiz-termo-pvpc` (termo y lavadora) y `tradeando` (bot de alertas de bolsa, solo lectura), configurados en `config/mcp_servers.json` con variables `${VAR}` resueltas desde `Settings`.
 - `vault_search` se descompone en subconsultas si no hay resultados; las lecturas de `mcp-obsidian` caen a `vault_*` si la API REST no responde.
 
 ---

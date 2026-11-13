@@ -36,6 +36,13 @@
       "env": {
         "WIZ_TERMO_API_URL": "${WIZ_TERMO_API_URL}"
       }
+    },
+    "tradeando": {
+      "command": "${HOME}/reposPersonales/tradeando-bot/.venv/bin/python",
+      "args": [
+        "${HOME}/reposPersonales/tradeando-bot/scripts/mcp_server.py"
+      ],
+      "env": {}
     }
   }
 }

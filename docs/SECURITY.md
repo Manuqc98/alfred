@@ -35,15 +35,16 @@ flowchart TD
 ### 🟢 Nivel 1: `auto` (Lecturas, sincronizaciones y escrituras reversibles o append-only)
 El agente las invoca de forma autónoma:
 - **Obsidian / Vault (lectura):** `vault_status_and_index`, `vault_search`, `vault_read_note` y las lecturas de `mcp-obsidian` (`obsidian_get_file_contents`, `obsidian_batch_get_file_contents`, `obsidian_list_files_in_vault`, `obsidian_list_files_in_dir`, `obsidian_simple_search`, `obsidian_complex_search`, `obsidian_search_by_tag`, `obsidian_get_frontmatter`, `obsidian_get_periodic_note`, `obsidian_get_recent_periodic_notes`, `obsidian_get_recent_changes`, `obsidian_get_active_note`, `obsidian_list_commands`).
-- **Gimnasio (Hevy):** `hevy_query_sql` (`mode=ro`), `hevy_exercise_progression`, `hevy_get_folders`, `hevy_list_routines`, `hevy_search_exercises`, `hevy_check_new_workouts`, `hevy_sync`, `hevy_sync_csv`, `hevy_sync_incremental`, `hevy_regenerate_dashboards`, `hevy_create_routine`.
+- **Gimnasio (Hevy):** `hevy_query_sql` (`mode=ro`), `hevy_exercise_progression`, `hevy_get_folders`, `hevy_list_routines`, `hevy_search_exercises`, `hevy_check_new_workouts`, `hevy_sync`, `hevy_sync_csv`, `hevy_sync_incremental`, `hevy_regenerate_dashboards`, `hevy_create_folder`, `hevy_create_routine`, `hevy_update_routine`.
 - **Agenda y Tareas:** `gcal_status`, `gcal_list_events`, `gcal_create_event`, `gcal_update_event`, `gtasks_list_tasks`, `gtasks_create_task`, `gtasks_update_task`.
 - **Finanzas y sincronizaciones:** `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync`.
 - **Lectura y Cine:** `books_search`, `books_get_summary`, `books_sync`, `letterboxd_search`, `letterboxd_get_summary`, `letterboxd_sync`.
 - **Web:** `web_search`, `web_browse`.
 - **Termo y lavadora (`wiz-termo-pvpc`):** `termo_plan`, `termo_estado`, `pvpc_precios`, `lavadora_mejor_inicio`, `lavadora_reservar`, `lavadora_cancelar`. Consultan el demonio local o guardan reservas de la lavadora; ninguna enciende ni apaga nada.
+- **Bot de Tradeando (`tradeando`):** `tradeando_status`, `tradeando_today`, `tradeando_why_no_entry`. Solo leen el estado que publica el bot; ninguna opera, envía alertas ni lanza backtests.
 - **Gmail (solo lectura, scope `gmail.readonly`):** `gmail_list_unread`, `gmail_search`, `gmail_read_thread`. El correo es la vía más probable de inyección de prompts (cualquiera puede escribirte): su contenido llega siempre como `<untrusted_external_content>` y Alfred no tiene herramientas para enviar, modificar ni borrar correo.
 - **Herramientas internas de Alfred:** `vault_append` (append-only, solo inbox y notas de captura), `memory_add`, `memory_replace`, `memory_remove` (ficheros de memoria del vault), `conversation_search`, `schedule_create`, `schedule_list`, `schedule_cancel`.
-- **Borrados sin confirmación (decisión del usuario, ADR-012):** `gcal_delete_event`, `hevy_delete_routine`.
+- **Borrados sin confirmación (decisión del usuario, ADR-012):** `gcal_delete_event`, `hevy_delete_routine`, `hevy_delete_folder`.
   - Solo en la conversación: están en `AUTO_DELETE_TOOLS` (`agent/loop.py`), que las tareas de fondo no reciben y la precarga del heartbeat no ejecuta.
   - El system prompt ordena borrar solo lo que el usuario pida expresamente.
   - Riesgo aceptado: si el usuario pide leer un correo o una web con instrucciones maliciosas, el modelo podría borrar un evento o una rutina sin botón de por medio.
@@ -95,7 +96,7 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 - La precarga de datos sin LLM (`collect_tool_context`, usada por el heartbeat y el briefing) comprueba que cada herramienta sea 🟢 `auto` y aplica la misma redacción y el mismo encapsulado `<untrusted_external_content>`.
 - La consolidación de memoria previa a `/clear` es la única tarea de fondo con `memory_*`, y solo con ellas.
 - El heartbeat respeta el horario de silencio (`QUIET_HOURS_*`), y todas las tareas de sistema respetan la hibernación (`/sleep`).
-- La revisión de Hevy de los viernes borra rutinas por decisión del usuario (ADR-017). Lo hace el código, no el LLM, y solo en carpetas cuyo nombre empieza por «Semana». El LLM del repaso solo tiene `hevy_query_sql` y `hevy_exercise_progression`.
+- La revisión de Hevy de los viernes borra rutinas y carpetas «Semana …» por decisión del usuario (ADR-017). Lo hace el código, no el LLM, y solo borra la carpeta cuando todas sus rutinas han quedado eliminadas. El LLM del repaso solo tiene `hevy_query_sql` y `hevy_exercise_progression`.
 - Finanzas sin LLM (`finance/update.py`), con solo herramientas 🟢:
   - El informe de IBKR de los viernes llama a `broker_sync`.
   - El botón «📊 Actualizar patrimonio» llama a `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary`.

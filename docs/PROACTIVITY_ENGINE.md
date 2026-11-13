@@ -13,6 +13,7 @@ Alfred no solo responde: te escribe cuando hay algo útil que decir, recuerda lo
 | Tareas del usuario (`prompt`) | Fecha ISO o crontab | Sí | `scheduled_jobs` |
 | Heartbeat | Cada `HEARTBEAT_INTERVAL_MINUTES` en `[HEARTBEAT_START_HOUR, HEARTBEAT_END_HOUR)` | Sí (modelo ligero si existe) | Últimos 3 avisos en `kv_state` |
 | Vigilante del termo | Cada `TERMO_WATCH_INTERVAL_MINUTES` (15) fuera del horario de silencio | No | Último id de alerta y caída del demonio en `kv_state` |
+| Vigilante de Tradeando | Cada `TRADEANDO_WATCH_INTERVAL_MINUTES` (5); solo avisa en sesión de mercado | No | Incidencia pendiente y caída del bot en `kv_state` |
 
 ```mermaid
 sequenceDiagram
@@ -43,7 +44,7 @@ sequenceDiagram
 | `system_key` | Cuándo | Contenido |
 |---|---|---|
 | `morning_briefing` | `0 8 * * *` | Eventos de hoy, tareas pendientes/vencidas, correos sin leer de la bandeja principal, notas del inbox. También bajo demanda con `/briefing`. Datos precargados sin LLM (`BRIEFING_SOURCES` y listado del inbox leído del disco): una sola petición, con las lecturas de `BRIEFING_TOOLS` por si falta algún detalle. Su prompt sale siempre del código, no de la fila sembrada. |
-| `hevy_weekly` | `0 10 * * fri` | Repaso de la semana de gimnasio con IA y borrado de las rutinas de las carpetas «Semana …» (ver §5). |
+| `hevy_weekly` | `0 10 * * fri` | Repaso de la semana de gimnasio con IA y borrado de las rutinas y carpetas «Semana …» (ver §5). |
 | `ibkr_weekly` | `0 15 * * fri` | Sin LLM.<br>1. Lanza `broker_sync`, que descarga el extracto Flex oficial de Interactive Brokers.<br>2. Lee las posiciones abiertas del CSV (`finance/ibkr_report.py`).<br>3. Envía el valor, el coste y la ganancia o pérdida latente, las 3 posiciones que más ganan y las 3 que más pierden, y la rentabilidad de cada activo en su divisa.<br>Si la sincronización falla, avisa y usa el último extracto con su fecha. Los datos son del cierre del día hábil anterior. |
 | `weekly_review` | `0 19 * * sun` | Entrenos de la semana, agenda destacada, tareas y notas nuevas; 3 focos para la siguiente. |
 
@@ -89,13 +90,13 @@ Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario 
 Sustituye al vigilante post-entreno, que miraba Hevy cada 30 minutos de 18:00 a 22:00. El usuario prefiere un repaso por semana; si quiere ajustar algo, se lo pide a Alfred en el chat.
 
 1. **Importa** los entrenos nuevos con `hevy_sync_incremental` (sin LLM).
-2. **Lee lo planificado**: rutinas de las carpetas cuyo nombre empieza por «Semana» (`hevy_get_folders` + `hevy_list_routines`, `proactivity/hevy_week.py`). Las rutinas de otras carpetas o sin carpeta no se tocan.
-3. **Precarga** con `hevy_query_sql` los entrenos desde el lunes y, por ejercicio, el mejor 1RM estimado de la semana frente al de antes, para detectar marcas personales.
-4. **Repasa con IA** (Flash-Lite, `HEVY_WEEKLY_PROMPT`, lecturas `HEVY_WEEKLY_TOOLS`): sesiones hechas frente a las planificadas, duración, volumen, marcas y 2–3 recomendaciones para la semana siguiente.
-5. **Borra** con código, no con el LLM, las rutinas de las carpetas «Semana …» (`hevy_delete_routine`), para dejar sitio a la planificación de la semana que viene.
+2. **Localiza carpetas y rutinas «Semana …»** (`hevy_get_folders` + `hevy_list_routines`, `proactivity/hevy_week.py`). Las rutinas y carpetas fuera de ellas no se tocan.
+3. **Precarga** con `hevy_query_sql` los entrenos desde el lunes y, por ejercicio, el mejor 1RM estimado de la semana frente al de antes (redondeados a 1 decimal), para detectar marcas personales.
+4. **Repasa con IA** (Flash-Lite, `HEVY_WEEKLY_PROMPT`, lecturas `HEVY_WEEKLY_TOOLS`): entrenos realizados, nuevos récords (si los hay) y un análisis conciso.
+5. **Borra** con código, no con el LLM, las rutinas de las carpetas «Semana …» (`hevy_delete_routine`) y, si no ha fallado ninguna rutina de esa carpeta, también la propia carpeta (`hevy_delete_folder`) para dejar sitio a la semana siguiente.
    - Se borran aunque falle el repaso.
-   - No se borra nada si no se pueden leer las rutinas.
-   - El mensaje lista las borradas y las que fallaron.
+   - No se borra nada si no se pueden leer las rutinas o carpetas.
+   - El mensaje lista las rutinas y carpetas borradas y las que fallaron.
 
 El mensaje queda en la conversación, así que puedes pedir ajustes o la nueva planificación respondiendo a él.
 
@@ -105,7 +106,7 @@ El mensaje queda en la conversación, así que puedes pedir ajustes o la nueva p
 
 `AgentOrchestrator.run_background_task`:
 - Contexto efímero (system prompt con memoria + prompt de la tarea); no arrastra historial de días anteriores.
-- Solo herramientas `auto`, sin `schedule_*`, `memory_*` ni borrados (`gcal_delete_event`, `hevy_delete_routine`); las de nivel 🟡/🟠 devuelven error.
+- Solo herramientas `auto`, sin `schedule_*`, `memory_*` ni borrados (`gcal_delete_event`, `hevy_delete_routine`, `hevy_delete_folder`); las de nivel 🟡/🟠 devuelven error.
 - El texto final se guarda en la sesión principal como `[Mensaje automático de Alfred — <título>]` + respuesta, de modo que puedes contestar ("¿y lo de las 10?") con contexto. Si en ese momento hay una confirmación pendiente, no se toca el historial.
 
 ---
@@ -128,4 +129,21 @@ El termo lo gobierna un demonio aparte (`INTEGRATIONS.md` §4.8) que solo genera
 - En horario de silencio no consulta nada: las alertas llegan al terminar, porque el id no avanza.
 - Se entrega también en hibernación (`/sleep`), como los recordatorios: son errores que el usuario quiere saber.
 - Sin el servidor `wiz-termo-pvpc` conectado no hace nada.
+
+---
+
+## 9. Vigilante del bot de Tradeando (`tradeando`)
+
+El bot de alertas de Tradeando (`INTEGRATIONS.md` §4.9) lo lanza un cron a las 15:30 Madrid de lunes a viernes. Si no arranca o se cae, nadie lo nota y el usuario se queda sin alertas.
+
+- Cada `TRADEANDO_WATCH_INTERVAL_MINUTES` (5 por defecto; 0 lo desactiva), `run_tradeando_watch` llama a `tradeando_status` **sin LLM**.
+- El servidor MCP decide si el bot debería estar en marcha:
+  - de lunes a viernes;
+  - desde las 09:35 NY y las 15:35 Madrid (lo que llegue después) hasta el cierre de sesión.
+- `health.alert` se activa si el bot no ha arrancado hoy, no da latido en 3 min, terminó por un error, se quedó 5 min sin datos de Alpaca o dejaron de llegar velas.
+- El problema tiene que verse en **dos revisiones seguidas** (`tradeando_pending`), para no avisar por un latido tardío al despertar el portátil. Luego avisa **una vez** (`tradeando_down_since`).
+- Si el bot vuelve a funcionar, avisa también, porque mientras estaba caído no llegaban sus alertas. Si la sesión termina sin recuperarse, no dice nada más.
+- La incidencia se olvida al cambiar de día.
+- No avisa en horario de silencio. Se entrega también en hibernación, como el vigilante del termo.
+- Sin el servidor `tradeando` conectado no hace nada.
 

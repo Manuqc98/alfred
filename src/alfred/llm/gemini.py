@@ -50,6 +50,25 @@ def clean_schema_for_gemini(schema: Dict[str, Any]) -> Dict[str, Any]:
     return cleaned
 
 
+_THINKING_LEVELS = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
+_GEMINI_25_BUDGETS = {"MINIMAL": 0, "LOW": 512, "MEDIUM": 2048, "HIGH": 4096}
+
+
+def _thinking_config_for(model_name: str, level: Optional[str]) -> Optional[types.ThinkingConfig]:
+    """Traduce un nivel ('minimal'..'high') a ThinkingConfig según la familia de modelos."""
+    if not level:
+        return None
+    normalized = level.strip().upper()
+    if normalized not in _THINKING_LEVELS:
+        return None
+    lowered = model_name.lower()
+    if lowered.startswith(("gemini-3", "gemini-4")):
+        return types.ThinkingConfig(thinking_level=types.ThinkingLevel(normalized))
+    if lowered.startswith("gemini-2.5"):
+        return types.ThinkingConfig(thinking_budget=_GEMINI_25_BUDGETS[normalized])
+    return None
+
+
 class GeminiProvider(LLMProvider):
     """Adaptador de Gemini para la interfaz agnóstica LLMProvider."""
 
@@ -199,14 +218,17 @@ class GeminiProvider(LLMProvider):
         if tools:
             config_kwargs["tools"] = self._convert_tools(tools)
 
-        config = types.GenerateContentConfig(**config_kwargs)
-
         candidates = self._get_candidate_models()
         retries = max(4, len(candidates))
         delay = 1.0
         raw_response = None
         for attempt in range(1, retries + 1):
             model_to_use = candidates[min(attempt - 1, len(candidates) - 1)]
+            model_kwargs = dict(config_kwargs)
+            thinking_cfg = _thinking_config_for(model_to_use, opts.thinking_level)
+            if thinking_cfg is not None:
+                model_kwargs["thinking_config"] = thinking_cfg
+            config = types.GenerateContentConfig(**model_kwargs)
             try:
                 raw_response = await self._client.aio.models.generate_content(
                     model=model_to_use,

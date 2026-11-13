@@ -75,6 +75,10 @@ class Settings(BaseSettings):
         default=0.4,
         description="Temperatura de generación del LLM",
     )
+    llm_thinking_level: Optional[str] = Field(
+        default="medium",
+        description="Nivel de razonamiento en conversación para modelos Gemini 3.x ('minimal', 'low', 'medium', 'high' o vacío)",
+    )
     deep_think_enabled: bool = Field(
         default=True,
         description="Modo /pensar: Gemini 4 Argon vía el CLI de Antigravity (agy), con respaldo de la API",
@@ -183,6 +187,10 @@ class Settings(BaseSettings):
     termo_watch_interval_minutes: int = Field(
         default=15,
         description="Minutos entre revisiones de alertas del termo (wiz-termo-pvpc); 0 = desactivado",
+    )
+    tradeando_watch_interval_minutes: int = Field(
+        default=5,
+        description="Minutos entre revisiones del bot de Tradeando en horario de sesión; 0 = desactivado",
     )
 
     # Audio & Transcripción

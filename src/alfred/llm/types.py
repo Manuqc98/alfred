@@ -109,6 +109,7 @@ class GenerateOptions:
     temperature: float = 0.7
     max_tokens: Optional[int] = None
     system_instruction: Optional[str] = None
+    thinking_level: Optional[str] = None
 
 
 @dataclass

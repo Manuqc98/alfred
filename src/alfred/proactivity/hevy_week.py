@@ -24,13 +24,18 @@ def _items(data: Any, key: str) -> List[Dict[str, Any]]:
     return [item for item in data or [] if isinstance(item, dict)]
 
 
+def week_folders(folders: Any) -> List[Dict[str, Any]]:
+    """Carpetas «Semana …» con id válido (salidas de hevy_get_folders)."""
+    return [
+        f
+        for f in _items(folders, "routine_folders")
+        if is_week_folder(str(f.get("title", ""))) and f.get("id") is not None
+    ]
+
+
 def week_routines(folders: Any, routines: Any) -> List[Dict[str, Any]]:
     """Rutinas guardadas en carpetas «Semana …» (salidas de hevy_get_folders y hevy_list_routines)."""
-    week_ids = {
-        f.get("id")
-        for f in _items(folders, "routine_folders")
-        if is_week_folder(str(f.get("title", "")))
-    }
+    week_ids = {f.get("id") for f in week_folders(folders)}
     return [
         r for r in _items(routines, "routines") if r.get("folder_id") in week_ids and r.get("id")
     ]
@@ -49,7 +54,7 @@ def exercises_sql(monday: date) -> str:
     return (
         "SELECT p.exercise_title, COUNT(*) AS sesiones, MAX(p.top_weight_kg) AS peso_max_semana, "
         "MAX(p.best_session_1rm_kg) AS mejor_1rm_semana, "
-        "(SELECT MAX(s.estimated_1rm_kg) FROM workout_sets s WHERE s.exercise_title = p.exercise_title "
+        "(SELECT ROUND(MAX(s.estimated_1rm_kg), 1) FROM workout_sets s WHERE s.exercise_title = p.exercise_title "
         f"AND s.workout_date < '{since}') AS mejor_1rm_antes "
         f"FROM v_exercise_session_progression p WHERE p.workout_date >= '{since}' "
         "GROUP BY p.exercise_title ORDER BY p.exercise_title"

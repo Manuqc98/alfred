@@ -42,7 +42,7 @@ from alfred.memory.schedules import (
 )
 from alfred.proactivity.hevy_week import (
     exercises_sql,
-    plan_summary,
+    week_folders,
     week_routines,
     workouts_sql,
 )
@@ -118,6 +118,11 @@ MAX_JOB_RETRIES = 3
 TERMO_STATUS_TOOL = "termo_estado"
 # En la primera revisión (sin último id guardado) no se reenvían alertas más antiguas
 TERMO_FIRST_RUN_MAX_AGE = timedelta(hours=24)
+
+# Vigilante del bot de alertas de Tradeando (tradeando-bot): sin LLM. Su servidor MCP decide si
+# el bot debería estar en marcha (días laborables, en sesión) y marca `health.alert` si no arrancó,
+# se cayó o se quedó sin datos
+TRADEANDO_STATUS_TOOL = "tradeando_status"
 
 
 def is_quiet_time(now: datetime, start: str, end: str) -> bool:
@@ -195,6 +200,18 @@ class ProactivityEngine:
                 ),
                 id="termo_watch",
                 name="Vigilante del termo",
+                coalesce=True,
+                replace_existing=True,
+            )
+
+        if self.settings.tradeando_watch_interval_minutes > 0:
+            self.scheduler.add_job(
+                self.run_tradeando_watch,
+                trigger=IntervalTrigger(
+                    minutes=self.settings.tradeando_watch_interval_minutes, timezone=self.tz
+                ),
+                id="tradeando_watch",
+                name="Vigilante del bot de Tradeando",
                 coalesce=True,
                 replace_existing=True,
             )
@@ -582,8 +599,13 @@ class ProactivityEngine:
                 "🚿 <b>Termo</b>\n⚠️ El servicio que controla el termo no responde. El enchufe "
                 "se queda como estaba hasta que vuelva."
             )
-            return await self._send_termo_alert(
-                user_id, orchestrator, text, "termo_down_since", now.isoformat()
+            return await self._send_watch_alert(
+                user_id,
+                orchestrator,
+                text,
+                "Vigilante del termo",
+                "termo_down_since",
+                now.isoformat(),
             )
         if await get_state(self.db_path, "termo_down_since"):
             await set_state(self.db_path, "termo_down_since", "")
@@ -605,28 +627,98 @@ class ProactivityEngine:
             for a in alerts
         ]
         text = "🚿 <b>Termo</b>\n" + "\n".join(lines)
-        return await self._send_termo_alert(
-            user_id, orchestrator, text, "termo_last_alert_id", str(latest)
+        return await self._send_watch_alert(
+            user_id, orchestrator, text, "Vigilante del termo", "termo_last_alert_id", str(latest)
         )
 
-    async def _send_termo_alert(
-        self, user_id: int, orchestrator: Any, text: str, state_key: str, state_value: str
+    async def run_tradeando_watch(self) -> Optional[str]:
+        """Avisa sin LLM si el bot de Tradeando no arrancó, se cayó o se quedó sin datos en sesión.
+
+        El problema tiene que verse en dos revisiones seguidas (al despertar el portátil el latido
+        puede llegar tarde) y se avisa una vez por día e incidencia. Si se recupera, se avisa
+        también: mientras está caído no llegan sus alertas de entrada.
+        """
+        orchestrator, user_id, _ = self._context()
+        mcp_manager = self.app.bot_data.get("mcp_manager")
+        if not user_id or not mcp_manager:
+            return None
+        if TRADEANDO_STATUS_TOOL not in {tool.name for tool in mcp_manager.get_tools()}:
+            return None
+        now = datetime.now(self.tz)
+        if not self._in_unsolicited_window(now):
+            return None
+        try:
+            report = json.loads(await mcp_manager.call_tool(TRADEANDO_STATUS_TOOL, {}))
+            health = report["health"]
+        except Exception as err:
+            logger.warning("Vigilante de Tradeando: no se pudo consultar el bot (%s).", err)
+            return None
+
+        down_since = await get_state(self.db_path, "tradeando_down_since") or ""
+        if down_since and datetime.fromisoformat(down_since).date() != now.date():
+            down_since = ""
+            await set_state(self.db_path, "tradeando_down_since", "")
+
+        if not health.get("alert"):
+            await set_state(self.db_path, "tradeando_pending", "")
+            if down_since and health.get("ok"):
+                logger.info("Vigilante de Tradeando: el bot vuelve a funcionar.")
+                text = "📈 <b>Bot de Tradeando</b>\n✅ Vuelve a funcionar."
+                return await self._send_watch_alert(
+                    user_id,
+                    orchestrator,
+                    text,
+                    "Vigilante de Tradeando",
+                    "tradeando_down_since",
+                    "",
+                )
+            return None
+        if down_since:
+            return None
+        if not await get_state(self.db_path, "tradeando_pending"):
+            await set_state(self.db_path, "tradeando_pending", now.isoformat())
+            return None
+
+        problem = str(health.get("problem") or "No responde")
+        logger.warning("Vigilante de Tradeando: %s", problem)
+        text = (
+            f"📈 <b>Bot de Tradeando</b>\n⚠️ {escape_html(problem)}.\n"
+            "<i>Mientras siga así no te llegarán sus alertas.</i>"
+        )
+        sent = await self._send_watch_alert(
+            user_id,
+            orchestrator,
+            text,
+            "Vigilante de Tradeando",
+            "tradeando_down_since",
+            now.isoformat(),
+        )
+        if sent:
+            await set_state(self.db_path, "tradeando_pending", "")
+        return sent
+
+    async def _send_watch_alert(
+        self,
+        user_id: int,
+        orchestrator: Any,
+        text: str,
+        title: str,
+        state_key: str,
+        state_value: str,
     ) -> Optional[str]:
         """Envía el aviso y solo entonces guarda el estado, para no perderlo si Telegram falla."""
         try:
             await self._send_html(user_id, text)
         except Exception as err:
-            logger.warning("Vigilante del termo: no se pudo enviar el aviso (%s).", err)
+            logger.warning("%s: no se pudo enviar el aviso (%s).", title, err)
             return None
         await set_state(self.db_path, state_key, state_value)
         if orchestrator:
-            await orchestrator.record_proactive_message(
-                str(user_id), "Vigilante del termo", strip_html_tags(text)
-            )
+            await orchestrator.record_proactive_message(str(user_id), title, strip_html_tags(text))
         return text
 
     async def run_hevy_weekly(self) -> str:
-        """Repaso semanal de Hevy con IA y borrado de las rutinas de las carpetas «Semana …».
+        """Repaso semanal de Hevy con IA y borrado de rutinas y carpetas «Semana …».
 
         El borrado lo hace este código, no el LLM, por decisión del usuario (ADR-017): deja
         sitio para planificar la semana siguiente. Se hace aunque falle el repaso.
@@ -642,14 +734,15 @@ class ProactivityEngine:
             await mcp_manager.call_tool("hevy_sync_incremental", {})
         except Exception as err:
             logger.warning("Revisión de Hevy: no se pudieron importar entrenos nuevos (%s).", err)
+        folders: Optional[List[Dict[str, Any]]] = None
+        planned: Optional[List[Dict[str, Any]]] = None
         try:
-            planned = week_routines(
-                json.loads(await mcp_manager.call_tool("hevy_get_folders", {})),
-                json.loads(await mcp_manager.call_tool("hevy_list_routines", {})),
-            )
-        except (ValueError, TypeError) as err:
+            raw_folders = json.loads(await mcp_manager.call_tool("hevy_get_folders", {}))
+            raw_routines = json.loads(await mcp_manager.call_tool("hevy_list_routines", {}))
+            folders = week_folders(raw_folders)
+            planned = week_routines(raw_folders, raw_routines)
+        except Exception as err:
             logger.warning("Revisión de Hevy: rutinas no disponibles (%s).", err)
-            planned = None
 
         try:
             data = await orchestrator.collect_tool_context(
@@ -661,9 +754,6 @@ class ProactivityEngine:
             review = await orchestrator.run_background_task(
                 HEVY_WEEKLY_PROMPT.format(
                     monday=f"{monday:%d/%m/%Y}",
-                    planned=orchestrator.external_block(
-                        "hevy_list_routines", plan_summary(planned or [])
-                    ),
                     data=data or "(sin datos)",
                 ),
                 tone=tone,
@@ -674,33 +764,70 @@ class ProactivityEngine:
             logger.warning("Revisión de Hevy: repaso con IA fallido (%s).", err)
             review = f"⚠️ No he podido preparar el repaso: {describe_llm_error(err, self.tz) or err}"
 
-        return f"{review or '🏋️ Semana sin datos que repasar.'}\n\n{await self._delete_week_routines(mcp_manager, planned)}"
+        cleanup = await self._delete_week_routines(mcp_manager, planned, folders)
+        return f"{review or '🏋️ Semana sin datos que repasar.'}\n\n{cleanup}"
 
     async def _delete_week_routines(
-        self, mcp_manager: Any, planned: Optional[List[Dict[str, Any]]]
+        self,
+        mcp_manager: Any,
+        planned: Optional[List[Dict[str, Any]]],
+        folders: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         if planned is None:
             return "⚠️ No he podido leer las rutinas de Hevy, así que no he borrado ninguna."
-        if not planned:
-            return "🗂️ No había rutinas en carpetas «Semana …» que borrar."
+        target_folders = folders or []
+        if not planned and not target_folders:
+            return "🗂️ No había rutinas ni carpetas «Semana …» que borrar."
+
         deleted: List[str] = []
         failed: List[str] = []
+        failed_folder_ids: set[Any] = set()
         for routine in planned:
             try:
                 raw = await mcp_manager.call_tool(
                     "hevy_delete_routine", {"routine_id": str(routine["id"])}
                 )
-                ok = str(json.loads(raw).get("status", "")).lower() == "success"
+                ok = str(json.loads(raw).get("status", "")).lower() in ("success", "ok")
             except Exception:
                 ok = False
-            (deleted if ok else failed).append(str(routine.get("title")))
+            if ok:
+                deleted.append(str(routine.get("title")))
+            else:
+                failed.append(str(routine.get("title")))
+                if routine.get("folder_id") is not None:
+                    failed_folder_ids.add(routine.get("folder_id"))
+
+        deleted_folders: List[str] = []
+        failed_folders: List[str] = []
+        for folder in target_folders:
+            fid = folder.get("id")
+            title = str(folder.get("title"))
+            if fid is None or fid in failed_folder_ids:
+                failed_folders.append(title)
+                continue
+            try:
+                raw = await mcp_manager.call_tool("hevy_delete_folder", {"folder_id": int(fid)})
+                ok = str(json.loads(raw).get("status", "")).lower() in ("success", "ok")
+            except Exception:
+                ok = False
+            (deleted_folders if ok else failed_folders).append(title)
+
         logger.info(
-            "Revisión de Hevy: %d rutinas borradas, %d fallidas.", len(deleted), len(failed)
+            "Revisión de Hevy: %d rutinas borradas (%d fallidas), %d carpetas borradas (%d fallidas).",
+            len(deleted),
+            len(failed),
+            len(deleted_folders),
+            len(failed_folders),
         )
         lines = []
         if deleted:
             lines.append("🗑️ **Rutinas borradas para planificar la semana que viene:**")
             lines += [f"• {title}" for title in deleted]
+        if deleted_folders:
+            lines.append("🗂️ **Carpetas «Semana …» borradas:**")
+            lines += [f"• {title}" for title in deleted_folders]
         if failed:
-            lines.append("⚠️ **No he podido borrar:** " + ", ".join(failed))
+            lines.append("⚠️ **No he podido borrar rutinas:** " + ", ".join(failed))
+        if failed_folders:
+            lines.append("⚠️ **No he podido borrar carpetas:** " + ", ".join(failed_folders))
         return "\n".join(lines)
