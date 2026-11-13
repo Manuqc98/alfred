@@ -59,6 +59,14 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
   2. Se los reenvías a Alfred con `#extracto`.
   3. Pulsas «📊 Actualizar patrimonio».
 
+### E. Vencimientos, vigilante del PC y «Casa y día»
+- El vigilante del PC y los vencimientos solo funcionan con Alfred y el portátil en marcha: no pueden avisar de su propia caída ni de lo que pase con el portátil apagado. Al volver, los vencimientos avisan solo del umbral más cercano que se haya cruzado.
+- En horario de silencio no avisan de nada: lo pendiente llega al terminar.
+- Las reglas `fresh_files` no saben de temporadas: si un cron deja de ejecutarse a propósito (por ejemplo, el informe SM1 fuera de temporada), avisan una vez y la incidencia queda activa hasta quitar la regla.
+- Cambiar el título o la fecha de un vencimiento lo convierte en otro: sus avisos empiezan de cero.
+- El tiempo no aparece en el briefing hasta definir `WEATHER_LATITUDE` y `WEATHER_LONGITUDE`.
+- El aviso de sesión de Tradeando del briefing no conoce los festivos de EE. UU.
+
 ---
 
 ## 3. Gotchas Técnicos y Consideraciones

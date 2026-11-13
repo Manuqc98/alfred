@@ -1,0 +1,34 @@
+# Qué vigila Alfred en este PC (vigilante del PC, sin LLM).
+# Se relee en cada revisión: los cambios se aplican sin reiniciar. Todos los bloques son
+# opcionales; sin este fichero no se vigila nada.
+# Una incidencia se avisa cuando aparece en dos revisiones seguidas, una sola vez, y se
+# avisa de nuevo cuando se resuelve.
+
+# Servicios y timers de systemd en estado «failed»
+systemd:
+  user: true
+  system: true
+  ignore:
+    - casper-md5check.service  # Comprobación del USB de instalación: falla siempre
+
+# Ficheros que deben renovarse: se avisa si el más reciente del patrón supera la antigüedad.
+# Sirve para saber si un cron o una copia de seguridad ha dejado de ejecutarse.
+fresh_files:
+  - name: Informe SM1 de los viernes
+    glob: ~/reposPersonales/sportsBettingVolleyInfo/reports/**/dossier_jornada_*.html
+    max_age_hours: 174  # Semanal (viernes 12:00) más 6 horas de margen
+  - name: Copia de Timeshift
+    glob: /mnt/Datos/timeshift/snapshots/*
+    max_age_hours: 192  # Semanal (jueves 17:00) más un día de margen
+
+# Puntos de montaje: se avisa si no están montados o si queda menos espacio libre del indicado
+disks:
+  - path: /
+    min_free_percent: 10
+  - path: /mnt/Datos
+    min_free_percent: 10
+
+# Batería del portátil: aviso al quedarse sin cargador y otro al bajar del mínimo
+battery:
+  alert_when_unplugged: true
+  min_percent: 20

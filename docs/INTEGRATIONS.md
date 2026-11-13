@@ -205,9 +205,9 @@ Proyecto aparte, en `~/reposPersonales/wiz-termo-pvpc` (ver su `README.md` y `SP
 - El servidor MCP solo traduce sus herramientas a la API HTTP local del demonio (`WIZ_TERMO_API_URL`, por defecto `http://127.0.0.1:8787`).
 - El termo funciona igual con Alfred parado.
 
-- `termo_plan(fecha?)`: 🟢 Ventanas de hoy y mañana, coste frente al horario fijo, ahorro de 30 días y reservas de lavadora.
+- `termo_plan(fecha?)`: 🟢 Ventanas de hoy y mañana, coste frente al horario fijo, ahorro de 30 días y reservas de lavadora. El Morning Briefing lo precarga con el plan de hoy.
 - `termo_estado(desde_alerta?)`: 🟢 Enchufe, modo, incidencias y alertas. Lo usa también el vigilante del termo (`PROACTIVITY_ENGINE.md` §8).
-- `pvpc_precios(fecha?)`: 🟢 Precios por hora de hoy y de mañana (se publican hacia las 20:15).
+- `pvpc_precios(fecha?)`: 🟢 Precios por hora de hoy y de mañana (se publican hacia las 20:15). El Morning Briefing lo precarga y lo resume en código: media, 6 horas más baratas y 4 más caras.
 - `lavadora_mejor_inicio(duracion_min, temperatura_c, fin_max?, fin_min?)`: 🟢 Horas de inicio diferido que hay que programar en la lavadora, sin que salte el ICP con el termo. Devuelve una `instruccion` lista para el usuario y avisos (p. ej. no usar el horno mientras coinciden).
 - `lavadora_reservar(inicio, duracion_min, temperatura_c?)` / `lavadora_cancelar(id)`: 🟢 Guardan o anulan la franja de la lavadora una vez programada.
 - `termo_modo(modo, hasta?, minutos?)`: 🟡 `auto`, `on`, `off` (vacaciones) o `boost`. Actúa sobre un aparato de la casa, así que pide confirmación.
@@ -219,7 +219,7 @@ Proyecto aparte, en `~/reposPersonales/tradeando-bot` (ver su `AGENTS.md`):
 - El servidor MCP (`scripts/mcp_server.py`, solo biblioteca estándar) solo lee esos ficheros: no descarga datos, no lanza backtests y no envía nada. Funciona igual con el bot parado (dice que está caído).
 
 - `tradeando_status()`: 🟢 Si el bot está funcionando (`health`), posición abierta, indicadores de la última vela, qué condiciones fallan ahora y operaciones del día. Lo usa también el vigilante de Tradeando (`PROACTIVITY_ENGINE.md` §9).
-- `tradeando_today(fecha?)`: 🟢 Avisos de la sesión (entradas, paquete 2, breakeven, salidas) con P&L neto y si llegaron a Telegram.
+- `tradeando_today(fecha?)`: 🟢 Avisos de la sesión (entradas, paquete 2, breakeven, salidas) con P&L neto y si llegaron a Telegram. El Morning Briefing lo precarga con la sesión del día anterior, si fue laborable.
 - `tradeando_why_no_entry(symbol?, hora?, zona?, fecha?)`: 🟢 Por qué no hubo aviso, condición a condición. Con `hora` (Madrid por defecto) analiza esa vela y las de alrededor; sin ella, la última vela y las que más cerca estuvieron de entrar.
 
 ---
@@ -241,3 +241,13 @@ No es un servidor MCP ni una herramienta del LLM: es un segundo modelo al que Al
 3. **Respaldo**: si agy no está, falla, se pasa de `DEEP_THINK_TIMEOUT_SECONDS`, devuelve una respuesta vacía o el prompt supera 120 KB, responde la API de Gemini (`LLM_MODEL`) con el mismo prompt y sin herramientas.
 
 El prompt lleva el perfil y la memoria del vault, los 12 últimos mensajes y el dossier, todo enmascarado. La respuesta se añade a la conversación para poder seguir hablando de ella.
+
+---
+
+## 6. Open-Meteo (tiempo del Morning Briefing)
+
+No es una herramienta del LLM: `proactivity/briefing_data.py` consulta `api.open-meteo.com` con `httpx` al preparar el briefing (ver `PROACTIVITY_ENGINE.md` §10).
+
+- Sin clave ni cuenta. Solo se consulta si están definidas `WEATHER_LATITUDE` y `WEATHER_LONGITUDE`, que se envían redondeadas a 2 decimales.
+- Pide 2 días de previsión, con un límite de 10 s. Alfred lo convierte en una línea por día con las horas de lluvia probable (≥ 50 %).
+- El resultado entra en el prompt enmascarado y encapsulado como contenido externo. Si falla, el briefing sale sin el tiempo.

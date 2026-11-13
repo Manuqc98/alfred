@@ -49,11 +49,11 @@ graph TD
 
     subgraph Data ["Persistencia"]
         DB[(alfred.db: messages + FTS5, kv_state, scheduled_jobs, llm_usage)]
-        Vault[(Vault Obsidian: USER.md, MEMORY.md, HEARTBEAT.md, inbox)]
+        Vault[(Vault Obsidian: USER.md, MEMORY.md, HEARTBEAT.md, VENCIMIENTOS.md, inbox)]
     end
 
     subgraph Pro ["Motor proactivo (src/alfred/proactivity)"]
-        Sched[APScheduler: jobs de scheduled_jobs, heartbeat, vigilantes del termo y de Tradeando]
+        Sched[APScheduler: jobs de scheduled_jobs, heartbeat, vencimientos y vigilantes del termo, de Tradeando y del PC]
     end
 
     Auth --> Handlers --> Loop
@@ -85,6 +85,7 @@ graph TD
 - `_run_agent_turn` es el turno común de texto, voz, fotos, documentos y enlaces: reacciona con 👀, mantiene la acción "escribiendo", muestra un mensaje de estado editado con las herramientas en curso (`ProgressReporter`) y entrega la respuesta (con pie "📌 Anotado" si se actualizó la memoria).
 - Entradas especiales: `+texto` y `/nota` (captura directa sin LLM), URL sola (resumen + guardado en "Leer después"), fotos (adjunto multimodal), documentos (conversión con `markitdown` o lectura directa de texto plano).
 - Formateo: `split_long_message` (antes de convertir) + `markdown_to_telegram_html` + `send_safe_reply` con fallback a texto plano.
+- Manejador de errores (`application.add_error_handler`): los fallos de red y el `409 Conflict` quedan como un aviso de una línea; cualquier otra excepción se registra con su tipo y su traza y, si el update venía del usuario autorizado, se le avisa de un error interno. Nunca se registra el contenido del update.
 
 ### 3.2. Orquestador (`src/alfred/agent/loop.py`)
 - `process_user_message`: carga la ventana de historial (`MEMORY_WINDOW_SIZE`), la recorta para que empiece en un turno de usuario (`_trim_to_turn_boundary`), cierra llamadas huérfanas del turno anterior e invalida sus botones, y ejecuta `_run_tool_loop`.
@@ -109,10 +110,10 @@ graph TD
 - `db.py` — `alfred.db`:
   - `messages`: historial de todas las sesiones (`/clear` renombra la sesión a `archived_*`, no borra).
   - `messages_fts`: índice FTS5 sobre el contenido, alimentado por trigger; base de `conversation_search`.
-  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, caída del bot de Tradeando).
+  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, caída del bot de Tradeando, vencimientos ya avisados e incidencias del PC).
   - `llm_usage` (`usage.py`): modelo, tarea, tokens y coste estimado de cada petición, sin contenido.
 - `schedules.py` — tabla `scheduled_jobs` (recordatorios y tareas; las de sistema llevan `system_key`).
-- `longterm.py` — `USER.md`, `MEMORY.md` y `HEARTBEAT.md` en `ALFRED_VAULT_DIR` del vault: editables por el usuario, inyectados en el prompt, con límite de tamaño para forzar la consolidación.
+- `longterm.py` — `USER.md`, `MEMORY.md` y `HEARTBEAT.md` en `ALFRED_VAULT_DIR` del vault: editables por el usuario, inyectados en el prompt, con límite de tamaño para forzar la consolidación. También `VENCIMIENTOS.md`, que no va al prompt: solo lo lee el aviso de vencimientos.
 
 ### 3.5. Herramientas internas (`src/alfred/tools/`)
 | Herramienta | Módulo | Función |
@@ -128,12 +129,15 @@ graph TD
 - Ver [`SECURITY.md`](SECURITY.md).
 
 ### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
-- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes), el heartbeat y los vigilantes del termo y de Tradeando (sin LLM).
+- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes), el heartbeat, los vencimientos y los vigilantes del termo, de Tradeando y del PC (sin LLM).
+- `briefing_data.py`: datos del bloque «Casa y día» del briefing preparados en código (previsión de Open-Meteo y resumen de los precios PVPC).
+- `due_dates.py`: lectura de `VENCIMIENTOS.md` y cálculo del umbral de aviso de cada fecha.
 - Ver [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md).
 
-### 3.8. Vault y Obsidian (`src/alfred/vault/`, `src/alfred/system/obsidian.py`)
+### 3.8. Vault, Obsidian y PC (`src/alfred/vault/`, `src/alfred/system/`)
 - `VaultWriter`: escritura append-only con rutas canonicalizadas, sin carpetas ocultas, limitada al inbox y a las notas de captura (`config/capture_routes.yaml` + nota de lectura).
 - `start_obsidian` lanza Obsidian (Flatpak, `DISPLAY=:0`); tras arrancarlo desde `/status`, `MCPManager.connect_server("mcp-obsidian")` lo conecta en caliente.
+- `pc_watch.py`: comprobaciones del vigilante del PC (servicios de systemd fallidos, ficheros que deben renovarse, discos y batería), declaradas en `config/pc_watch.yaml`.
 
 ### 3.8b. Finanzas sin LLM (`src/alfred/finance/`)
 - `ibkr_report.py`: lee las posiciones abiertas del extracto Flex de IBKR (CSV), con coste y P&L latente, y genera el informe HTML de los viernes (`ibkr_weekly`).

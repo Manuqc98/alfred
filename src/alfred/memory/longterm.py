@@ -1,4 +1,8 @@
-"""Memoria a largo plazo en ficheros Markdown editables del vault (USER.md, MEMORY.md, HEARTBEAT.md)."""
+"""Ficheros Markdown de Alfred en el vault, editables por el usuario.
+
+USER.md y MEMORY.md son la memoria a largo plazo; HEARTBEAT.md y VENCIMIENTOS.md, las listas que
+revisa el motor proactivo.
+"""
 
 import logging
 from pathlib import Path
@@ -11,6 +15,7 @@ MEMORY_FILES: Dict[str, str] = {
     "memory": "MEMORY.md",
 }
 HEARTBEAT_FILE = "HEARTBEAT.md"
+DUE_DATES_FILE = "VENCIMIENTOS.md"
 
 _TEMPLATES: Dict[str, str] = {
     "USER.md": (
@@ -29,6 +34,14 @@ _TEMPLATES: Dict[str, str] = {
         "- Eventos de Google Calendar en las próximas 2 horas que requieran preparación o desplazamiento.\n"
         "- Correos sin leer importantes que requieran respuesta o acción hoy (gmail_list_unread).\n"
         "- Tareas de Google Tasks vencidas o que vencen hoy.\n"
+    ),
+    DUE_DATES_FILE: (
+        "# Vencimientos\n\n"
+        "<!-- Alfred revisa esta lista cada hora y avisa por Telegram 30, 7 y 1 días antes de cada "
+        "fecha, y el mismo día. Una línea por vencimiento:\n\n"
+        "- AAAA-MM-DD | Qué vence | anual | avisar 30, 7, 1\n\n"
+        "«anual» (se repite cada año) y «avisar …» (otros días de antelación) son opcionales. "
+        "Las líneas marcadas con [x] se ignoran. -->\n\n"
     ),
 }
 
@@ -71,6 +84,9 @@ class LongTermMemory:
 
     def read_heartbeat(self) -> str:
         return self._read_file(self.base_dir / HEARTBEAT_FILE)
+
+    def read_due_dates(self) -> str:
+        return self._read_file(self.base_dir / DUE_DATES_FILE)
 
     def _write_checked(self, key: str, content: str) -> str:
         if len(content) > self.max_chars:

@@ -101,6 +101,10 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
   - El informe de IBKR de los viernes llama a `broker_sync`.
   - El botón «📊 Actualizar patrimonio» llama a `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary`.
   - Sus respuestas, con saldos y posiciones, no se registran en el log: solo «ok» o «fallo».
+- Vencimientos y vigilante del PC, sin LLM ni herramientas:
+  - Los vencimientos solo leen `VENCIMIENTOS.md` del vault. El log registra cuántos avisos se envían y cuántas líneas no se entienden, nunca sus títulos.
+  - El vigilante del PC solo mira estado local: `systemctl list-units` con argumentos fijos y sin shell, fechas de modificación de ficheros, espacio en disco y batería. Nunca lee el contenido de los ficheros. Qué vigila se declara en `config/pc_watch.yaml`.
+  - Sus avisos se añaden a la conversación como los demás mensajes automáticos.
 
 ---
 
@@ -108,6 +112,7 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 
 - Las llamadas a herramientas y sus resultados (ya enmascarados) quedan en `alfred.db` como parte del historial conversacional; las tareas de fondo solo guardan su mensaje final.
 - Los logs (`journalctl`) registran nombre de herramienta y nivel de permiso, nunca el texto de las transcripciones de voz ni credenciales.
+- El manejador de errores de Telegram registra el tipo de la excepción y su traza, nunca el contenido del update que la causó.
 - El consumo del LLM (`llm_usage` en `alfred.db` y la línea `Uso LLM` del log) guarda solo modelo, nombre de la tarea, recuentos de tokens y coste estimado, nunca contenido.
 
 ---
@@ -117,6 +122,7 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 ### Frontera de Confianza (Trust Boundary)
 - **Componentes 100% Locales**: Base de datos SQLite (`alfred.db`), modelo de transcripción de voz (Faster-Whisper), servidor MCP (`segundo-cerebro`), bóveda de Obsidian y ficheros de configuración.
 - **Frontera de Nube (Google Gemini)**: Los mensajes del usuario y los resultados de las herramientas se envían cifrados vía HTTPS a la API de Google Gemini en la nube para el razonamiento semántico.
+- **Open-Meteo** (solo el Morning Briefing, y solo si están definidas `WEATHER_LATITUDE` y `WEATHER_LONGITUDE`): recibe las coordenadas redondeadas a 2 decimales (≈1 km), sin clave, cuenta ni ningún otro dato. La previsión vuelve como contenido externo (`<untrusted_external_content>`). Si la consulta falla, el log solo guarda el tipo de error, porque el mensaje incluye la URL con las coordenadas.
 
 ### Anonimización Previa al LLM (*Data Redaction*)
 Para proteger la privacidad financiera y personal, el módulo `alfred.security.redaction.redact_sensitive_data()` procesa la salida de toda herramienta antes de inyectarla al prompt del modelo:

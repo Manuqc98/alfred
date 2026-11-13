@@ -73,7 +73,7 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 | `/nota <texto>` | Captura rápida en el vault (equivale a `+texto`). |
 | `/leer` | Enlaces pendientes de la nota de lectura. |
 | `/tone [nombre]` | Consulta o cambia el tono (`jarvis`, `cercano`, `ejecutivo`, `mentor`); persiste tras reiniciar. |
-| `/status` | Uptime, modelo, herramientas MCP e internas, RAM/CPU, Obsidian (con botón para arrancarlo y conectar su MCP) y próxima tarea. |
+| `/status` | Uptime, modelo, herramientas MCP e internas, RAM/CPU, Obsidian (con botón para arrancarlo y conectar su MCP), incidencias del vigilante del PC y próxima tarea. |
 | `/ping` | Latencia. |
 | `/clear` | Guarda en memoria lo importante de la conversación y la archiva. |
 | `/sleep` · `/wake` | Hibernación (pausa rutinas automáticas; tus recordatorios siguen activos) y despertar. Cualquier mensaje también despierta. |
@@ -124,14 +124,19 @@ Si ignoras un botón y escribes otra cosa, la acción se cancela y el botón que
 
 Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 
-1. **Morning Briefing** (08:00), **Revisión Semanal** (domingo 19:00) e **Informe semanal de IBKR** (viernes 15:00, sin LLM): tareas de sistema editables/cancelables con `/reminders`.
+1. **Morning Briefing** (08:00), **Revisión Semanal** (domingo 19:00) e **Informe semanal de IBKR** (viernes 15:00, sin LLM): tareas de sistema editables/cancelables con `/reminders`. El briefing cierra con un bloque «Casa y día»: tiempo, horas de luz baratas y caras, plan del termo y sesión de Tradeando.
 2. **Recordatorios** que pides por chat, con botones `[✅ Hecho] [⏰ +1h] [🌅 Mañana]`.
 3. **Heartbeat** cada 2 horas en horario despierto: solo escribe si hay algo accionable (checklist editable `HEARTBEAT.md`).
 4. **Revisión semanal de Hevy** (viernes 10:00): repaso de la semana frente a lo planificado (sesiones, volumen, marcas y recomendaciones) y borrado de las rutinas de las carpetas «Semana …» para planificar la siguiente.
 5. **Avisos de gasto**: al cruzar el 50, 80 y 100 % de `LLM_MONTHLY_BUDGET_USD` (una vez por umbral y mes), con enlace a `/consumo`.
 6. **Saldo agotado**: si una tarea automática falla porque la API no tiene saldo (HTTP 402), Alfred lo avisa una vez al día en lugar de fallar en silencio.
+7. **Vigilantes del termo y de Tradeando** (sin LLM): solo escriben si el termo da un error o si el bot de Tradeando no arranca o se cae en horario de sesión.
+8. **Vencimientos** (sin LLM): avisos con antelación de las fechas de `VENCIMIENTOS.md`, con botón `[✅ Hecho]` para no volver a avisar de esa fecha.
+9. **Vigilante del PC** (sin LLM): «🖥️ PC» con los servicios fallidos, los crons o copias de seguridad que no se renuevan, los discos llenos o el portátil sin cargador, y «✅ Resuelto» cuando se arreglan.
 
 Todos estos mensajes se añaden a la conversación, así que puedes responderlos directamente.
+
+Si un mensaje provoca un error no previsto, Alfred responde «⚠️ Ha ocurrido un error interno al procesar su mensaje. Ha quedado registrado.» y el detalle queda en el log.
 
 ---
 
