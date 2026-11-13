@@ -187,7 +187,10 @@ alfred.db                # Base de datos en uso (gitignored)
 4. Documéntala en `docs/PROACTIVITY_ENGINE.md` §2.
 
 ### Añadir una variable de configuración
-`Field` en `config.py`, luego `.env.example` comentado, el doc que corresponda y `tests/test_config.py` si tiene validación. El `.env` real del usuario no se toca sin pedirlo.
+`Field` en `config.py`, luego `.env.example` comentado y con valores genéricos (se sube a git), el `.env` local, el doc que corresponda y `tests/test_config.py` si tiene validación.
+- `.env` es la configuración buena: tiene siempre **todas** las variables de `.env.example`, en las mismas secciones. Una variable nueva se añade también ahí, con el valor real o el de por defecto.
+- Los datos reales o sensibles (credenciales, coordenadas, rutas privadas) van solo en `.env`, nunca en `.env.example`.
+- Los valores que ya tiene `.env` no se cambian sin pedirlo.
 
 ### Cambiar el system prompt
 `agent/prompt.py` + `tests/test_prompt.py`. No metas datos personales (nombres, empresas, rutas privadas): esos van en `USER.md` del vault, que se inyecta en cada prompt.
@@ -272,7 +275,7 @@ alfred.db                # Base de datos en uso (gitignored)
 | Elemento | Dónde | Notas |
 |---|---|---|
 | Servicio | `~/.config/systemd/user/alfred.service` | `ExecStart=.venv/bin/alfred`, `EnvironmentFile=.env`, `Restart=on-failure`, `PrivateTmp=yes`, linger activado |
-| Configuración | `.env` en la raíz (gitignored) | Plantilla: `.env.example` |
+| Configuración | `.env` en la raíz (gitignored, `0600`) | Todas las variables de la plantilla `.env.example`, con los valores reales (ver §5) |
 | Base de datos | `alfred.db` | Tablas `messages`, `messages_fts`, `kv_state`, `scheduled_jobs` y `llm_usage`. La CLI `sqlite3` no está instalada: inspecciona con `uv run python -c "import sqlite3; …"` |
 | Vault | `VAULT_PATH` (`~/SegundoCerebro`) | Memoria de Alfred en `02_Areas/Alfred/{USER,MEMORY,HEARTBEAT,VENCIMIENTOS}.md`, editable por el usuario |
 | MCP `segundo-cerebro` | `~/.gemini/config/` (venv en `mcp-venv/`) | **Fuera de git y privado: solo con consentimiento** |
