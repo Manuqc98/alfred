@@ -266,6 +266,7 @@ alfred.db                # Base de datos en uso (gitignored)
   - MCP y Telegram: `AsyncMock` / `MagicMock`, con `update.callback_query = None` cuando el update es un mensaje.
   - Base de datos y vault: `tmp_path` (`init_db(tmp_path / "t.db")`, vault falso en un directorio temporal).
   - APScheduler: `engine.scheduler.start(paused=True)` para que los jobs tengan `next_run_time` sin ejecutarse.
+- `tests/conftest.py` impide que `Settings` lea el `.env` local: un test solo ve los valores por defecto y los que se le pasan. Sin eso, los datos reales de `.env` (por ejemplo, las coordenadas) cambian el resultado de los tests.
 - Un cambio de comportamiento lleva su test. Un bug arreglado lleva un test que lo reproduzca.
 
 ---
