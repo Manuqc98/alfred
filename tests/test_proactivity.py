@@ -588,6 +588,45 @@ async def test_termo_showers_skips_the_showers_after_a_training_once_a_day(mock_
 
 
 @pytest.mark.asyncio
+async def test_termo_showers_keeps_what_was_skipped_when_a_later_call_fails(mock_app, settings):
+    settings.termo_skip_shower_keywords = "gimnasio"
+    events = [{"summary": "Gimnasio", "start": "2026-11-16T17:30:00+01:00"}]
+    plan = {
+        "dias": [
+            {
+                "fecha": "2026-11-16",
+                "duchas": [{"hora": h, "omitida": False} for h in ("07:15", "19:00", "22:30")],
+            }
+        ]
+    }
+
+    async def call_tool(name, args):
+        if name == "gcal_list_events":
+            return json.dumps({"events": events})
+        if name == "termo_plan":
+            return json.dumps(plan)
+        if args["hora"] == "22:30":
+            return json.dumps({"error": "el demonio no responde"})
+        return json.dumps({**args, "omitida": True})
+
+    manager = _briefing_manager("gcal_list_events", "termo_plan", "termo_ducha")
+    manager.call_tool = AsyncMock(side_effect=call_tool)
+    mock_app.bot_data["mcp_manager"] = manager
+    # Un estado ilegible de otro día no rompe la revisión
+    await set_state(settings.database_path, "termo_skipped_showers", "no es json")
+    engine = ProactivityEngine(mock_app, settings)
+    morning = datetime(2026, 11, 16, 7, 45, tzinfo=TZ)
+
+    assert await engine.run_termo_showers(now=morning) == ["19:00"]
+    state = json.loads(await get_state(settings.database_path, "termo_skipped_showers"))
+    assert state["showers"] == ["19:00"]
+    # Ya consta que hoy se quitó una: a las 11:45 no se vuelve a tocar
+    manager.call_tool.reset_mock()
+    assert await engine.run_termo_showers(now=morning.replace(hour=11)) == []
+    manager.call_tool.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_termo_showers_does_nothing_without_a_timed_training(mock_app, settings, caplog):
     settings.termo_skip_shower_keywords = "voley,gimnasio"
     morning = datetime(2026, 11, 16, 7, 45, tzinfo=TZ)

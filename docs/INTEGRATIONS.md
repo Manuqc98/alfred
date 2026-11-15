@@ -258,7 +258,7 @@ No es una herramienta del LLM: `proactivity/briefing_data.py` consulta `api.open
 
 ## 7. Datos del reloj: app «Alfred Salud» (Health Connect, ADR-019)
 
-Tampoco es una herramienta del LLM. Zepp escribe los datos del reloj en Health Connect, que solo vive en el móvil. Una app Android propia, «Alfred Salud» (`android/`), los lee con permisos de solo lectura y los envía a Alfred por el Wi-Fi de casa, a las 07:30 y a las 22:00.
+Tampoco es una herramienta del LLM. Zepp escribe los datos del reloj en Health Connect, que solo vive en el móvil. Una app Android propia, «Alfred Salud» (`android/`), los lee con permisos de solo lectura y los envía a Alfred por el Wi-Fi de casa, a las 07:30 y a las 22:00 hora local. Cada sincronización fija la siguiente a esa hora exacta (`setNextScheduleTimeOverride`), así los cambios de hora no la desplazan, y un error de Health Connect se reintenta en lugar de cerrar la app.
 
 **Qué lee:**
 - Todo, **solo lo que escribe Zepp** (`HealthReader.WATCH_APP`). Google Fit y Hevy también escriben pasos, pulso, sueño y entrenos, con otros cálculos y con la misma sesión repetida.

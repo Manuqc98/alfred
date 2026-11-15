@@ -143,7 +143,8 @@ Los días de vóley o gimnasio el usuario se ducha allí, así que el termo no n
 4. Guarda en `kv_state` (`termo_skipped_showers`) el día, las duchas, la hora del evento y la palabra. El briefing lo añade a «Casa y día» con 🚿.
 
 - Solo actúa **una vez al día**: si el usuario recupera la ducha («hoy me ducho en casa»), el modelo la recupera con `termo_ducha(omitir=false)`, que pide confirmación, y la revisión de las 11:45 no la vuelve a quitar.
-- Ante cualquier fallo (calendario sin autorizar, termo caído o sin confirmar) no omite nada y reintenta en la siguiente revisión: el termo calienta como siempre, que es lo seguro. El log solo guarda el tipo de error y el número de duchas, nunca títulos ni horas.
+- Ante cualquier fallo (calendario sin autorizar, termo caído o sin confirmar) no omite nada y reintenta en la siguiente revisión: el termo calienta como siempre, que es lo seguro. Si falla a medias, guarda las que sí omitió: salen en el briefing y no se vuelven a tocar ese día. El log solo guarda el tipo de error y el número de duchas, nunca títulos ni horas.
+- La línea del briefing dice que hay «un entreno o un partido», sin la palabra clave tal cual. Un estado guardado que no se pueda leer se ignora.
 - Sin palabras clave, en hibernación (`/sleep`) o sin las herramientas `gcal_list_events`, `termo_plan` y `termo_ducha` conectadas, no hace nada.
 
 ---
@@ -243,7 +244,8 @@ Al usuario no le interesan las cifras en sí, sino recomendaciones para el día 
 | Revisión de Hevy (viernes) | `week_summary` | Lo mismo, para relacionar la carga del gimnasio con el sueño y la recuperación |
 
 - Sin datos, el bloque no aparece (en Hevy, «sin datos del reloj»).
-- Una sesión de sueño de menos de 3 horas es una **siesta** (`NIGHT_MIN`): no cuenta como noche y va con la actividad del día. Las siestas que Zepp repite (solapadas, o con la misma duración y una hora después) cuentan una vez.
+- Los pasos del día en curso no entran en la media semanal: en la revisión de Hevy de las 10:00 o en la del domingo la bajarían. En el detalle por día salen como «hasta ahora».
+- Una sesión de sueño de menos de 3 horas es una **siesta** (`NIGHT_MIN`): no cuenta como noche y va con la actividad del día. Las siestas que Zepp repite (solapadas, o con la misma duración y justo una hora después, ±1 min) cuentan una vez. Dos siestas distintas de la misma duración a otra distancia cuentan las dos.
 - La línea del sueño de anoche solo aparece si el reloj registró alguna noche en los 7 días anteriores; el usuario no suele dormir con él. Si hay noches recientes y a las 08:00 todavía no ha llegado la de hoy, el resumen lo dice y da el resto.
 - A primera hora, el pulso en reposo y la HRV pueden ser del día anterior; el resumen lo indica.
 - Los prompts piden recomendaciones apoyadas en las cifras, sin consejos médicos.
@@ -259,22 +261,22 @@ Los sábados el usuario apuesta prepartido en la Superliga Masculina de voleibol
 | Calendario de la jornada | API público de la RFEVB (`rfevb.fontventa.com`, grupo `SM1_RFEVB_GROUP_ID`), jornada actual y próxima | Gratis y sin clave; se guarda 3 horas en el estado |
 | Cuotas de cada casa | OddsPapi `odds-by-tournaments` (torneo `SM1_ODDSPAPI_TOURNAMENT_ID`, mercado `231` «Winner») | 1 petición por casa y revisión |
 | Cuota que queda | OddsPapi `/v4/account` | No gasta peticiones |
-| Nombres de los partidos | OddsPapi `/v4/fixtures` | 1 petición por jornada, solo si alguna casa ha publicado |
+| Nombres de los partidos | OddsPapi `/v4/fixtures` | 1 petición cuando una casa publica partidos cuyo nombre aún no se tiene, y solo si sobra cuota tras consultar las casas |
 
 **Ventana y frecuencia** (con los valores por defecto):
 - La ventana empieza `SM1_ODDS_START_HOURS` (18) horas antes del **primer partido de la jornada** y termina cuando empieza. Las horas de la RFEVB son peninsulares; en los partidos de Canarias se usa la hora «en la Península».
 - Al principio revisa cada `SM1_ODDS_SLOW_MINUTES` (60), y en las últimas `SM1_ODDS_FAST_HOURS` (6), cada `SM1_ODDS_FAST_MINUTES` (15).
-- El job despierta cada 5 minutos, pero solo consulta OddsPapi cuando toca. Fuera de la ventana solo relee el calendario de la RFEVB, como mucho cada 3 horas.
+- El job despierta cada 5 minutos, pero solo consulta OddsPapi cuando toca. Fuera de la ventana solo relee el calendario de la RFEVB, como mucho cada 3 horas. Si no hay nada que pedir (`needs_network`), ni siquiera abre una conexión.
 - No revisa en horario de silencio (`QUIET_HOURS_*`); avisa también en hibernación.
 
 **Aviso**:
-- Uno por casa y jornada: «🏐 SM1: Winamax ya tiene cuotas (jornada 6)», con los partidos que ya tienen las dos cuotas de ganador, su hora y el enlace a la casa.
+- Uno por casa y jornada, que se identifica por su número y la temporada: si la RFEVB cambia de día el primer partido, no se repiten los avisos. «🏐 SM1: Winamax ya tiene cuotas (jornada 6)», con los partidos que ya tienen las dos cuotas de ganador, su hora y el enlace a la casa.
 - Si OddsPapi da el enlace del evento (1xBet), el nombre del partido enlaza a él. El enlace del final es la portada de apuestas de cada casa, o el de `SM1_ODDS_LINKS`.
 - Después, esa casa no se vuelve a consultar hasta la jornada siguiente; con todas avisadas, el vigilante no gasta más peticiones esa semana.
 - Los partidos cuentan si empiezan entre 12 horas antes del primero y 12 horas después del último de la jornada.
 
 **Cuota de OddsPapi** (plan gratuito: 250 peticiones al mes, se renueva el día 1):
-- Antes de cada revisión consulta `/v4/account`. Si quedan menos peticiones que casas por revisar, no consulta y avisa una vez por jornada. También avisa, una vez por jornada, si OddsPapi rechaza la clave.
+- Antes de cada revisión consulta `/v4/account`. Si quedan menos peticiones que casas por revisar, no consulta y avisa una vez por jornada: que se ha acabado la cuota, o que no quedan peticiones para todas las casas. Los nombres de los partidos solo se piden si sobra alguna. También avisa, una vez por jornada, si OddsPapi rechaza la clave.
 - En la J4 y la J5 de 2026/27, OddsPapi recogió las cuotas el sábado entre 3 y 5 horas antes del primer partido. En una semana así se gastan unas 20–30 peticiones; en el peor caso (ninguna casa publica), 36 revisiones por casa.
 
 **Estado** (`sm1_odds_watch` en `kv_state`): calendario guardado, jornada vigilada, casas avisadas, última revisión, nombres de los partidos y último problema avisado. Una casa solo se marca como avisada si el mensaje se ha enviado.

@@ -9,6 +9,7 @@ import pytest
 from alfred.proactivity.termo_showers import (
     briefing_note,
     first_matching_event,
+    handled_today,
     parse_keywords,
     showers_to_skip,
 )
@@ -92,13 +93,21 @@ def test_showers_to_skip_keeps_the_first_of_the_day_and_already_omitted_ones():
 
 def test_briefing_note_only_for_the_day_of_the_omission():
     state = json.dumps(
-        {"date": "2026-11-16", "showers": ["19:00", "22:30"], "event": "17:30", "keyword": "voley"}
+        {"date": "2026-11-16", "showers": ["19:00", "22:30"], "event": "17:30", "keyword": "- club"}
     )
 
+    # Sin la palabra clave tal cual («- club»): solo que hay un entreno o un partido
     assert briefing_note(state, DAY) == (
         "Termo: hoy no calienta para las duchas de las 19:00 y 22:30, porque a las 17:30 hay "
-        "«voley» en el calendario. Si cambian los planes, el usuario puede pedir que la recupere."
+        "un entreno o un partido en el calendario. Si cambian los planes, el usuario puede pedir "
+        "que la recupere."
     )
+    assert handled_today(state, DAY) and not handled_today(state, date(2026, 11, 17))
     assert briefing_note(state, date(2026, 11, 17)) is None
     assert briefing_note(None, DAY) is None
-    assert briefing_note("no es json", DAY) is None
+
+
+@pytest.mark.parametrize("state", ["no es json", "[1, 2]", '"texto"', '{"date": 3}'])
+def test_unreadable_state_is_ignored_instead_of_failing(state):
+    assert briefing_note(state, DAY) is None
+    assert not handled_today(state, DAY)

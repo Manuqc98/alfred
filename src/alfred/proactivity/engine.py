@@ -69,9 +69,11 @@ from alfred.proactivity.sm1_odds import HTTP_TIMEOUT_SECONDS as SM1_ODDS_TIMEOUT
 from alfred.proactivity.sm1_odds import TICK_MINUTES as SM1_ODDS_TICK_MINUTES
 from alfred.proactivity.sm1_odds import check_sm1_odds, mark_sent
 from alfred.proactivity.sm1_odds import is_enabled as sm1_odds_enabled
+from alfred.proactivity.sm1_odds import needs_network as sm1_odds_needs_network
 from alfred.proactivity.termo_showers import (
     briefing_note,
     first_matching_event,
+    handled_today,
     parse_keywords,
     showers_to_skip,
 )
@@ -754,16 +756,15 @@ class ProactivityEngine:
         """
         mcp_manager = self.app.bot_data.get("mcp_manager")
         keywords = parse_keywords(self.settings.termo_skip_shower_keywords)
-        if not mcp_manager or not keywords or self._is_sleeping():
-            return []
         needed = {"gcal_list_events", TERMO_PLAN_TOOL, TERMO_SHOWER_TOOL}
-        if not needed <= {tool.name for tool in mcp_manager.get_tools()}:
+        if not keywords or self._is_sleeping() or not needed <= self._mcp_tool_names():
             return []
         now = now or datetime.now(self.tz)
         today = now.date()
-        state = await get_state(self.db_path, TERMO_SKIP_STATE)
-        if state and json.loads(state).get("date") == today.isoformat():
+        if handled_today(await get_state(self.db_path, TERMO_SKIP_STATE), today):
             return []
+        skipped: List[str] = []
+        event = keyword = ""
         try:
             events = await mcp_manager.call_tool(
                 "gcal_list_events", {"days_ahead": 0, "days_behind": 0}
@@ -771,10 +772,9 @@ class ProactivityEngine:
             found = first_matching_event(events, today, self.tz, keywords)
             if not found:
                 return []
-            start, keyword = found
+            event, keyword = f"{found[0]:%H:%M}", found[1]
             plan = await mcp_manager.call_tool(TERMO_PLAN_TOOL, {"fecha": today.isoformat()})
             hours = [h for h in showers_to_skip(plan, today) if h > f"{now:%H:%M}"]
-            skipped = []
             for hour in hours:
                 raw = await mcp_manager.call_tool(
                     TERMO_SHOWER_TOOL, {"fecha": today.isoformat(), "hora": hour, "omitir": True}
@@ -786,7 +786,7 @@ class ProactivityEngine:
         except Exception as err:
             # Solo el tipo: los mensajes pueden llevar títulos del calendario u horas de la casa
             logger.warning("Duchas del termo: no se ha podido revisar (%s).", type(err).__name__)
-            return []
+        # También tras un fallo a medias: las ya omitidas salen en el briefing y no se repiten
         if skipped:
             await set_state(
                 self.db_path,
@@ -795,7 +795,7 @@ class ProactivityEngine:
                     {
                         "date": today.isoformat(),
                         "showers": skipped,
-                        "event": f"{start:%H:%M}",
+                        "event": event,
                         "keyword": keyword,
                     }
                 ),
@@ -1081,6 +1081,11 @@ class ProactivityEngine:
             state = json.loads(stored or "{}")
         except ValueError:
             state = {}
+        if not isinstance(state, dict):
+            state = {}
+        # Casi siempre no toca nada (fuera de la ventana o con el calendario reciente)
+        if not sm1_odds_needs_network(state, now, self.settings):
+            return []
         try:
             async with httpx.AsyncClient(timeout=SM1_ODDS_TIMEOUT, transport=transport) as client:
                 # Un servidor que responde gota a gota no debe dejar el job colgado

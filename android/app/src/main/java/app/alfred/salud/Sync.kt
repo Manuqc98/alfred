@@ -6,6 +6,7 @@ import androidx.health.connect.client.HealthConnectClient
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -51,6 +52,12 @@ object Sync {
         } catch (error: SecurityException) {
             // Sin la lectura en segundo plano, Health Connect solo deja leer con la app abierta
             Result(Status.NO_PERMISSIONS, "Health Connect no permite leer ahora (${error.javaClass.simpleName})")
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // Health Connect también falla con RemoteException, IOException o IllegalStateException
+            // (servicio reiniciándose, cuota de lecturas): se reintenta como un envío fallido
+            Result(Status.FAILED, "Health Connect no responde (${error.javaClass.simpleName})")
         }
         val now = System.currentTimeMillis()
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {

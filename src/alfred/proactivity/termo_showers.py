@@ -81,20 +81,34 @@ def showers_to_skip(raw_plan: str, day: date) -> List[str]:
     return [hour for hour, omitted in showers[1:] if not omitted]
 
 
+def _state_for(state: Optional[str], day: date) -> Dict[str, Any]:
+    """Estado guardado de las duchas omitidas, si es de `day` y se puede leer."""
+    try:
+        data = json.loads(state or "")
+    except ValueError:
+        return {}
+    if not isinstance(data, dict) or data.get("date") != day.isoformat():
+        return {}
+    return data
+
+
+def handled_today(state: Optional[str], day: date) -> bool:
+    """Si ya se omitió alguna ducha hoy: solo se hace una vez al día."""
+    return bool(_state_for(state, day).get("showers"))
+
+
 def briefing_note(state: Optional[str], day: date) -> Optional[str]:
     """Línea para el briefing con las duchas que se omitieron hoy, o None."""
-    if not state:
+    data = _state_for(state, day)
+    showers = [str(hour) for hour in data.get("showers") or [] if _HOUR.fullmatch(str(hour))]
+    if not showers:
         return None
-    try:
-        data = json.loads(state)
-    except ValueError:
-        return None
-    if data.get("date") != day.isoformat() or not data.get("showers"):
-        return None
-    hours = " y ".join(data["showers"])
-    plural = "s" if len(data["showers"]) > 1 else ""
+    hours = " y ".join(showers)
+    plural = "s" if len(showers) > 1 else ""
+    event = data.get("event")
+    when = f"a las {event} " if isinstance(event, str) and _HOUR.fullmatch(event) else ""
     return (
-        f"Termo: hoy no calienta para la{plural} ducha{plural} de las {hours}, porque a las "
-        f"{data.get('event', '?')} hay «{data.get('keyword', '?')}» en el calendario. Si cambian los "
-        "planes, el usuario puede pedir que la recupere."
+        f"Termo: hoy no calienta para la{plural} ducha{plural} de las {hours}, porque {when}hay "
+        "un entreno o un partido en el calendario. Si cambian los planes, el usuario puede pedir "
+        "que la recupere."
     )

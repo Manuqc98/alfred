@@ -214,18 +214,33 @@ async def test_naps_are_not_nights_and_repeated_ones_count_once(db_path):
             _nap(yesterday, 17, 24, 75),  # La misma, solapada una hora después
             _nap(yesterday, 21, 13, 25),
             _nap(yesterday, 22, 13, 25),  # La misma, una hora después sin solaparse
+            _nap(yesterday, 22, 58, 25),  # Otra distinta del mismo largo, 45 min después
         ],
     }
     await ingest(db_path, _payload(day))
 
     text = await night_summary(db_path, TODAY, TZ)
 
-    assert text == "Ayer: 9.465 pasos; 2 siestas (1 h 40 min en total)."
+    assert text == "Ayer: 9.465 pasos; 3 siestas (2 h 5 min en total)."
 
     week = await week_summary(db_path, TODAY, TZ)
     assert "- Sueño" not in week
-    assert "- Siestas: 2, de 50 min de media." in week.splitlines()
-    assert week.splitlines()[-1] == "- Por día: vie 13/11: siestas 1 h 40 min, 9.465 pasos."
+    assert "- Siestas: 3, de 42 min de media." in week.splitlines()
+    assert week.splitlines()[-1] == "- Por día: vie 13/11: siestas 2 h 5 min, 9.465 pasos."
+
+
+async def test_week_summary_leaves_todays_steps_out_of_the_average(db_path):
+    days = [{"date": (TODAY - timedelta(days=i)).isoformat(), "steps": 8000} for i in range(1, 7)]
+    await ingest(db_path, _payload(*days, {"date": TODAY.isoformat(), "steps": 1000}))
+
+    week = await week_summary(db_path, TODAY, TZ, today=TODAY)
+
+    assert "- Pasos: 8.000 pasos al día de media." in week.splitlines()
+    assert "sáb 14/11: 1.000 pasos hasta ahora" in week
+
+    # Revisada al día siguiente, la semana ya está completa
+    week = await week_summary(db_path, TODAY, TZ, today=TODAY + timedelta(days=1))
+    assert "- Pasos: 7.000 pasos al día de media." in week.splitlines()
 
 
 async def test_night_summary_uses_yesterdays_resting_hr_early_in_the_morning(db_path):
