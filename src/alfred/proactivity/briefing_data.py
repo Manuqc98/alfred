@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
+from alfred.gateway.formatting import spanish_number
+
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 FORECAST_TIMEOUT_SECONDS = 10
 # Probabilidad de lluvia a partir de la cual una hora cuenta como «lluvia probable»
@@ -91,10 +93,6 @@ def _at(values: Any, index: int) -> Any:
     return values[index] if isinstance(values, list) and index < len(values) else None
 
 
-def _number(value: float, decimals: int = 0) -> str:
-    return f"{value:.{decimals}f}".replace(".", ",")
-
-
 def format_forecast(data: Dict[str, Any], today: date) -> str:
     """Texto compacto de la previsión: una línea por día, con las horas de lluvia probable."""
     daily = data.get("daily") or {}
@@ -118,17 +116,17 @@ def format_forecast(data: Dict[str, Any], today: date) -> str:
         low = _at(daily.get("temperature_2m_min"), index)
         high = _at(daily.get("temperature_2m_max"), index)
         if low is not None and high is not None:
-            parts.append(f"de {_number(low)} a {_number(high)} °C")
+            parts.append(f"de {spanish_number(low)} a {spanish_number(high)} °C")
         probability = _at(daily.get("precipitation_probability_max"), index)
         if probability is not None:
-            rain = f"probabilidad de lluvia {_number(probability)} %"
+            rain = f"probabilidad de lluvia {spanish_number(probability)} %"
             amount = _at(daily.get("precipitation_sum"), index)
             if amount:
-                rain += f" ({_number(amount, 1)} mm)"
+                rain += f" ({spanish_number(amount, 1)} mm)"
             parts.append(rain)
         wind = _at(daily.get("wind_speed_10m_max"), index)
         if wind is not None:
-            parts.append(f"viento hasta {_number(wind)} km/h")
+            parts.append(f"viento hasta {spanish_number(wind)} km/h")
         line = f"{label} ({_WEEKDAYS[day.weekday()]} {day:%d/%m}): " + ", ".join(parts) + "."
         if rain_hours.get(iso_day):
             line += f" Lluvia probable: {_hour_ranges(rain_hours[iso_day])}."

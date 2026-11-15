@@ -182,6 +182,7 @@ flowchart LR
 - [x] App Android «Alfred Salud» (lectura de Health Connect, envío a las 07:30 y a las 22:00).
 - [x] Puesta en marcha en el móvil: IP fija, regla de ufw, permisos y primera carga de 30 días.
 - [x] Pasos, calorías y pulso leídos solo de Zepp, sin sumar los del móvil (app 1.3).
+- [x] Sincronización a la hora local exacta tras los cambios de hora y sin cierres por errores de Health Connect (app 1.4).
 - [x] Datos del reloj para recomendaciones: sin cifras en el briefing y `health_summary` en la conversación.
 
 ### Fase 17: Briefing a medida y termo según el calendario

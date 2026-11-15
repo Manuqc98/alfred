@@ -12,6 +12,7 @@ from statistics import mean
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
+from alfred.gateway.formatting import WEEKDAYS_SHORT, spanish_number
 from alfred.health.store import HealthRecord, load_records
 
 # SleepSessionRecord.STAGE_TYPE_*: 0 desconocido, 1 despierto, 2 dormido, 3 fuera de la cama,
@@ -85,11 +86,11 @@ EXERCISE_LABELS: Dict[int, str] = {
     83: "yoga",
 }
 
-WEEKDAYS = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
 BASELINE_DAYS = 7
 NIGHT_MIN = timedelta(hours=3)  # Una sesión de sueño más corta es una siesta
-# Zepp a veces escribe la misma siesta dos veces, solapada o una hora después
-DUPLICATE_SHIFT = timedelta(hours=1, minutes=1)
+# Zepp a veces escribe la misma siesta dos veces, solapada o justo una hora después
+DUPLICATE_SHIFT = timedelta(hours=1)
+DUPLICATE_TOLERANCE = timedelta(minutes=1)
 
 
 @dataclass
@@ -137,8 +138,8 @@ def _unique(sessions: Iterable[Sleep]) -> List[Sleep]:
         repeated = any(
             session.start < other.end
             or (
-                abs(length - (other.end - other.start)) <= timedelta(minutes=1)
-                and session.start - other.start <= DUPLICATE_SHIFT
+                abs(length - (other.end - other.start)) <= DUPLICATE_TOLERANCE
+                and abs(session.start - other.start - DUPLICATE_SHIFT) <= DUPLICATE_TOLERANCE
             )
             for other in kept
         )
@@ -196,10 +197,6 @@ def _duration(value: timedelta) -> str:
     return f"{hours} h {minutes} min" if minutes else f"{hours} h"
 
 
-def _int(value: float) -> str:
-    return f"{round(value):,}".replace(",", ".")
-
-
 def _exercise_list(sessions: Sequence[Tuple[int, timedelta]]) -> str:
     return ", ".join(
         f"{EXERCISE_LABELS.get(kind, 'otro entreno')} {_duration(length)}"
@@ -216,7 +213,7 @@ def _sleep_seconds(metrics: Optional[DayMetrics]) -> Optional[float]:
 
 
 def _with_unit(value: float, unit: str) -> str:
-    return f"{_int(value)} {unit}"
+    return f"{spanish_number(value)} {unit}"
 
 
 def _metric(metrics: Optional[DayMetrics], attr: str) -> Optional[float]:
@@ -257,8 +254,10 @@ async def night_summary(db_path: Path, today: date, tz: ZoneInfo) -> Optional[st
         return None
 
     def versus(value: float, reference: Optional[float], unit: str) -> str:
-        text = f"{_int(value)} {unit}"
-        return text + (f" (media de los 7 días anteriores: {_int(reference)})" if reference else "")
+        text = f"{spanish_number(value)} {unit}"
+        return text + (
+            f" (media de los 7 días anteriores: {spanish_number(reference)})" if reference else ""
+        )
 
     lines: List[str] = []
     for attr, label, unit in (
@@ -276,14 +275,18 @@ async def night_summary(db_path: Path, today: date, tz: ZoneInfo) -> Optional[st
     if yesterday:
         segments = []
         if yesterday.steps is not None:
-            segments.append(f"{_int(yesterday.steps)} pasos")
+            segments.append(f"{spanish_number(yesterday.steps)} pasos")
         if len(yesterday.naps) == 1:
             segments.append(f"siesta de {_duration(yesterday.naps[0].asleep)}")
         elif yesterday.naps:
             total = _duration(_naps_total(yesterday.naps))
             segments.append(f"{len(yesterday.naps)} siestas ({total} en total)")
         # Zepp solo escribe calorías activas durante los entrenos: son las de los entrenos, no las del día
-        kcal = f"{_int(yesterday.active_kcal)} kcal" if yesterday.active_kcal is not None else None
+        kcal = (
+            f"{spanish_number(yesterday.active_kcal)} kcal"
+            if yesterday.active_kcal is not None
+            else None
+        )
         if yesterday.exercise:
             exercise = _exercise_list(yesterday.exercise)
             segments.append(f"entrenos: {exercise} ({kcal})" if kcal else f"entrenos: {exercise}")
@@ -318,11 +321,17 @@ async def night_summary(db_path: Path, today: date, tz: ZoneInfo) -> Optional[st
     return "\n".join(lines) or None
 
 
-async def week_summary(db_path: Path, end_day: date, tz: ZoneInfo) -> Optional[str]:
+async def week_summary(
+    db_path: Path, end_day: date, tz: ZoneInfo, today: Optional[date] = None
+) -> Optional[str]:
     """Los 7 días que terminan en end_day frente a los 7 anteriores, con el detalle por día.
+
+    Los pasos del día en curso (`today`, por defecto hoy) no entran en la media: el día no ha
+    terminado y la bajaría.
 
     None si esa semana no tiene datos.
     """
+    today = today or datetime.now(tz).date()
     start = end_day - timedelta(days=6)
     previous_start = start - timedelta(days=7)
     # Un día más atrás: la HRV de la primera noche empieza la víspera
@@ -375,13 +384,14 @@ async def week_summary(db_path: Path, end_day: date, tz: ZoneInfo) -> Optional[s
             line += f" (anterior: {previous_naps}, de {as_duration(previous_avg)})"
         lines.append(line + ".")
 
+    finished = [day for day in week if day < today]
     for attr, label, unit, what in (
         ("resting_hr", "Pulso en reposo", "lpm", "de media"),
         ("hrv", "HRV nocturna", "ms", "de media"),
         ("steps", "Pasos", "pasos", "al día de media"),
     ):
         getter = partial(_metric, attr=attr)
-        now = average(week, getter)
+        now = average(finished if attr == "steps" else week, getter)
         if now is not None:
             fmt = partial(_with_unit, unit=unit)
             lines.append(f"- {label}: {compare(now, average(previous, getter), fmt, what)}.")
@@ -412,13 +422,14 @@ async def week_summary(db_path: Path, end_day: date, tz: ZoneInfo) -> Optional[s
             label = "siesta" if len(metrics.naps) == 1 else "siestas"
             parts.append(f"{label} {_duration(_naps_total(metrics.naps))}")
         if metrics.resting_hr is not None:
-            parts.append(f"{_int(metrics.resting_hr)} lpm")
+            parts.append(f"{spanish_number(metrics.resting_hr)} lpm")
         if metrics.hrv is not None:
-            parts.append(f"HRV {_int(metrics.hrv)} ms")
+            parts.append(f"HRV {spanish_number(metrics.hrv)} ms")
         if metrics.steps is not None:
-            parts.append(f"{_int(metrics.steps)} pasos")
+            so_far = " hasta ahora" if day >= today else ""
+            parts.append(f"{spanish_number(metrics.steps)} pasos{so_far}")
         if parts:
-            per_day.append(f"{WEEKDAYS[day.weekday()]} {day:%d/%m}: {', '.join(parts)}")
+            per_day.append(f"{WEEKDAYS_SHORT[day.weekday()]} {day:%d/%m}: {', '.join(parts)}")
     if per_day:
         lines.append("- Por día: " + "; ".join(per_day) + ".")
     return "\n".join(lines)

@@ -15,6 +15,7 @@ import java.net.URL
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Pantalla única: estado de Health Connect y de los envíos, permisos y «Sincronizar ahora». */
@@ -71,7 +72,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refresh() {
-        lifecycleScope.launch { status.text = describe() }
+        lifecycleScope.launch {
+            status.text = try {
+                describe()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // Health Connect puede fallar (servicio reiniciándose): la pantalla lo dice y no se cierra
+                "⚠️ No se pudo leer el estado de Health Connect (${error.javaClass.simpleName})."
+            }
+        }
     }
 
     private suspend fun describe(): String {

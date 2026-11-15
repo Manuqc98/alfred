@@ -12,14 +12,14 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
 
 from alfred.config import Settings
-from alfred.gateway.formatting import escape_html
+from alfred.gateway.formatting import WEEKDAYS_SHORT, escape_html, spanish_number
 
 logger = logging.getLogger("alfred.proactivity.sm1_odds")
 
@@ -58,13 +58,18 @@ TICK_MINUTES = 5
 CHECK_SLACK = timedelta(minutes=2)
 # Cada cuánto se vuelve a leer el calendario de la RFEVB
 SCHEDULE_TTL = timedelta(hours=3)
+# La temporada de la SM1 empieza en otoño: de julio en adelante cuenta como la siguiente
+SEASON_START_MONTH = 7
 
-_WEEKDAYS = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
 _PENINSULA_TIME = re.compile(r"(\d{1,2}):(\d{2})\s*en la pen", re.IGNORECASE)
 _TIME = re.compile(r"(\d{1,2}):(\d{2})")
 _NOT_NAME = re.compile(r"[^\w .,'()&/-]")
 # Espera máxima que se acepta de OddsPapi cuando pide repetir (RATE_LIMITED)
 MAX_RETRY_MS = 10_000
+
+
+# Quedan peticiones, pero menos que casas por consultar
+QUOTA_LOW = "REQUEST_LIMIT_LOW"
 
 
 class OddsPapiError(Exception):
@@ -92,8 +97,14 @@ class Jornada:
 
     @property
     def key(self) -> str:
-        """Identifica la jornada en el estado (el número se repite cada temporada)."""
-        return f"{self.number}:{self.first_start.date().isoformat()}"
+        """Identifica la jornada en el estado: su número y la temporada (el número se repite).
+
+        No lleva la fecha: si la RFEVB cambia de día el primer partido, sigue siendo la misma
+        jornada y no se repiten los avisos ya enviados.
+        """
+        start = self.first_start
+        season = start.year if start.month >= SEASON_START_MONTH else start.year - 1
+        return f"{self.number}:{season}"
 
 
 @dataclass(frozen=True)
@@ -243,10 +254,6 @@ def clean_name(text: Any) -> str:
     return name[:NAME_MAX_CHARS].strip()
 
 
-def _decimal(price: float) -> str:
-    return f"{price:.2f}".replace(".", ",")
-
-
 def format_alert(
     bookmaker: str,
     jornada: Jornada,
@@ -268,8 +275,8 @@ def format_alert(
         if trusted_link(match.link):
             title = f'<a href="{html.escape(match.link)}">{title}</a>'
         lines.append(
-            f"• {_WEEKDAYS[local.weekday()]} {local:%H:%M} · {title}: "
-            f"{_decimal(match.home_price)} / {_decimal(match.away_price)}"
+            f"• {WEEKDAYS_SHORT[local.weekday()]} {local:%H:%M} · {title}: "
+            f"{spanish_number(match.home_price, 2)} / {spanish_number(match.away_price, 2)}"
         )
     if link:
         lines.append(f'<a href="{html.escape(link)}">Abrir {name}</a>')
@@ -433,17 +440,54 @@ def _cached_jornada(cached: Dict[str, Any]) -> Optional[Jornada]:
         return None
 
 
-async def _jornada(
-    state: Dict[str, Any], now: datetime, group_id: int, client: httpx.AsyncClient
-) -> Optional[Jornada]:
-    """Próxima jornada, con el calendario de la RFEVB guardado unas horas en el estado."""
+def _cached_schedule(state: Dict[str, Any], now: datetime) -> Tuple[Optional[Jornada], bool]:
+    """Jornada guardada y si sirve todavía (calendario reciente y sin empezar)."""
     cached = state.get("schedule") or {}
     jornada = _cached_jornada(cached)
     try:
         fresh = now - datetime.fromisoformat(cached["fetched"]) < SCHEDULE_TTL
     except (KeyError, TypeError, ValueError):
         fresh = False
-    if fresh and (jornada is None or jornada.first_start > now):
+    return jornada, fresh and (jornada is None or jornada.first_start > now)
+
+
+def _due(
+    state: Dict[str, Any], jornada: Jornada, now: datetime, settings: Settings
+) -> Optional[List[str]]:
+    """Casas por consultar si ahora toca revisar la jornada; None si no toca."""
+    interval = check_interval(
+        now,
+        jornada.first_start,
+        settings.sm1_odds_start_hours,
+        settings.sm1_odds_fast_hours,
+        settings.sm1_odds_slow_minutes,
+        settings.sm1_odds_fast_minutes,
+    )
+    same = state.get("jornada") == jornada.key
+    notified = (state.get("notified") or {}) if same else {}
+    pending = [b for b in parse_bookmakers(settings.sm1_odds_bookmakers) if b not in notified]
+    if interval is None or not pending:
+        return None
+    last_check = state.get("last_check") if same else None
+    if last_check and now - datetime.fromisoformat(last_check) < interval - CHECK_SLACK:
+        return None
+    return pending
+
+
+def needs_network(state: Dict[str, Any], now: datetime, settings: Settings) -> bool:
+    """Si esta revisión tiene algo que pedir: el calendario caducado o una consulta que toca."""
+    jornada, usable = _cached_schedule(state, now)
+    if not usable:
+        return True
+    return jornada is not None and _due(state, jornada, now, settings) is not None
+
+
+async def _jornada(
+    state: Dict[str, Any], now: datetime, group_id: int, client: httpx.AsyncClient
+) -> Optional[Jornada]:
+    """Próxima jornada, con el calendario de la RFEVB guardado unas horas en el estado."""
+    jornada, usable = _cached_schedule(state, now)
+    if usable:
         return jornada
     try:
         jornada = upcoming_jornada(await fetch_schedule(group_id, client), now)
@@ -466,6 +510,12 @@ def _problem(state: Dict[str, Any], jornada: Jornada, error: OddsPapiError) -> L
     if error.code == "REQUEST_LIMIT_EXCEEDED":
         kind = "quota"
         reason = "se ha acabado la cuota de OddsPapi de este mes (se renueva el día 1)"
+    elif error.code == QUOTA_LOW:
+        kind = "quota"
+        reason = (
+            "a la cuota de OddsPapi de este mes no le quedan peticiones para todas las casas "
+            "(se renueva el día 1)"
+        )
     elif error.status in (401, 403):
         kind = "auth"
         reason = "OddsPapi rechaza la clave (<code>ODDSPAPI_API_KEY</code>)"
@@ -500,21 +550,9 @@ async def check_sm1_odds(
             state.pop(key, None)
         state["jornada"] = jornada.key
 
-    interval = check_interval(
-        now,
-        jornada.first_start,
-        settings.sm1_odds_start_hours,
-        settings.sm1_odds_fast_hours,
-        settings.sm1_odds_slow_minutes,
-        settings.sm1_odds_fast_minutes,
-    )
-    notified = state.get("notified") or {}
-    pending = [b for b in parse_bookmakers(settings.sm1_odds_bookmakers) if b not in notified]
-    if interval is None or not pending:
+    pending = _due(state, jornada, now, settings)
+    if pending is None:
         return []
-    if state.get("last_check"):
-        if now - datetime.fromisoformat(state["last_check"]) < interval - CHECK_SLACK:
-            return []
     state["last_check"] = now.isoformat()
 
     try:
@@ -525,7 +563,10 @@ async def check_sm1_odds(
         logger.warning("SM1: OddsPapi no responde (%s).", type(err).__name__)
         return []
     if remaining is not None and remaining < len(pending):
-        return _problem(state, jornada, OddsPapiError("REQUEST_LIMIT_EXCEEDED", 429))
+        code = "REQUEST_LIMIT_EXCEEDED" if remaining <= 0 else QUOTA_LOW
+        return _problem(state, jornada, OddsPapiError(code, 429))
+    # Peticiones que quedan después de consultar todas las casas: los nombres solo si sobra alguna
+    spare = None if remaining is None else remaining - len(pending)
 
     links = {**BOOKMAKER_LINKS, **parse_links(settings.sm1_odds_links)}
     start, end = jornada.first_start - FIXTURE_MARGIN, jornada.last_start + FIXTURE_MARGIN
@@ -546,11 +587,20 @@ async def check_sm1_odds(
         published = winner_odds(fixtures, bookmaker, start, end)
         if not published:
             continue
-        if "names" not in state:
+        names: Dict[str, str] = state.get("names") or {}
+        # Otra casa puede publicar partidos que la primera aún no tenía: se piden los que falten
+        missing = any(match.fixture_id not in names for match in published)
+        if missing and (spare is None or spare > 0):
+            if spare is not None:
+                spare -= 1
             try:
-                state["names"] = await fetch_fixture_names(
-                    client, api_key, settings.sm1_oddspapi_tournament_id, start, end
-                )
+                names = {
+                    **names,
+                    **await fetch_fixture_names(
+                        client, api_key, settings.sm1_oddspapi_tournament_id, start, end
+                    ),
+                }
+                state["names"] = names
             except (OddsPapiError, httpx.HTTPError, ValueError) as err:
                 logger.warning(
                     "SM1: nombres de los partidos no disponibles (%s).", type(err).__name__
@@ -565,7 +615,7 @@ async def check_sm1_odds(
             bookmaker,
             jornada,
             published,
-            state.get("names") or {},
+            names,
             links.get(bookmaker, ""),
             ZoneInfo(settings.timezone),
         )

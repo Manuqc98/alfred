@@ -182,7 +182,9 @@ def test_upcoming_jornada_skips_started_ones():
     ]
     jornada = upcoming_jornada(matches, _at(15, 20))
     assert jornada == Jornada("6", _at(21, 18, 30), _at(22, 19), 3)
-    assert jornada.key == "6:2026-11-21"
+    assert jornada.key == "6:2026"
+    # La temporada empieza en otoño: la J6 de enero es de la misma
+    assert Jornada("6", datetime(2027, 1, 16, 18, tzinfo=TZ), _at(22, 19), 3).key == "6:2026"
     # En cuanto empieza el primer partido, la siguiente
     assert upcoming_jornada(matches, _at(21, 18, 30)).number == "7"
     assert upcoming_jornada(matches[:1], _at(15, 20)) is None
@@ -279,7 +281,7 @@ async def test_check_waits_for_the_window_then_alerts_once_per_bookmaker(setting
     # Fuera de la ventana (más de 18 h antes) solo se lee el calendario
     assert await _check(state, _at(20, 20), settings, sources) == []
     assert sources.odds_calls() == []
-    assert state["jornada"] == "6:2026-11-21"
+    assert state["jornada"] == "6:2026"
 
     # Dentro: Winamax ya tiene un partido con cuota de ganador; 1xBet, ninguno
     alerts = await _check(state, _at(21, 9), settings, sources)
@@ -337,7 +339,7 @@ async def test_check_stops_when_the_monthly_quota_runs_out(settings):
     sources, state = FakeSources(), {}
     sources.remaining = 1  # Quedan menos peticiones que casas por consultar
     alerts = await _check(state, _at(21, 9), settings, sources)
-    assert len(alerts) == 1 and "se ha acabado la cuota de OddsPapi" in alerts[0].text
+    assert len(alerts) == 1 and "no le quedan peticiones para todas las casas" in alerts[0].text
     assert sources.odds_calls("odds-by-tournaments") == []
     mark_sent(state, alerts[0], _at(21, 9))
     # Se avisa una vez por jornada
@@ -346,6 +348,71 @@ async def test_check_stops_when_the_monthly_quota_runs_out(settings):
     sources.remaining = 0
     sources.account = (429, {"error": {"code": "REQUEST_LIMIT_EXCEEDED"}})
     assert await _check(state, _at(21, 11), settings, sources) == []
+
+
+async def test_check_asks_again_for_names_only_when_a_new_match_appears(settings):
+    sources, state = FakeSources(), {}
+    alerts = await _check(state, _at(21, 9), settings, sources)
+    mark_sent(state, alerts[0], _at(21, 9))
+    assert len(sources.odds_calls("fixtures")) == 1
+
+    # 1xBet publica un partido que no estaba cuando se pidieron los nombres
+    sources.books["1xbet"] = [_fixture("idD", "2026-11-22T18:00:00.000Z", "1xbet", 1.6, 2.2)]
+    sources.names.append(
+        {"fixtureId": "idD", "participant1Name": "Club X", "participant2Name": "Club Y"}
+    )
+    alerts = await _check(state, _at(21, 10), settings, sources)
+    assert "Club X – Club Y: 1,60 / 2,20" in alerts[0].text
+    assert len(sources.odds_calls("fixtures")) == 2
+    assert set(state["names"]) == {"idA", "idD"}
+
+
+async def test_check_skips_names_when_the_quota_only_covers_the_bookmakers(settings):
+    sources, state = FakeSources(), {}
+    sources.remaining = 2  # Justo las dos casas: no sobra ninguna para los nombres
+    alerts = await _check(state, _at(21, 9), settings, sources)
+    assert "Partido: 1,45 / 2,60" in alerts[0].text
+    assert sources.odds_calls("fixtures") == []
+
+
+async def test_a_rescheduled_first_match_keeps_the_jornada_and_its_alerts(settings):
+    sources, state = FakeSources(), {}
+    alerts = await _check(state, _at(21, 9), settings, sources)
+    mark_sent(state, alerts[0], _at(21, 9))
+
+    # La RFEVB pasa el primer partido al domingo: misma jornada, Winamax ya avisada
+    JORNADA_6.append(_match("22/11/2026", "12:00"))
+    try:
+        for row in JORNADA_6[:2]:
+            row["fecha"] = "22/11/2026"
+        state["schedule"]["fetched"] = _at(20, 0).isoformat()  # Calendario caducado
+        assert await _check(state, _at(21, 13), settings, sources) == []
+    finally:
+        JORNADA_6.pop()
+        for row in JORNADA_6[:2]:
+            row["fecha"] = "21/11/2026"
+    assert state["jornada"] == "6:2026" and "winamax.es" in state["notified"]
+
+
+def test_needs_network_only_when_the_schedule_is_old_or_a_check_is_due(settings):
+    first = _at(21, 18, 30)
+    schedule = {
+        "fetched": _at(20, 20).isoformat(),
+        "number": "6",
+        "first": first.isoformat(),
+        "last": _at(22, 19).isoformat(),
+        "matches": 3,
+    }
+    state = {"schedule": schedule, "jornada": "6:2026"}
+
+    assert not sm1_odds.needs_network(state, _at(20, 21), settings)  # Fuera de la ventana
+    assert sm1_odds.needs_network(state, _at(20, 23, 30), settings)  # Calendario de hace 3 h
+    schedule["fetched"] = _at(21, 9).isoformat()
+    assert sm1_odds.needs_network(state, _at(21, 9), settings)  # Dentro y sin revisar
+    state["last_check"] = _at(21, 9).isoformat()
+    assert not sm1_odds.needs_network(state, _at(21, 9, 30), settings)
+    state["notified"] = {"winamax.es": "x", "1xbet": "x"}
+    assert not sm1_odds.needs_network(state, _at(21, 11), settings)  # Todas avisadas
 
 
 async def test_check_warns_once_if_the_key_is_rejected(settings, caplog):

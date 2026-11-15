@@ -4,6 +4,13 @@ import html
 import re
 from typing import List
 
+WEEKDAYS_SHORT = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
+
+
+def spanish_number(value: float, decimals: int = 0) -> str:
+    """Número con punto de miles y coma decimal («12.345,67»)."""
+    return f"{value:,.{decimals}f}".replace(",", "_").replace(".", ",").replace("_", ".")
+
 
 def escape_html(text: str) -> str:
     """Escapa caracteres especiales para su uso en mensajes HTML de Telegram."""

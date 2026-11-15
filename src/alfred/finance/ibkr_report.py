@@ -13,6 +13,8 @@ from html import escape
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from alfred.gateway.formatting import spanish_number
+
 FLEX_STATEMENT_FILE = "IBKR_FlexStatement_Live.csv"
 TOP_POSITIONS = 3
 
@@ -111,21 +113,17 @@ def parse_flex_positions(path: Path) -> IbkrReport:
     return IbkrReport(report_date=report_date, base_currency=base_currency, positions=positions)
 
 
-def _number(value: float, decimals: int = 2) -> str:
-    return f"{value:,.{decimals}f}".replace(",", "_").replace(".", ",").replace("_", ".")
-
-
 def format_money(value: float, currency: str, signed: bool = False) -> str:
     symbol = "€" if currency == "EUR" else currency
     sign = "+" if signed and value > 0 else ("−" if value < 0 else "")
-    return f"{sign}{_number(abs(value))} {symbol}"
+    return f"{sign}{spanish_number(abs(value), 2)} {symbol}"
 
 
 def format_pct(value: Optional[float]) -> str:
     if value is None:
         return "—"
     sign = "+" if value > 0 else ("−" if value < 0 else "")
-    return f"{sign}{_number(abs(value), 1)} %"
+    return f"{sign}{spanish_number(abs(value), 1)} %"
 
 
 def format_ibkr_report(report: IbkrReport, sync_error: Optional[str] = None) -> str:

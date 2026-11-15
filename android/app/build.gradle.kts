@@ -26,8 +26,8 @@ android {
         applicationId = "app.alfred.salud"
         minSdk = 34
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
 
         val certPath = secret("alfred.certPath")
         buildConfigField("String", "ALFRED_URL", quoted(secret("alfred.url")))

@@ -1,6 +1,7 @@
 package app.alfred.salud
 
 import java.io.IOException
+import java.net.MalformedURLException
 import java.net.URL
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -31,8 +32,12 @@ object Uploader {
     }
 
     fun send(json: String): Outcome {
-        val url = URL(BuildConfig.ALFRED_URL)
-        if (url.protocol != "https" || BuildConfig.ALFRED_TOKEN.isEmpty()) {
+        val url = try {
+            URL(BuildConfig.ALFRED_URL)
+        } catch (error: MalformedURLException) {
+            null
+        }
+        if (url == null || url.protocol != "https" || BuildConfig.ALFRED_TOKEN.isEmpty()) {
             return Outcome.Failed("app compilada sin URL HTTPS o sin token")
         }
         return try {
