@@ -250,6 +250,7 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - **Vencimientos**: una nota del vault, `VENCIMIENTOS.md`, editable por el usuario, con una línea por fecha. Un job sin LLM avisa con antelación (30, 7 y 1 días por defecto, y el mismo día), con botón «✅ Hecho».
   - **Vigilante del PC**: comprobaciones locales sin LLM declaradas en `config/pc_watch.yaml` (systemd, ficheros que deben renovarse, discos y batería). Avisa de una incidencia vista en dos revisiones seguidas, una sola vez, y otra vez al resolverse.
   - **Briefing**: tiempo de Open-Meteo, resumen de precios PVPC, plan del termo y sesión de Tradeando, precargados y resumidos en código. Sigue siendo una petición y `BRIEFING_TOOLS` no crece (ADR-014).
+    - Revisión (15/11/2026): el usuario solo quiere el precio de la luz y el horario del termo cuando pregunta, así que salen del briefing. Queda el tiempo, la sesión de Tradeando y la ducha que no calienta el termo (ADR-020).
   - **Manejador de errores** del gateway: registra el tipo y la traza, sin el contenido del update, y avisa al usuario.
 - **Alternativas descartadas**:
   - Un recordatorio de `schedule_create` por vencimiento: no avisa con antelación escalonada, y las fechas saldrían del vault, donde el usuario ya las tiene.
@@ -261,3 +262,92 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Dos jobs más (cada 60 y cada 15 minutos), sin coste de LLM.
   - Ni el vigilante del PC ni los vencimientos pueden avisar si Alfred o el portátil están parados.
   - Qué vigilar y de qué fechas avisar se cambia sin tocar código ni reiniciar.
+
+---
+
+## ADR-019: Datos del Reloj con una App Android Propia y un Receptor HTTPS en la Red Local
+
+- **Estado**: Aceptado. En marcha desde el 14/11/2026, con la sincronización en segundo plano comprobada.
+- **Contexto**:
+  - El usuario lleva el reloj Amazfit todo el día. Zepp escribe en Health Connect sueño con fases, pulso y pulso en reposo, HRV, pasos, calorías y entrenos, pero no da acceso directo a esos datos.
+  - Health Connect guarda los datos cifrados en el móvil y solo deja leerlos a una app instalada con permiso: no tiene API en la nube.
+  - El usuario los quiere en el briefing, la revisión del domingo y la de Hevy. Le basta con sincronizar una o dos veces al día, sin pagar ni depender de apps de terceros.
+- **Decisión**:
+  - Una app Android mínima y propia, «Alfred Salud», con permisos de solo lectura y solo librerías de Google (Health Connect, WorkManager y Activity); el envío usa el cliente HTTPS del propio Android. Envía cada día sus agregados y registros, sin texto libre (contrato v1).
+  - Alfred abre un receptor HTTPS en la red local: certificado propio fijado en la app, token y solo IP privadas. Es su primer puerto entrante.
+  - Los resúmenes se calculan en código y llegan a Gemini como bloque externo, sin herramientas nuevas (ADR-014).
+  - Revisión (15/11/2026): el usuario quiere los datos para recibir recomendaciones y complementar los entrenos, no para leer cifras.
+    - El briefing y la revisión del domingo los usan para recomendar, sin listarlos.
+    - Se añade `health_summary` (🟢 `auto`) para que el modelo los consulte cuando el usuario pida recomendaciones de nutrición, sueño, descanso o entreno. Devuelve los mismos resúmenes calculados en código, nunca texto del móvil.
+- **Alternativas descartadas**:
+  - Health Connect Webhook: se revisó su código y el riesgo es bajo, pero es de pago en Play o un APK de terceros, y guarda el token y fragmentos de los envíos en la copia de seguridad de Android.
+  - La exportación nativa de Health Connect a Drive: es diaria, a una hora que decide el sistema, con un formato no documentado, y Alfred necesitaría leer Drive.
+  - Las APIs de Google Fit: no admiten altas desde 2024 y se apagan a finales de 2026.
+  - Telegram como transporte: un bot no recibe sus propios mensajes ni los de otros bots, y los datos pasarían por servidores de terceros.
+  - La API privada de Zepp: no es oficial, se rompe a menudo y puede bloquear la cuenta.
+  - Que Alfred pida los datos al móvil: exige un servidor permanente y una notificación fija en el móvil.
+  - HTTP sin cifrar, o HTTPS con una CA instalada en el móvil: la primera expone los datos en el Wi-Fi y la segunda amplía lo que el móvil acepta como seguro.
+- **Consecuencias**:
+  - Alfred escucha en un puerto de la red local, protegido como se describe en `SECURITY.md` §9 y abierto en ufw solo para la subred de casa.
+  - Hay datos de salud en `alfred.db`, y Gemini recibe resúmenes de salud a diario y cada vez que el modelo llama a `health_summary`.
+  - Los datos solo llegan desde el Wi-Fi de casa. Si cambian la IP del portátil, el token o el certificado, hay que recompilar la app.
+
+---
+
+## ADR-020: Alfred Quita del Termo la Ducha de la Noche los Días de Entreno
+
+- **Estado**: Aceptado.
+- **Contexto**:
+  - El termo (`wiz-termo-pvpc`) calienta antes de cada ducha configurada en su `.env`, por día de la semana: una por la mañana y otra por la noche, que calienta al mediodía.
+  - Los días de vóley o gimnasio el usuario se ducha allí, así que salvo cambio de planes la ducha de la noche sobra.
+  - Esos entrenos están en su Google Calendar, que el termo no lee.
+- **Decisión**:
+  - El termo puede omitir una ducha concreta de una fecha (`termo_ducha`, D-14 en su repositorio) y recalcula sus encendidos.
+  - Alfred lo decide **en código, sin LLM** (`run_termo_showers`, a las 07:45 y a las 11:45): si hoy hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, omite todas las duchas de hoy menos la primera, la de la mañana. Los eventos de todo el día no cuentan.
+  - No basta con quitar las duchas posteriores al evento: los entrenos de vóley empiezan a la misma hora que la ducha de la noche.
+  - Solo actúa una vez al día. Si el usuario cambia de planes, el modelo recupera la ducha con `termo_ducha(omitir=false)`, que es 🟡 `confirm`, y no se vuelve a quitar.
+  - El briefing lo dice en una línea de «Casa y día».
+- **Alternativas descartadas**:
+  - `termo_modo off` durante la tarde: la lógica de respaldo del termo calentaría igual en el último momento, y el modo no distingue duchas.
+  - Cambiar `TERMO_DUCHAS`: es por día de la semana, no por fecha, y los entrenos cambian.
+  - Que decida el LLM en el briefing: ADR-014 pide no confiar en que el modelo consulte o actúe por su cuenta, y un error dejaría al usuario sin agua caliente.
+  - Que el termo lea el calendario: necesitaría credenciales de Google y dependencias que su diseño evita.
+- **Consecuencias**:
+  - Un automatismo cambia cuándo calienta un aparato de la casa sin confirmación, por decisión del usuario. Nunca lo enciende ni cambia su modo.
+  - Ante cualquier fallo no se omite nada: el termo calienta como siempre.
+  - Una invitación de calendario de otra persona con una de esas palabras quitaría la ducha; el briefing lo dice y se recupera con una frase.
+  - Un entreno añadido al calendario después de las 11:45 no se tiene en cuenta ese día.
+
+---
+
+## ADR-021: Aviso de Cuotas de la SM1 con el Calendario de la RFEVB y OddsPapi
+
+- **Estado**: Aceptado (15/11/2026).
+- **Contexto**:
+  - Los sábados el usuario apuesta prepartido en la Superliga Masculina de voleibol (SM1) en Winamax y 1xBet. Las casas publican la jornada sin hora fija y él entraba una y otra vez para ver si ya estaban los partidos.
+  - Quiere que Alfred lo revise solo y le avise por Telegram en cuanto haya **cuota de ganador**, desde 18 horas antes del primer partido de la jornada: cada hora y, en las últimas 6 horas, cada 15 minutos. Una vez que salen, nada más hasta la semana siguiente.
+  - Restricciones del usuario: Alfred solo avisa (nunca apuesta, deposita, inicia sesión ni maneja credenciales), sin saltarse protecciones anti-bot, CAPTCHAs o límites, y sin servicios de pago sin su permiso.
+  - Comprobado el 15/11/2026 con peticiones normales, sin sesión:
+    - Winamax responde 403 de CloudFront a todo cliente que no sea un navegador, incluido su `robots.txt` y el endpoint de datos de su web.
+    - 1xBet redirige a 1xbet.es, donde el feed JSON de su web y sus páginas exigen el desafío de Cloudflare.
+    - Las casas con el API público de Kambi (LeoVegas, Paf) no tienen voleibol español.
+    - OddsPapi tiene la SM1 (torneo 1480), con `winamax.es` y `1xbet`, en su plan gratuito. Su histórico muestra que en la J4 y la J5 de 2026/27 las cuotas aparecieron el sábado entre 3 y 5 horas antes del primer partido. En la J5 no tenía 1xBet.
+- **Decisión**:
+  - Un vigilante **sin LLM** en el motor proactivo (`run_sm1_odds_watch`, `proactivity/sm1_odds.py`).
+  - El calendario sale del API público de la RFEVB (jornada actual y próxima, sin clave), el mismo que usa el informe SM1 de los viernes. La ventana empieza 18 horas antes del primer partido y termina cuando empieza.
+  - Las cuotas salen de OddsPapi (`odds-by-tournaments`, una petición por casa), con la cuenta gratuita que el usuario creó (250 peticiones al mes). Antes de cada revisión se consulta la cuota restante en `/v4/account`, que no gasta peticiones.
+  - «Han salido» quiere decir que algún partido de la jornada tiene las dos cuotas del mercado ganador. Se avisa una vez por casa y jornada, con las cuotas y el enlace, y esa casa no se vuelve a consultar hasta la jornada siguiente.
+  - No revisa en horario de silencio. Avisa una vez por jornada si se acaba la cuota o la clave deja de valer.
+- **Alternativas descartadas**:
+  - Leer las webs de Winamax o 1xBet, o sus endpoints JSON: solo se puede saltándose su protección anti-bots.
+  - Un navegador automatizado: lo mismo, y además pesado.
+  - Usar una casa de Kambi como referencia: no tiene la SM1, y la hora de otra casa no dice nada de las del usuario.
+  - The Odds API: solo tiene Winamax Francia y no consta que cubra voleibol.
+  - odds-api.io: ha dejado de dar claves gratuitas y el plan de pago empieza en 49 £ al mes.
+  - Revisar cada 15 minutos desde 24 horas antes: en el peor caso pasa de las 250 peticiones del plan gratuito.
+- **Consecuencias**:
+  - Dos destinos de red nuevos, solo de lectura: la RFEVB (sin clave ni datos del usuario) y OddsPapi (con la clave en la URL). Por eso `httpx` se queda en `WARNING` y los errores solo registran su tipo.
+  - El aviso depende de cuándo recoge OddsPapi las cuotas, y de que siga cubriendo esas casas y la SM1.
+  - Una jornada en la que ninguna casa publique gasta 36 revisiones por casa. Con dos casas, unas 300 peticiones al mes en el peor caso: al acabarse la cuota, se avisa y no hay más revisiones hasta el día 1.
+  - El grupo de la RFEVB cambia cada temporada (`SM1_RFEVB_GROUP_ID`).
+

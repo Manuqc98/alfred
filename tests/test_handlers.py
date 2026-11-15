@@ -7,6 +7,7 @@ import pytest
 from telegram.constants import ParseMode
 
 from alfred.gateway.handlers import (
+    describe_health_age,
     format_uptime,
     ping_command,
     start_command,
@@ -79,6 +80,47 @@ async def test_status_command():
     assert "Obsidian" in args[0]
     assert "PC:" not in args[0]  # Sin motor proactivo no hay vigilante del PC
     assert kwargs.get("parse_mode") == ParseMode.HTML
+
+
+def test_describe_health_age():
+    now = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
+
+    assert describe_health_age(None, now) == "⏳ Sin datos todavía"
+    assert describe_health_age("basura", now) == "⏳ Sin datos todavía"
+    assert describe_health_age("2026-11-14T11:35:00+00:00", now) == (
+        "✅ Últimos datos del reloj hace 25 min"
+    )
+    assert describe_health_age("2026-11-14T04:00:00+00:00", now) == (
+        "✅ Últimos datos del reloj hace 8 h"
+    )
+    # Más de 36 h sin datos: algo falla en el móvil o en la red
+    assert describe_health_age("2026-11-12T12:00:00+00:00", now) == (
+        "⚠️ Últimos datos del reloj hace 2 días"
+    )
+
+
+@pytest.mark.asyncio
+async def test_status_command_shows_health_line_only_with_the_receiver(tmp_path):
+    from alfred.health.store import HEALTH_STATE_KEY
+    from alfred.memory.db import init_db, set_state
+
+    db_path = tmp_path / "t.db"
+    await init_db(db_path)
+    update = MagicMock()
+    update.message.reply_text = AsyncMock()
+    context = MagicMock()
+    context.bot_data = {"db_path": db_path, "health_receiver": None}
+
+    await status_command(update, context)
+    assert "Salud:" not in update.message.reply_text.call_args[0][0]
+
+    context.bot_data["health_receiver"] = MagicMock()
+    await set_state(db_path, HEALTH_STATE_KEY, datetime.now(timezone.utc).isoformat())
+    await status_command(update, context)
+    assert (
+        "• <b>Salud:</b> ✅ Últimos datos del reloj hace 0 min"
+        in (update.message.reply_text.call_args[0][0])
+    )
 
 
 @pytest.mark.asyncio

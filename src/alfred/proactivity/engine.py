@@ -1,12 +1,14 @@
 """Motor de Proactividad y Tareas Autónomas en segundo plano con APScheduler."""
 
+import asyncio
 import json
 import logging
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
+import httpx
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -29,6 +31,7 @@ from alfred.gateway.formatting import (
     split_long_message,
     strip_html_tags,
 )
+from alfred.health.summary import night_summary, week_summary
 from alfred.llm.errors import describe_llm_error, is_billing_error
 from alfred.memory.db import get_state, set_state
 from alfred.memory.longterm import LongTermMemory
@@ -40,7 +43,7 @@ from alfred.memory.schedules import (
     set_job_enabled,
     system_job_exists,
 )
-from alfred.proactivity.briefing_data import fetch_forecast, format_forecast, pvpc_summary
+from alfred.proactivity.briefing_data import fetch_forecast, format_forecast
 from alfred.proactivity.due_dates import (
     DONE,
     describe_due,
@@ -59,7 +62,18 @@ from alfred.proactivity.prompts import (
     HEARTBEAT_PROMPT,
     HEVY_WEEKLY_PROMPT,
     MORNING_BRIEFING_PROMPT,
+    WEEKLY_REVIEW_HEALTH,
     WEEKLY_REVIEW_PROMPT,
+)
+from alfred.proactivity.sm1_odds import HTTP_TIMEOUT_SECONDS as SM1_ODDS_TIMEOUT
+from alfred.proactivity.sm1_odds import TICK_MINUTES as SM1_ODDS_TICK_MINUTES
+from alfred.proactivity.sm1_odds import check_sm1_odds, mark_sent
+from alfred.proactivity.sm1_odds import is_enabled as sm1_odds_enabled
+from alfred.proactivity.termo_showers import (
+    briefing_note,
+    first_matching_event,
+    parse_keywords,
+    showers_to_skip,
 )
 from alfred.system.pc_watch import advance_state, collect_problems, load_pc_watch_config
 
@@ -120,9 +134,7 @@ BRIEFING_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
 ]
 BRIEFING_TOOLS = HEARTBEAT_TOOLS
 BRIEFING_INBOX_NOTES = 20
-# Datos de casa y de Tradeando para el briefing: se añaden solo si su servidor MCP está conectado
-TERMO_PLAN_TOOL = "termo_plan"
-PVPC_TOOL = "pvpc_precios"
+# Datos de Tradeando para el briefing: se añaden solo si su servidor MCP está conectado
 TRADEANDO_TODAY_TOOL = "tradeando_today"
 TRADEANDO_SESSION_NOTE = (
     "Tradeando: hoy es día laborable, así que hay sesión de mercado salvo festivo en EE. UU."
@@ -136,6 +148,15 @@ TERMO_STATUS_TOOL = "termo_estado"
 # En la primera revisión (sin último id guardado) no se reenvían alertas más antiguas
 TERMO_FIRST_RUN_MAX_AGE = timedelta(hours=24)
 
+# Duchas tras un vóley o gimnasio del calendario (ADR-020): se revisa antes del briefing y otra
+# vez antes del mediodía, cuando empieza a calentar para la ducha de la noche. Solo se omite una
+# vez al día, así que si el usuario la recupera, no se vuelve a quitar
+TERMO_SHOWERS_HOURS = "7,11"
+TERMO_SHOWERS_MINUTE = 45
+TERMO_PLAN_TOOL = "termo_plan"
+TERMO_SHOWER_TOOL = "termo_ducha"
+TERMO_SKIP_STATE = "termo_skipped_showers"
+
 # Vigilante del bot de alertas de Tradeando (tradeando-bot): sin LLM. Su servidor MCP decide si
 # el bot debería estar en marcha (días laborables, en sesión) y marca `health.alert` si no arrancó,
 # se cayó o se quedó sin datos
@@ -148,6 +169,12 @@ DUE_DATES_STATE_KEY = "due_dates_notified"
 # Vigilante del PC (config/pc_watch.yaml): sin LLM. Estado: incidencias vistas una vez
 # (`pending`) y ya avisadas (`active`), cada una con su título
 PC_WATCH_STATE_KEY = "pc_watch_state"
+
+# Cuotas de la SM1 (ADR-021): sin LLM. Estado: calendario de la RFEVB, jornada vigilada, casas
+# ya avisadas, última revisión, nombres de los partidos y último problema avisado
+SM1_ODDS_STATE_KEY = "sm1_odds_watch"
+# Tope de una revisión completa, además del timeout de cada petición
+SM1_ODDS_DEADLINE_SECONDS = 120
 
 
 def is_quiet_time(now: datetime, start: str, end: str) -> bool:
@@ -229,6 +256,18 @@ class ProactivityEngine:
                 replace_existing=True,
             )
 
+        if parse_keywords(self.settings.termo_skip_shower_keywords):
+            self.scheduler.add_job(
+                self.run_termo_showers,
+                trigger=CronTrigger(
+                    hour=TERMO_SHOWERS_HOURS, minute=TERMO_SHOWERS_MINUTE, timezone=self.tz
+                ),
+                id="termo_showers",
+                name="Duchas del termo",
+                coalesce=True,
+                replace_existing=True,
+            )
+
         if self.settings.tradeando_watch_interval_minutes > 0:
             self.scheduler.add_job(
                 self.run_tradeando_watch,
@@ -261,6 +300,16 @@ class ProactivityEngine:
                 ),
                 id="pc_watch",
                 name="Vigilante del PC",
+                coalesce=True,
+                replace_existing=True,
+            )
+
+        if sm1_odds_enabled(self.settings):
+            self.scheduler.add_job(
+                self.run_sm1_odds_watch,
+                trigger=IntervalTrigger(minutes=SM1_ODDS_TICK_MINUTES, timezone=self.tz),
+                id="sm1_odds_watch",
+                name="Cuotas de la SM1",
                 coalesce=True,
                 replace_existing=True,
             )
@@ -415,6 +464,10 @@ class ProactivityEngine:
                     await orchestrator.record_proactive_message(
                         str(user_id), job.title, strip_html_tags(text)
                     )
+            elif job.system_key == "weekly_review":
+                text = await self.generate_weekly_review(str(user_id), title=job.title)
+                if text:
+                    await self._send_proactive_message(chat_id=user_id, text=text)
             elif job.system_key == "morning_briefing":
                 # El prompt guardado en la fila es el de la siembra: el actual vive en el código
                 text = await self.generate_morning_briefing(str(user_id), title=job.title)
@@ -573,9 +626,12 @@ class ProactivityEngine:
         forecast = await self._forecast_text(now)
         if forecast:
             blocks.append(orchestrator.external_block("open_meteo", forecast))
-        prices = await self._pvpc_text(now, available)
-        if prices:
-            blocks.append(orchestrator.external_block(PVPC_TOOL, prices))
+        shower_note = briefing_note(await get_state(self.db_path, TERMO_SKIP_STATE), now.date())
+        if shower_note:
+            blocks.append(shower_note)
+        health = await self._health_block(night_summary, now.date())
+        if health:
+            blocks.append(health)
         if TRADEANDO_TODAY_TOOL in available and now.weekday() < 5:
             blocks.append(TRADEANDO_SESSION_NOTE)
         return await orchestrator.run_background_task(
@@ -596,13 +652,38 @@ class ProactivityEngine:
     def _briefing_sources(
         now: datetime, available: FrozenSet[str]
     ) -> List[Tuple[str, Dict[str, Any]]]:
-        """Fuentes fijas más el plan del termo y la sesión de ayer de Tradeando, si están conectados."""
-        today = now.date()
-        yesterday = today - timedelta(days=1)
-        extra: List[Tuple[str, Dict[str, Any]]] = [(TERMO_PLAN_TOOL, {"fecha": today.isoformat()})]
-        if yesterday.weekday() < 5:
-            extra.append((TRADEANDO_TODAY_TOOL, {"fecha": yesterday.isoformat()}))
-        return BRIEFING_SOURCES + [call for call in extra if call[0] in available]
+        """Fuentes fijas más la sesión de ayer de Tradeando, si está conectado y fue laborable."""
+        yesterday = now.date() - timedelta(days=1)
+        if yesterday.weekday() < 5 and TRADEANDO_TODAY_TOOL in available:
+            return BRIEFING_SOURCES + [(TRADEANDO_TODAY_TOOL, {"fecha": yesterday.isoformat()})]
+        return list(BRIEFING_SOURCES)
+
+    async def generate_weekly_review(
+        self, deliver_session_id: Optional[str], title: str = "Revisión Semanal"
+    ) -> Optional[str]:
+        """Revisión del domingo con los datos del reloj de la semana ya resumidos."""
+        orchestrator, _, tone = self._context()
+        if not orchestrator:
+            return None
+        prompt = WEEKLY_REVIEW_PROMPT
+        health = await self._health_block(week_summary, datetime.now(self.tz).date())
+        if health:
+            prompt += WEEKLY_REVIEW_HEALTH.format(data=health)
+        return await orchestrator.run_background_task(
+            prompt, tone=tone, deliver_session_id=deliver_session_id, title=title
+        )
+
+    async def _health_block(
+        self, summary: Callable[[Path, date, ZoneInfo], Awaitable[Optional[str]]], day: date
+    ) -> Optional[str]:
+        """Resumen del reloj enmascarado y encapsulado, o None si no hay datos."""
+        orchestrator = self.app.bot_data.get("orchestrator")
+        try:
+            text = await summary(self.db_path, day, self.tz)
+        except Exception as err:
+            logger.warning("Salud: resumen no disponible (%s).", type(err).__name__)
+            return None
+        return orchestrator.external_block("salud", text) if text and orchestrator else None
 
     async def _forecast_text(self, now: datetime) -> Optional[str]:
         """Previsión de hoy y mañana (Open-Meteo), o None si no hay coordenadas o falla."""
@@ -616,19 +697,6 @@ class ProactivityEngine:
             # Solo el tipo: el mensaje de httpx lleva la URL, con las coordenadas
             logger.warning("Briefing: previsión del tiempo no disponible (%s).", type(err).__name__)
             return None
-
-    async def _pvpc_text(self, now: datetime, available: FrozenSet[str]) -> Optional[str]:
-        """Precio de la luz de hoy, resumido en código (horas baratas y caras)."""
-        mcp_manager = self.app.bot_data.get("mcp_manager")
-        if not mcp_manager or PVPC_TOOL not in available:
-            return None
-        today = now.date()
-        try:
-            raw = await mcp_manager.call_tool(PVPC_TOOL, {"fecha": today.isoformat()})
-        except Exception as err:
-            logger.warning("Briefing: precios de la luz no disponibles (%s).", err)
-            return None
-        return pvpc_summary(raw, today)
 
     def _in_unsolicited_window(self, now: datetime) -> bool:
         """Horario en el que se permiten avisos no solicitados (heartbeat, Hevy)."""
@@ -675,6 +743,67 @@ class ProactivityEngine:
         recent = (recent + [f"{now:%d/%m %H:%M} {text[:200]}"])[-3:]
         await set_state(self.db_path, "heartbeat_recent", json.dumps(recent, ensure_ascii=False))
         return text
+
+    async def run_termo_showers(self, now: Optional[datetime] = None) -> List[str]:
+        """Con un vóley o gimnasio hoy, omite en el termo todas las duchas menos la de la mañana.
+
+        Sin LLM (ADR-020).
+
+        Devuelve las horas omitidas. Ante cualquier fallo no omite nada: el termo calienta como
+        siempre, que es lo seguro.
+        """
+        mcp_manager = self.app.bot_data.get("mcp_manager")
+        keywords = parse_keywords(self.settings.termo_skip_shower_keywords)
+        if not mcp_manager or not keywords or self._is_sleeping():
+            return []
+        needed = {"gcal_list_events", TERMO_PLAN_TOOL, TERMO_SHOWER_TOOL}
+        if not needed <= {tool.name for tool in mcp_manager.get_tools()}:
+            return []
+        now = now or datetime.now(self.tz)
+        today = now.date()
+        state = await get_state(self.db_path, TERMO_SKIP_STATE)
+        if state and json.loads(state).get("date") == today.isoformat():
+            return []
+        try:
+            events = await mcp_manager.call_tool(
+                "gcal_list_events", {"days_ahead": 0, "days_behind": 0}
+            )
+            found = first_matching_event(events, today, self.tz, keywords)
+            if not found:
+                return []
+            start, keyword = found
+            plan = await mcp_manager.call_tool(TERMO_PLAN_TOOL, {"fecha": today.isoformat()})
+            hours = [h for h in showers_to_skip(plan, today) if h > f"{now:%H:%M}"]
+            skipped = []
+            for hour in hours:
+                raw = await mcp_manager.call_tool(
+                    TERMO_SHOWER_TOOL, {"fecha": today.isoformat(), "hora": hour, "omitir": True}
+                )
+                result = json.loads(raw)
+                if not isinstance(result, dict) or not result.get("omitida"):
+                    raise ValueError("el termo no confirmó la ducha omitida")
+                skipped.append(hour)
+        except Exception as err:
+            # Solo el tipo: los mensajes pueden llevar títulos del calendario u horas de la casa
+            logger.warning("Duchas del termo: no se ha podido revisar (%s).", type(err).__name__)
+            return []
+        if skipped:
+            await set_state(
+                self.db_path,
+                TERMO_SKIP_STATE,
+                json.dumps(
+                    {
+                        "date": today.isoformat(),
+                        "showers": skipped,
+                        "event": f"{start:%H:%M}",
+                        "keyword": keyword,
+                    }
+                ),
+            )
+            logger.info(
+                "Duchas del termo: %d omitida(s) por un evento del calendario.", len(skipped)
+            )
+        return skipped
 
     async def run_termo_watch(self) -> Optional[str]:
         """Reenvía sin LLM las alertas nuevas del termo y avisa si su demonio no responde.
@@ -930,6 +1059,60 @@ class ProactivityEngine:
             return []
         return sorted((state.get("active") or {}).values())
 
+    async def run_sm1_odds_watch(
+        self,
+        now: Optional[datetime] = None,
+        transport: Optional[httpx.AsyncBaseTransport] = None,
+    ) -> List[str]:
+        """Avisa sin LLM cuando las casas publican las cuotas de la SM1 (ADR-021).
+
+        Revisa solo en la ventana previa al primer partido de la jornada y fuera del horario de
+        silencio. Avisa una vez por casa y jornada, y esa casa no se vuelve a consultar hasta la
+        jornada siguiente. Se entrega también en hibernación: es un aviso que el usuario pidió.
+        """
+        orchestrator, user_id, _ = self._context()
+        if not user_id or not sm1_odds_enabled(self.settings):
+            return []
+        now = now or datetime.now(self.tz)
+        if not self._in_unsolicited_window(now):
+            return []
+        stored = await get_state(self.db_path, SM1_ODDS_STATE_KEY) or ""
+        try:
+            state = json.loads(stored or "{}")
+        except ValueError:
+            state = {}
+        try:
+            async with httpx.AsyncClient(timeout=SM1_ODDS_TIMEOUT, transport=transport) as client:
+                # Un servidor que responde gota a gota no debe dejar el job colgado
+                alerts = await asyncio.wait_for(
+                    check_sm1_odds(state, now, self.settings, client), SM1_ODDS_DEADLINE_SECONDS
+                )
+        except Exception as err:
+            # Solo el tipo: un error de httpx lleva la URL, con la clave de OddsPapi
+            logger.warning("Cuotas de la SM1: no se pudo revisar (%s).", type(err).__name__)
+            alerts = []
+
+        sent: List[str] = []
+        for alert in alerts:
+            try:
+                await self._send_html(user_id, alert.text)
+            except Exception as err:
+                logger.warning(
+                    "Cuotas de la SM1: no se pudo enviar el aviso (%s).", type(err).__name__
+                )
+                continue
+            # Solo tras enviarlo: si Telegram falla, la casa se vuelve a consultar
+            mark_sent(state, alert, now)
+            if orchestrator:
+                await orchestrator.record_proactive_message(
+                    str(user_id), "Cuotas de la SM1", strip_html_tags(alert.text)
+                )
+            sent.append(alert.text)
+        new_value = json.dumps(state, ensure_ascii=False, sort_keys=True)
+        if new_value != stored:
+            await set_state(self.db_path, SM1_ODDS_STATE_KEY, new_value)
+        return sent
+
     async def _send_watch_alert(
         self,
         user_id: int,
@@ -988,6 +1171,7 @@ class ProactivityEngine:
                 HEVY_WEEKLY_PROMPT.format(
                     monday=f"{monday:%d/%m/%Y}",
                     data=data or "(sin datos)",
+                    health=await self._health_block(week_summary, today) or "(sin datos del reloj)",
                 ),
                 tone=tone,
                 title="Revisión semanal de Hevy",

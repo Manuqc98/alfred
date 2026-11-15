@@ -44,6 +44,22 @@ def test_morning_briefing_includes_unread_email():
     assert "gmail_list_unread" in MORNING_BRIEFING_PROMPT
 
 
+def test_morning_briefing_filters_email_and_puts_tasks_in_the_agenda():
+    from alfred.proactivity.prompts import MORNING_BRIEFING_PROMPT
+
+    assert "Correos: solo los importantes" in MORNING_BRIEFING_PROMPT
+    assert "en el mismo bloque, las tareas que vencen hoy" in MORNING_BRIEFING_PROMPT
+    assert "No des el precio de la luz ni el horario del termo" in MORNING_BRIEFING_PROMPT
+    assert "no listes sus cifras" in MORNING_BRIEFING_PROMPT
+
+
+def test_system_prompt_uses_watch_data_and_restores_termo_showers():
+    prompt = build_system_prompt()
+
+    assert "consulta `health_summary`" in prompt
+    assert "recupérala con `termo_ducha` (`omitir=false`)" in prompt
+
+
 def test_system_prompt_is_stable_and_time_goes_in_a_note():
     """Sin hora en el system prompt, Gemini puede reutilizarlo desde su caché."""
     from datetime import datetime

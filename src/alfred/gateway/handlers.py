@@ -30,10 +30,11 @@ from alfred.gateway.formatting import (
     split_long_message,
     strip_html_tags,
 )
+from alfred.health.store import HEALTH_STATE_KEY
 from alfred.llm.errors import describe_llm_error
 from alfred.llm.types import Attachment
 from alfred.mcp.client import OBSIDIAN_SERVER
-from alfred.memory.db import clear_history, set_state
+from alfred.memory.db import clear_history, get_state, set_state
 from alfred.security.permissions import PermissionLevel
 from alfred.system.obsidian import is_obsidian_running, start_obsidian
 
@@ -92,6 +93,25 @@ _PROGRESS_LABELS = [
     ("web_browse", "🌐 Leyendo la página web…"),
     ("convert_to_markdown", "📄 Convirtiendo documento…"),
 ]
+
+
+def describe_health_age(received_at: Optional[str], now: Optional[datetime] = None) -> str:
+    """Antigüedad de los últimos datos del reloj para /status."""
+    if not received_at:
+        return "⏳ Sin datos todavía"
+    try:
+        moment = datetime.fromisoformat(received_at)
+    except ValueError:
+        return "⏳ Sin datos todavía"
+    minutes = int(((now or datetime.now(timezone.utc)) - moment).total_seconds() // 60)
+    if minutes < 60:
+        age = f"{max(minutes, 0)} min"
+    elif minutes < 48 * 60:
+        age = f"{minutes // 60} h"
+    else:
+        age = f"{minutes // 1440} días"
+    icon = "✅" if minutes < 36 * 60 else "⚠️"
+    return f"{icon} Últimos datos del reloj hace {age}"
 
 
 def format_uptime(seconds: float) -> str:
@@ -377,6 +397,12 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         pc_status = "⚠️ " + escape_html("; ".join(incidents)) if incidents else "✅ Sin incidencias"
         pc_line = f"\n• <b>PC:</b> {pc_status}"
 
+    # Datos del reloj: solo con el receptor de salud activo
+    health_line = ""
+    if context.bot_data.get("health_receiver") and context.bot_data.get("db_path"):
+        received_at = await get_state(context.bot_data["db_path"], HEALTH_STATE_KEY)
+        health_line = f"\n• <b>Salud:</b> {describe_health_age(received_at)}"
+
     status_text = (
         "📊 <b>Estado del Sistema — Alfred</b>\n\n"
         f"• <b>Modo operativo:</b> <code>{mode_str}</code>\n"
@@ -389,6 +415,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"• <b>Modo de conexión:</b> Long Polling (Seguro)\n"
         f"• <b>Próxima tarea:</b> <code>{next_task_str}</code>"
         f"{pc_line}"
+        f"{health_line}"
     )
 
     reply_markup = None

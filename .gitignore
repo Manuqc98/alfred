@@ -69,3 +69,11 @@ bin/
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+
+# App Android «Alfred Salud»: compilación, SDK local, secretos y firma
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/local-secrets.properties
+*.jks
+*.keystore

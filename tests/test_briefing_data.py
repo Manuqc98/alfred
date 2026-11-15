@@ -1,6 +1,5 @@
-"""Tests de los datos del briefing preparados en código: previsión del tiempo y precio de la luz."""
+"""Tests de los datos del briefing preparados en código: la previsión del tiempo."""
 
-import json
 from datetime import date
 
 import httpx
@@ -10,7 +9,6 @@ from alfred.proactivity.briefing_data import (
     OPEN_METEO_URL,
     fetch_forecast,
     format_forecast,
-    pvpc_summary,
 )
 
 TODAY = date(2026, 11, 13)
@@ -89,65 +87,3 @@ async def test_fetch_forecast_rounds_coordinates_and_rejects_bad_answers():
             "Europe/Madrid",
             transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"error": True})),
         )
-
-
-def _pvpc(prices, step_minutes=60, **day):
-    items = []
-    for index, price in enumerate(prices):
-        minutes = index * step_minutes
-        items.append(
-            {
-                "inicio": f"2026-11-13T{minutes // 60:02d}:{minutes % 60:02d}:00+01:00",
-                "eur_kwh": price,
-            }
-        )
-    return json.dumps(
-        {
-            "dias": [
-                {"fecha": "2026-11-13", "publicados": True, "precios": items, **day},
-                {"fecha": "2026-11-14", "publicados": False},
-            ]
-        }
-    )
-
-
-def test_pvpc_summary_reports_cheap_and_expensive_hours_with_exact_figures():
-    prices = [0.20] * 24
-    for hour, price in ((2, 0.10), (3, 0.11), (4, 0.12), (5, 0.13), (14, 0.14), (15, 0.15)):
-        prices[hour] = price
-    for hour, price in ((19, 0.40), (20, 0.41), (21, 0.39), (9, 0.35)):
-        prices[hour] = price
-
-    summary = pvpc_summary(_pvpc(prices, media_eur_kwh=0.2242), TODAY)
-
-    assert summary.splitlines() == [
-        "Precio de la luz (PVPC) del 13/11: media 0,224 €/kWh.",
-        "Horas más baratas: 2–6 h, 14–16 h (0,100–0,150 €/kWh).",
-        "Horas más caras: 9–10 h, 19–22 h (0,350–0,410 €/kWh).",
-    ]
-
-
-def test_pvpc_summary_averages_quarter_hours():
-    quarters = [0.20] * 96
-    quarters[8:12] = [0.10, 0.10, 0.12, 0.12]  # 02:00–03:00 → media 0,11
-
-    summary = pvpc_summary(_pvpc(quarters, step_minutes=15), TODAY)
-
-    assert "media 0,196 €/kWh" in summary
-    assert "0,110–0,200 €/kWh" in summary
-
-
-def test_pvpc_summary_handles_unpublished_days_and_unexpected_output():
-    raw = _pvpc([0.2] * 24)
-
-    assert pvpc_summary(raw, date(2026, 11, 14)) == (
-        "Los precios del 14/11 todavía no están publicados."
-    )
-    # Día ausente, texto de error o JSON con otra forma: se entrega lo que haya, recortado
-    assert pvpc_summary(raw, date(2026, 11, 20)) == raw
-    assert pvpc_summary("Error: el demonio no responde", TODAY) == "Error: el demonio no responde"
-    assert pvpc_summary('{"dias": [{"fecha": "2026-11-13", "precios": []}]}', TODAY).startswith(
-        '{"dias"'
-    )
-    assert len(pvpc_summary("x" * 5000, TODAY)) == 1500
-    assert pvpc_summary("", TODAY) == "(sin datos)"

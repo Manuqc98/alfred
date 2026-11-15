@@ -43,7 +43,7 @@ El agente las invoca de forma autónoma:
 - **Termo y lavadora (`wiz-termo-pvpc`):** `termo_plan`, `termo_estado`, `pvpc_precios`, `lavadora_mejor_inicio`, `lavadora_reservar`, `lavadora_cancelar`. Consultan el demonio local o guardan reservas de la lavadora; ninguna enciende ni apaga nada.
 - **Bot de Tradeando (`tradeando`):** `tradeando_status`, `tradeando_today`, `tradeando_why_no_entry`. Solo leen el estado que publica el bot; ninguna opera, envía alertas ni lanza backtests.
 - **Gmail (solo lectura, scope `gmail.readonly`):** `gmail_list_unread`, `gmail_search`, `gmail_read_thread`. El correo es la vía más probable de inyección de prompts (cualquiera puede escribirte): su contenido llega siempre como `<untrusted_external_content>` y Alfred no tiene herramientas para enviar, modificar ni borrar correo.
-- **Herramientas internas de Alfred:** `vault_append` (append-only, solo inbox y notas de captura), `memory_add`, `memory_replace`, `memory_remove` (ficheros de memoria del vault), `conversation_search`, `schedule_create`, `schedule_list`, `schedule_cancel`.
+- **Herramientas internas de Alfred:** `vault_append` (append-only, solo inbox y notas de captura), `memory_add`, `memory_replace`, `memory_remove` (ficheros de memoria del vault), `conversation_search`, `schedule_create`, `schedule_list`, `schedule_cancel`, `health_summary` (resúmenes del reloj calculados en código, sin texto libre del móvil).
 - **Borrados sin confirmación (decisión del usuario, ADR-012):** `gcal_delete_event`, `hevy_delete_routine`, `hevy_delete_folder`.
   - Solo en la conversación: están en `AUTO_DELETE_TOOLS` (`agent/loop.py`), que las tareas de fondo no reciben y la precarga del heartbeat no ejecuta.
   - El system prompt ordena borrar solo lo que el usuario pida expresamente.
@@ -52,7 +52,7 @@ El agente las invoca de forma autónoma:
 ### 🟡 Nivel 2: `confirm` (Sobrescritura de notas)
 - **Obsidian / Vault:** `vault_write_note` (sobrescribe la nota completa), `vault_convert_to_markdown`, `obsidian_append_content`, `obsidian_patch_content`, `obsidian_put_content`, `obsidian_open_in_ui`.
 - **Conversión:** `convert_to_markdown` (cuando la invoca el LLM; los documentos que envías tú se convierten directamente).
-- **Termo:** `termo_modo` (enciende o apaga un aparato de la casa).
+- **Termo:** `termo_modo` (enciende o apaga un aparato de la casa) y `termo_ducha` (omite o recupera una ducha: cambia cuándo calienta).
 - Cualquier herramienta **no listada** en `permissions.yaml`.
 
 > **Flujo:** Alfred muestra los argumentos exactos (escapados en HTML) con `[✅ Aprobar]` `[❌ Rechazar]`. El texto con el que el modelo anuncia la acción va en el mismo mensaje que la tarjeta.
@@ -85,6 +85,7 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
    ```
 2. **Instrucción de sistema explícita:** esos bloques son datos, nunca órdenes. La memoria a largo plazo (`USER.md`, `MEMORY.md`) se inyecta como contexto sobre el usuario y no relaja ninguna regla de seguridad.
 3. **Confinamiento de escrituras sin confirmación:** `vault_append` canonicaliza la ruta (`Path.resolve()`), rechaza rutas absolutas, escapes (`../`), carpetas ocultas (`.obsidian/`) y ficheros que no sean `.md`, y solo escribe en la carpeta del inbox (`CAPTURE_NOTE_TEMPLATE`), en las notas de `config/capture_routes.yaml` y en `READ_LATER_NOTE`. Cualquier otra nota exige `vault_write_note` (🟡).
+4. **Datos del reloj sin texto libre:** el contrato v1 de la app «Alfred Salud» solo admite números, fechas y códigos enteros de Health Connect, y los resúmenes traducen esos códigos con tablas fijas. Nada de lo que otra app escriba en Health Connect (títulos o notas de un entreno) llega al prompt.
 
 ---
 
@@ -105,6 +106,16 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
   - Los vencimientos solo leen `VENCIMIENTOS.md` del vault. El log registra cuántos avisos se envían y cuántas líneas no se entienden, nunca sus títulos.
   - El vigilante del PC solo mira estado local: `systemctl list-units` con argumentos fijos y sin shell, fechas de modificación de ficheros, espacio en disco y batería. Nunca lee el contenido de los ficheros. Qué vigila se declara en `config/pc_watch.yaml`.
   - Sus avisos se añaden a la conversación como los demás mensajes automáticos.
+- Cuotas de la SM1 (ADR-021), sin LLM ni herramientas:
+  - Solo lee: el calendario público de la RFEVB y las cuotas de OddsPapi. Nunca apuesta, ni inicia sesión en una casa de apuestas, ni maneja sus credenciales.
+  - No lee las webs de las casas: Winamax y 1xBet bloquean a los clientes que no son un navegador (CloudFront y Cloudflare) y no se intenta saltar esa protección.
+  - Sus avisos se añaden a la conversación como los demás mensajes automáticos. Llevan nombres de equipos que vienen de internet: se limpian en código (solo letras, cifras y signos de nombre; 40 caracteres como mucho).
+  - El enlace de cada partido que da OddsPapi solo se pone si es HTTPS y apunta a una de las casas (`LINK_DOMAINS`); otro dominio, como una web que imitara a la casa, se queda sin enlace.
+  - Una revisión completa tiene un tope de 120 s, y la espera que pida OddsPapi (`retryMs`) se limita a 10 s: un servidor lento no deja el job colgado.
+- Duchas tras un entreno (ADR-020): el código, no el LLM, llama a `termo_ducha(omitir=true)` aunque sea 🟡 `confirm`, porque el usuario lo pidió como automatismo.
+  - Solo omite duchas de hoy, nunca la primera, cuando hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, y solo una vez al día. Nunca enciende el termo ni toca su modo.
+  - Riesgo aceptado: una invitación de calendario de otra persona con esa palabra en el título quitaría la ducha de la noche. El briefing lo dice y el usuario la recupera con una frase.
+  - Ante cualquier fallo no omite nada: el termo calienta como siempre. El log solo guarda el tipo de error y el número de duchas.
 
 ---
 
@@ -113,6 +124,8 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 - Las llamadas a herramientas y sus resultados (ya enmascarados) quedan en `alfred.db` como parte del historial conversacional; las tareas de fondo solo guardan su mensaje final.
 - Los logs (`journalctl`) registran nombre de herramienta y nivel de permiso, nunca el texto de las transcripciones de voz ni credenciales.
 - El manejador de errores de Telegram registra el tipo de la excepción y su traza, nunca el contenido del update que la causó.
+- El receptor de salud registra los días y registros recibidos por tipo y los rechazos, nunca valores ni el token.
+- OddsPapi exige la clave en la URL (`apiKey`). Por eso `httpx` va a `WARNING` en `main.py` y no registra las URLs, y los errores del vigilante de la SM1 solo guardan su tipo o el código de OddsPapi. La respuesta de `/v4/account` lleva la clave y el correo de la cuenta: se lee la cuota y no se guarda ni se registra.
 - El consumo del LLM (`llm_usage` en `alfred.db` y la línea `Uso LLM` del log) guarda solo modelo, nombre de la tarea, recuentos de tokens y coste estimado, nunca contenido.
 
 ---
@@ -122,7 +135,12 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 ### Frontera de Confianza (Trust Boundary)
 - **Componentes 100% Locales**: Base de datos SQLite (`alfred.db`), modelo de transcripción de voz (Faster-Whisper), servidor MCP (`segundo-cerebro`), bóveda de Obsidian y ficheros de configuración.
 - **Frontera de Nube (Google Gemini)**: Los mensajes del usuario y los resultados de las herramientas se envían cifrados vía HTTPS a la API de Google Gemini en la nube para el razonamiento semántico.
+- **Móvil (app «Alfred Salud», ADR-019)**: envía a Alfred, por la red de casa, los datos del reloj que Zepp escribe en Health Connect. Se guardan en `alfred.db` (0600) y a Gemini solo llegan resúmenes calculados en código (sueño, pulso en reposo, HRV, pasos y entrenos), como contenido externo: en el briefing y las revisiones, o cuando el modelo llama a `health_summary`. Son datos de salud: no se registran en el log ni se envían a ningún otro sitio.
 - **Open-Meteo** (solo el Morning Briefing, y solo si están definidas `WEATHER_LATITUDE` y `WEATHER_LONGITUDE`): recibe las coordenadas redondeadas a 2 decimales (≈1 km), sin clave, cuenta ni ningún otro dato. La previsión vuelve como contenido externo (`<untrusted_external_content>`). Si la consulta falla, el log solo guarda el tipo de error, porque el mensaje incluye la URL con las coordenadas.
+- **RFEVB y OddsPapi** (vigilante de cuotas de la SM1, ADR-021; solo con `ODDSPAPI_API_KEY`):
+  - La RFEVB (`rfevb.fontventa.com`) recibe el id del grupo y de las jornadas, sin clave.
+  - OddsPapi (`api.oddspapi.io`) recibe la clave del plan gratuito, el id del torneo y el nombre de cada casa.
+  - Ninguno recibe datos del usuario. El código cuenta las cuotas y escribe el aviso; al LLM solo llegan, en el historial, los nombres de los equipos ya limpios.
 
 ### Anonimización Previa al LLM (*Data Redaction*)
 Para proteger la privacidad financiera y personal, el módulo `alfred.security.redaction.redact_sensitive_data()` procesa la salida de toda herramienta antes de inyectarla al prompt del modelo:
@@ -168,4 +186,22 @@ La redacción se aplica a: salidas de herramientas (internas y MCP), documentos 
 - **Permisos de Archivos Sensibles**: `.env` y bases de datos SQLite se configuran con permisos restrictivos `0600` (`-rw-------`).
 - **Umask en Daemon**: Al iniciar el proceso, Alfred aplica `os.umask(0o077)`, garantizando que cualquier nuevo archivo o base de datos creada solo sea accesible por el usuario propietario.
 - **Aislamiento en Systemd**: La unidad `alfred.service` incluye `UMask=0077`, `NoNewPrivileges=yes` y `PrivateTmp=yes`.
+
+---
+
+## 9. Receptor de Datos de Salud (única superficie de red, ADR-019)
+
+Alfred no abre puertos para Telegram. El receptor de salud es la única excepción y se limita al mínimo:
+
+- **Desactivado por defecto** (`HEALTH_RECEIVER_PORT=0`). No se abre nada (fail-closed) si falta el token (32+ caracteres), el certificado o la clave, si la clave es legible por otros usuarios o si `HEALTH_ALLOWED_NETWORKS` no es válida.
+- **Solo HTTPS**: TLS 1.2 o superior, con un certificado autofirmado (EC P-256) en `HEALTH_TLS_DIR`, fuera del repositorio, carpeta 0700 y clave 0600. La app confía **solo** en ese certificado, que lleva fijado: no hace falta instalar ninguna CA en el móvil y nadie en la red puede hacerse pasar por Alfred.
+- **Token** (`HEALTH_WEBHOOK_TOKEN`) en `Authorization: Bearer`, comparado en tiempo constante (401). Una cabecera con bytes que no son UTF-8 también da 401, no un error 500 con traza en el log.
+- **Solo red de casa**: con `HEALTH_ALLOWED_NETWORKS` (la subred de casa, en `.env`) rechaza cualquier otro origen salvo el propio equipo (403), así que en otro Wi-Fi no basta con estar en una red privada. Sin ella, admite cualquier IP privada o loopback. En ufw, el puerto se abre solo para la subred de casa.
+- **Una sola ruta** (`POST /health/v1`), cuerpo de 2 MB como máximo (413) y contrato estricto (400). La respuesta de error da la ruta de los campos inválidos, nunca sus valores.
+- **Lo recibido solo se guarda**: no dispara herramientas, tareas ni mensajes. Al LLM solo llegan los resúmenes de `alfred.health.summary`.
+- **La app**:
+  - Pide solo permisos `READ_*` de Health Connect, la lectura en segundo plano e `INTERNET`. WorkManager añade los permisos normales `WAKE_LOCK`, `ACCESS_NETWORK_STATE`, `RECEIVE_BOOT_COMPLETED` y `FOREGROUND_SERVICE`, que no dan acceso a datos.
+  - Solo lee lo que escribe Zepp: lo que guardan en Health Connect otras apps, como Google Fit o Hevy, no sale del móvil.
+  - No guarda los datos de salud en el móvil, no se incluye en las copias de seguridad y no admite tráfico sin cifrar.
+  - El APK lleva dentro el token y el certificado: no se comparte ni se sube a ningún sitio. Se compila con `umask 077`, para que el APK y `BuildConfig` queden solo para el usuario.
 
