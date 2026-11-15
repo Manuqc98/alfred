@@ -19,6 +19,7 @@ from alfred.memory.longterm import LongTermMemory
 from alfred.security.permissions import PermissionGate
 from alfred.tools import LocalToolRegistry
 from alfred.tools.capture import build_capture_tools
+from alfred.tools.health import build_health_tools
 from alfred.tools.memory import build_memory_tools, build_search_tools
 from alfred.tools.schedule import build_schedule_tools
 from alfred.vault.capture import VaultWriter
@@ -81,6 +82,7 @@ def main() -> None:
     local_tools.register_many(build_memory_tools(long_term_memory))
     local_tools.register_many(build_search_tools(settings.database_path))
     local_tools.register_many(build_capture_tools(vault_writer))
+    local_tools.register_many(build_health_tools(settings.database_path, settings.timezone))
 
     # 3. Inicializar Proveedor LLM Agnóstico y Orquestador
     orchestrator = None

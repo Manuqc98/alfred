@@ -76,6 +76,8 @@ tools:
   # Herramientas internas de Alfred (lectura)
   conversation_search: auto
   schedule_list: auto
+  # Datos del reloj ya resumidos en código, sin texto libre (ADR-019)
+  health_summary: auto
 
   # ----------------------------------------
   # 🟢 Escrituras reversibles o append-only (auto)
@@ -129,8 +131,10 @@ tools:
 
   convert_to_markdown: confirm
 
-  # Cambiar el modo del termo (on/off/boost) actúa sobre un aparato de la casa
+  # Cambiar el modo del termo (on/off/boost) o sus duchas actúa sobre un aparato de la casa.
+  # Las duchas tras un vóley o gimnasio del calendario las quita el código (ADR-020)
   termo_modo: confirm
+  termo_ducha: confirm
 
   # ----------------------------------------
   # 🟠 Borrados (confirm_destructive, 2 toques)

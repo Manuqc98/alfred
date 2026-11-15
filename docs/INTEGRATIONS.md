@@ -16,7 +16,7 @@ graph LR
         SC["segundo-cerebro MCP (35 tools)"]
         OB["mcp-obsidian MCP (15 tools)"]
         MD["markitdown MCP (1 tool)"]
-        TP["wiz-termo-pvpc MCP (7 tools)"]
+        TP["wiz-termo-pvpc MCP (8 tools)"]
         TR["tradeando MCP (3 tools)"]
     end
     
@@ -198,6 +198,7 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 - `memory_add` / `memory_replace` / `memory_remove(file, …)`: 🟢 Memoria a largo plazo en `USER.md` / `MEMORY.md` del vault.
 - `conversation_search(query, limit)`: 🟢 Búsqueda FTS5 en todas las conversaciones (incluidas las archivadas).
 - `vault_append(text, note?)`: 🟢 Añade al inbox o a notas de captura sin sobrescribir.
+- `health_summary(fecha?)`: 🟢 Datos del reloj ya resumidos en código (`night_summary` y `week_summary`, §7): el día y los 7 últimos frente a los 7 anteriores. El prompt pide consultarlo antes de recomendar sobre nutrición, sueño, descanso o entreno.
 
 ### 4.8. Termo y lavadora (`wiz-termo-pvpc`)
 Proyecto aparte, en `~/reposPersonales/wiz-termo-pvpc` (ver su `README.md` y `SPEC.md`):
@@ -205,12 +206,13 @@ Proyecto aparte, en `~/reposPersonales/wiz-termo-pvpc` (ver su `README.md` y `SP
 - El servidor MCP solo traduce sus herramientas a la API HTTP local del demonio (`WIZ_TERMO_API_URL`, por defecto `http://127.0.0.1:8787`).
 - El termo funciona igual con Alfred parado.
 
-- `termo_plan(fecha?)`: 🟢 Ventanas de hoy y mañana, coste frente al horario fijo, ahorro de 30 días y reservas de lavadora. El Morning Briefing lo precarga con el plan de hoy.
+- `termo_plan(fecha?)`: 🟢 Ventanas de hoy y mañana, coste frente al horario fijo, ahorro de 30 días y reservas de lavadora. Cada ducha lleva `omitida`. Lo usan las duchas tras un entreno (`PROACTIVITY_ENGINE.md` §8); el briefing ya no lo precarga.
 - `termo_estado(desde_alerta?)`: 🟢 Enchufe, modo, incidencias y alertas. Lo usa también el vigilante del termo (`PROACTIVITY_ENGINE.md` §8).
-- `pvpc_precios(fecha?)`: 🟢 Precios por hora de hoy y de mañana (se publican hacia las 20:15). El Morning Briefing lo precarga y lo resume en código: media, 6 horas más baratas y 4 más caras.
+- `pvpc_precios(fecha?)`: 🟢 Precios por hora de hoy y de mañana (se publican hacia las 20:15). Solo cuando el usuario pregunta: el briefing ya no lo precarga.
 - `lavadora_mejor_inicio(duracion_min, temperatura_c, fin_max?, fin_min?)`: 🟢 Horas de inicio diferido que hay que programar en la lavadora, sin que salte el ICP con el termo. Devuelve una `instruccion` lista para el usuario y avisos (p. ej. no usar el horno mientras coinciden).
 - `lavadora_reservar(inicio, duracion_min, temperatura_c?)` / `lavadora_cancelar(id)`: 🟢 Guardan o anulan la franja de la lavadora una vez programada.
 - `termo_modo(modo, hasta?, minutos?)`: 🟡 `auto`, `on`, `off` (vacaciones) o `boost`. Actúa sobre un aparato de la casa, así que pide confirmación.
+- `termo_ducha(fecha, hora, omitir)`: 🟡 Omite o recupera una ducha concreta de un día: sin ella, el termo no calienta para esa ducha. El modelo la usa para recuperar la que Alfred quitó por un entreno (ADR-020), con confirmación; quitarla la hace el código, sin LLM (`PROACTIVITY_ENGINE.md` §8).
 
 ### 4.9. Bot de alertas de Tradeando (`tradeando`)
 Proyecto aparte, en `~/reposPersonales/tradeando-bot` (ver su `AGENTS.md`):
@@ -251,3 +253,63 @@ No es una herramienta del LLM: `proactivity/briefing_data.py` consulta `api.open
 - Sin clave ni cuenta. Solo se consulta si están definidas `WEATHER_LATITUDE` y `WEATHER_LONGITUDE`, que se envían redondeadas a 2 decimales.
 - Pide 2 días de previsión, con un límite de 10 s. Alfred lo convierte en una línea por día con las horas de lluvia probable (≥ 50 %).
 - El resultado entra en el prompt enmascarado y encapsulado como contenido externo. Si falla, el briefing sale sin el tiempo.
+
+---
+
+## 7. Datos del reloj: app «Alfred Salud» (Health Connect, ADR-019)
+
+Tampoco es una herramienta del LLM. Zepp escribe los datos del reloj en Health Connect, que solo vive en el móvil. Una app Android propia, «Alfred Salud» (`android/`), los lee con permisos de solo lectura y los envía a Alfred por el Wi-Fi de casa, a las 07:30 y a las 22:00.
+
+**Qué lee:**
+- Todo, **solo lo que escribe Zepp** (`HealthReader.WATCH_APP`). Google Fit y Hevy también escriben pasos, pulso, sueño y entrenos, con otros cálculos y con la misma sesión repetida.
+- Pasos, calorías activas y pulso (mínimo, medio y máximo), con los agregados por día de Health Connect filtrados por Zepp. Sin filtro, Health Connect suma los pasos del móvil en los tramos en que el reloj no registra nada, y el total supera al de las dos apps (el 14 de noviembre de 2026, 5.457 frente a los 4.189 de Zepp). Zepp solo apunta calorías activas durante los entrenos, así que `active_kcal` son las de los entrenos del día.
+- Sueño, pulso en reposo, HRV y entrenos, como registros.
+- Si cambia lo que lee, se sube `READ_VERSION` en `Sync.kt` y el siguiente envío repite los 30 días.
+
+**Envío:** `POST https://<IP fija del portátil>:8790/health/v1`, con `Authorization: Bearer <HEALTH_WEBHOOK_TOKEN>` y el certificado de Alfred fijado en la app (ver `SECURITY.md` §9). Contrato v1:
+
+```json
+{
+  "version": 1,
+  "days": [
+    {
+      "date": "2026-11-14",
+      "steps": 9840,
+      "active_kcal": 412.4,
+      "heart_rate": {"min": 48, "avg": 71.5, "max": 152},
+      "resting_hr": [{"time": "2026-11-14T07:30:00+01:00", "bpm": 54}],
+      "hrv": [{"time": "2026-11-14T03:00:00+01:00", "rmssd_ms": 46.2}],
+      "sleep": [{"start": "2026-11-13T23:30:00+01:00", "end": "2026-11-14T07:00:00+01:00",
+                 "stages": [{"stage": 5, "start": "…", "end": "…"}]}],
+      "exercise": [{"type": 70, "start": "…", "end": "…"}]
+    }
+  ]
+}
+```
+
+- Cada día es un día local del móvil: los agregados (`steps`, `active_kcal`, `heart_rate`) son los de Zepp en ese día. `resting_hr` y `hrv` van por la hora de cada registro, `sleep` por el día en que **termina** la sesión y `exercise` por el día en que empieza.
+- `stage` es `SleepSessionRecord.STAGE_TYPE_*` y `type`, `ExerciseSessionRecord.EXERCISE_TYPE_*`. Nunca se envían títulos ni notas.
+- Fechas con zona horaria, hasta 31 días por envío y sin días repetidos. Cualquier campo de más se rechaza.
+- Cada día recibido sustituye al guardado: la app reenvía siempre desde dos días antes del último que llegó bien. Así, estar fuera de casa no hace perder datos y entra lo que Zepp pase a Health Connect con retraso.
+- Respuestas: 200 `{"ok": true, "days": N, "records": {...}}`; 400 con `fields` (sin valores); 401, 403 y 413.
+
+**Uso:** sirven para recomendaciones y para complementar los entrenos, no para listar cifras. El Morning Briefing da con ellas una recomendación breve para el día (`night_summary`); la revisión del domingo, recomendaciones para la semana, y la de Hevy cruza la semana con la carga del gimnasio (`week_summary`). En la conversación, el modelo las consulta con `health_summary` (§4.7). Ver `PROACTIVITY_ENGINE.md` §13.
+
+---
+
+## 8. RFEVB y OddsPapi (cuotas de la SM1, ADR-021)
+
+Tampoco son herramientas del LLM: `proactivity/sm1_odds.py` los consulta con `httpx` desde el vigilante de cuotas de la SM1 (ver `PROACTIVITY_ENGINE.md` §14). Solo funciona con `ODDSPAPI_API_KEY`.
+
+| Servicio | Endpoints | Para qué |
+|---|---|---|
+| API público de la RFEVB (`rfevb.fontventa.com/api/competiciones`) | `getJornadaActualGrupo`, `getJornadaProximaGrupo` y `getPartidosByJornada` del grupo `SM1_RFEVB_GROUP_ID` | Fecha y hora de los partidos de la jornada (peninsulares; en Canarias, la hora «en la Península») |
+| OddsPapi v4 (`api.oddspapi.io`), plan gratuito | `account` (no gasta cuota), `odds-by-tournaments?bookmaker=…&tournamentIds=1480` y `fixtures` | Cuota restante, cuotas de cada casa en la SM1 y nombres de los partidos |
+
+- Sin clave ni cuenta en la RFEVB. En OddsPapi la clave va como parámetro `apiKey`, que es la única forma que admite.
+- OddsPapi exige una pausa de ~1 s entre dos peticiones seguidas al mismo endpoint (`RATE_LIMITED`, con `retryMs`): el vigilante espera 1,5 s entre casas y repite una vez si se lo pide.
+- Una casa sin partidos en el torneo responde 404 `FIXTURE_NOT_FOUND` o una lista vacía, y cuenta como petición.
+- La cuota de ganador del voleibol es el mercado `231` («Winner»), con los resultados `231` (local) y `232` (visitante). La ruta es `bookmakerOdds[casa].markets["231"].outcomes[...].players["0"].price`.
+- `fixturePath` trae el enlace del partido en 1xBet (`1xbet.com/line/…`); en Winamax llega vacío.
+- Nada de lo que devuelven llega al LLM: el código cuenta las cuotas y escribe el aviso.
+

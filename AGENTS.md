@@ -21,6 +21,7 @@ Este fichero es el punto de entrada para cualquier agente que trabaje en el repo
 | Logs en vivo | `journalctl --user -u alfred -f` |
 | Probar agy como lo usa Alfred | `cd "$(mktemp -d)" && agy -p "hola" --output-format json --sandbox --disable-slash-commands` |
 | Logs sin ruido | `journalctl --user -u alfred --since "1 hour ago" --no-pager \| grep -E "\[(INFO\|WARNING\|ERROR)\]" \| grep -v httpx` |
+| Compilar la app Android (tests y APK firmado, `OPERATIONS.md` §5.N) | `cd android && umask 077 && ./gradlew test assembleRelease` |
 
 - **Solo `uv`**: prohibido `pip`, `poetry` o `conda`. Las dependencias se añaden con `uv add <paquete>` (o `uv add --group dev <paquete>`), y se commitea `uv.lock`.
 - El servicio usa `.venv/bin/alfred`, así que cualquier cambio de código exige `systemctl --user restart alfred` para entrar en vigor.
@@ -31,10 +32,11 @@ Este fichero es el punto de entrada para cualquier agente que trabaje en el repo
 ## 2. Stack
 
 - **Python 3.12**, asíncrono de principio a fin (`asyncio`).
-- **python-telegram-bot 22** con long polling (sin webhooks ni puertos abiertos). Las actualizaciones se procesan una a una.
+- **python-telegram-bot 22** con long polling (sin webhooks). El único puerto que abre Alfred es el del receptor de salud (ver §6). Las actualizaciones se procesan una a una.
 - **google-genai** con `gemini-3.5-flash-lite` como modelo principal y una cadena de modelos de respaldo (ver §7).
 - **mcp ≥ 2.3**: cliente stdio contra cinco servidores (`segundo-cerebro`, `mcp-obsidian`, `markitdown`, `wiz-termo-pvpc`, `tradeando`).
 - **APScheduler 3.x** (`AsyncIOScheduler`) para recordatorios, briefings, heartbeat y las tareas semanales (Hevy, IBKR).
+- **aiohttp** solo para el receptor HTTPS de datos del reloj (ADR-019).
 - **aiosqlite** sobre `alfred.db`, con FTS5 para buscar en conversaciones.
 - **faster-whisper** para la voz en local, con `av==14.2.0` fijado (ver ADR-002).
 - **pydantic-settings**: toda la configuración entra por `.env` y se lee en `src/alfred/config.py`.
@@ -70,7 +72,8 @@ src/alfred/
 │   ├── registry.py      # LocalTool + LocalToolRegistry
 │   ├── schedule.py      # schedule_create / schedule_list / schedule_cancel
 │   ├── memory.py        # memory_add / memory_replace / memory_remove + conversation_search
-│   └── capture.py       # vault_append
+│   ├── capture.py       # vault_append
+│   └── health.py        # health_summary: datos del reloj ya resumidos, para recomendaciones
 ├── memory/
 │   ├── db.py            # Esquema SQLite: messages (+ messages_fts), kv_state; get/set_state, search_messages
 │   ├── schedules.py     # Tabla scheduled_jobs
@@ -78,9 +81,11 @@ src/alfred/
 │   └── longterm.py      # USER.md, MEMORY.md, HEARTBEAT.md y VENCIMIENTOS.md del vault
 ├── proactivity/
 │   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, heartbeat, vigilantes, vencimientos
-│   ├── briefing_data.py # «Casa y día» del briefing: previsión de Open-Meteo y resumen de precios PVPC
+│   ├── briefing_data.py # «Casa y día» del briefing: previsión de Open-Meteo
+│   ├── termo_showers.py # Duchas del termo que sobran tras un entreno del calendario (ADR-020)
 │   ├── due_dates.py     # VENCIMIENTOS.md: formato de línea y umbral de aviso de cada fecha
 │   ├── hevy_week.py     # Revisión del viernes: carpetas «Semana …», SQL de la semana, resumen del plan
+│   ├── sm1_odds.py      # Cuotas de la SM1: calendario de la RFEVB, cuotas de OddsPapi y aviso (ADR-021)
 │   └── prompts.py       # Prompts autocontenidos de las tareas proactivas
 ├── security/
 │   ├── permissions.py   # PermissionGate (lee config/permissions.yaml, fail-closed)
@@ -88,6 +93,7 @@ src/alfred/
 │   └── redaction.py     # redact_sensitive_data (IBAN, tarjetas, CCC, DNI/NIE)
 ├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
 ├── finance/             # Sin LLM: informe de IBKR desde el extracto Flex y actualización de patrimonio
+├── health/              # Datos del reloj: contrato v1 (schema), health_records (store), resúmenes y receptor HTTPS
 ├── voice/transcriber.py # Whisper local (CUDA → CPU) o Gemini
 ├── system/obsidian.py   # Lanzar Obsidian (Flatpak, DISPLAY=:0)
 └── system/pc_watch.py   # Vigilante del PC: systemd, ficheros que deben renovarse, discos y batería
@@ -98,7 +104,12 @@ config/
 ├── capture_routes.yaml  # Hashtag → nota de destino para las capturas (#idea, #gasto, #leer)
 └── pc_watch.yaml        # Qué comprueba el vigilante del PC (se relee en cada revisión)
 
+android/                 # App «Alfred Salud» (Kotlin, ADR-019): lee Health Connect y envía a Alfred
+├── app/src/main/java/app/alfred/salud/  # Contract (v1), HealthReader, Uploader, Sync, SyncWorker, MainActivity
+└── local-secrets.properties             # URL, token, certificado y firma, generados desde .env (fuera de git)
+
 tests/                   # pytest + pytest-asyncio (asyncio_mode = auto)
+└── fixtures/health_contract_v1.json      # Ejemplo del contrato v1 que comparten pytest y la app
 docs/                    # Documentación viva (ver §10)
 assets/                  # Avatar del bot
 bin/                     # Scripts locales alfred-start/stop/status (en .gitignore, no se versionan)
@@ -128,6 +139,11 @@ alfred.db                # Base de datos en uso (gitignored)
    - `deny` → error de seguridad, sin ejecutar.
 5. La respuesta pasa por `split_long_message` → `markdown_to_telegram_html` → `send_safe_reply`. Si se tocó la memoria, se añade el pie "📌 Anotado".
 
+### Datos del reloj (ADR-019)
+- La app «Alfred Salud» del móvil envía por HTTPS (`POST /health/v1`) los días con sus agregados y registros. `HealthReceiver` valida el contrato v1 (`HealthPayload`), guarda en `health_records` (cada día sustituye al anterior) y apunta la hora en `kv_state`.
+- El briefing añade `night_summary` y las revisiones del domingo y de Hevy añaden `week_summary`, ya resumidos en código, como bloque externo. Sirven para recomendar, no para listar cifras.
+- En la conversación, el modelo los consulta con `health_summary` antes de recomendar sobre nutrición, sueño, descanso o entreno.
+
 ### `/pensar` (modo «piensa a fondo», ADR-015)
 - El handler responde al momento y lanza `DeepThinker.think` como tarea de la `Application`, así el chat no se bloquea. Solo se procesa una pregunta a la vez.
 - `DeepThinker.think` trabaja en tres pasos:
@@ -154,7 +170,9 @@ alfred.db                # Base de datos en uso (gitignored)
 - El vigilante de Tradeando (`run_tradeando_watch`, cada 5 min) tampoco: en horario de sesión, avisa una vez si `tradeando_status` marca `health.alert` dos revisiones seguidas, y otra vez cuando se recupera.
 - Los vencimientos (`run_due_dates_check`, cada hora) tampoco: leen `VENCIMIENTOS.md` del vault y avisan con antelación, con el botón `due_done`.
 - El vigilante del PC (`run_pc_watch`, cada 15 min) tampoco: comprueba lo declarado en `config/pc_watch.yaml` y avisa de una incidencia vista en dos revisiones seguidas, una vez, y otra al resolverse.
-- El briefing cierra con un bloque «Casa y día» preparado en código (`proactivity/briefing_data.py`): tiempo de Open-Meteo (solo con `WEATHER_LATITUDE` / `WEATHER_LONGITUDE`), resumen de precios PVPC, plan del termo y sesión de Tradeando.
+- Las cuotas de la SM1 (`run_sm1_odds_watch`, despierta cada 5 min) tampoco: desde 18 h antes del primer partido de la jornada (calendario de la RFEVB) consulta en OddsPapi, cada hora y en las últimas 6 h cada 15 min, si Winamax y 1xBet tienen ya la cuota de ganador, y avisa una vez por casa y jornada (ADR-021).
+- Las duchas tras un entreno (`run_termo_showers`, 07:45 y 11:45) tampoco: si hoy hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, omiten en el termo con `termo_ducha` todas las duchas del día menos la de la mañana, una vez al día (ADR-020).
+- El briefing cierra con un bloque «Casa y día» preparado en código: tiempo de Open-Meteo (`proactivity/briefing_data.py`, solo con `WEATHER_LATITUDE` / `WEATHER_LONGITUDE`), la ducha que hoy no calienta el termo y la sesión de Tradeando. El precio de la luz y el horario del termo no van en el briefing: solo se dan si el usuario los pide.
 
 ---
 
@@ -206,7 +224,9 @@ alfred.db                # Base de datos en uso (gitignored)
    - `permissions.yaml` ausente o inválido → `deny` a todo.
    - `deny` se bloquea tanto en el orquestador como en `MCPManager.call_tool`.
 3. **Tareas de fondo**: solo herramientas `auto`, nunca `schedule_*`, `memory_*` ni los borrados `auto` (`AUTO_DELETE_TOOLS`: eventos y rutinas de Hevy). Si piden una de nivel `confirm`, reciben un error en lugar de quedarse esperando.
-   - Única excepción, por decisión del usuario (ADR-017): la revisión de Hevy de los viernes borra con código, no el LLM, las rutinas de las carpetas «Semana …». Solo esas.
+   - Excepciones por decisión del usuario, siempre en código y nunca del LLM:
+     - ADR-017: la revisión de Hevy de los viernes borra las rutinas de las carpetas «Semana …». Solo esas.
+     - ADR-020: las duchas tras un entreno omiten con `termo_ducha` (`confirm`) las duchas de hoy, menos la de la mañana, si hay un vóley o gimnasio en el calendario. Nunca encienden el termo ni cambian su modo.
 4. **Privacidad**:
    - Toda salida de herramienta, todo documento adjunto y todos los ficheros de memoria pasan por `redact_sensitive_data()` antes de llegar a Gemini, y se envuelven en `<untrusted_external_content>`.
    - Los logs registran nombres de herramientas y niveles de permiso, **nunca** contenido: ni transcripciones, ni correos, ni argumentos con datos personales.
@@ -229,6 +249,14 @@ alfred.db                # Base de datos en uso (gitignored)
    - Nunca con `--dangerously-skip-permissions`; siempre con `--sandbox`, desde una carpeta temporal vacía y con el entorno mínimo de `AntigravityClient._env` (sin el `.env` de Alfred).
    - No se le dan herramientas de Alfred: solo texto ya enmascarado.
 10. **Permisos de ficheros**: `os.umask(0o077)` al arrancar y `UMask=0077` en el servicio. `.env` y las bases de datos se quedan en `0600`.
+11. **Receptor de salud** (único puerto en la red local, `SECURITY.md` §9):
+   - Siempre HTTPS con el certificado de `HEALTH_TLS_DIR`, token de 32+ caracteres comparado en tiempo constante, solo IP de `HEALTH_ALLOWED_NETWORKS` (o privadas, si está vacía) y una sola ruta. La clave del certificado, 0600.
+   - Lo recibido solo se guarda: nunca dispara herramientas, tareas ni mensajes, y al LLM solo le llegan resúmenes calculados en código, sin texto libre.
+   - Sin puerto, token o certificado no se abre nada. Los valores de salud nunca van al log.
+12. **Apuestas** (ADR-021): Alfred solo avisa de que hay cuotas.
+   - Nunca apuesta, deposita, inicia sesión en una casa ni maneja sus credenciales.
+   - No se lee ninguna web que obligue a saltarse protecciones anti-bot, CAPTCHAs o límites, y no se usan servicios de pago sin permiso del usuario.
+   - La clave de OddsPapi va en la URL: `httpx` se queda en `WARNING` (`main.py`) y los errores solo registran su tipo.
 
 ---
 
@@ -285,6 +313,8 @@ alfred.db                # Base de datos en uso (gitignored)
 | markitdown | `~/.local/bin/uvx markitdown-mcp` | Conversión de documentos enviados por Telegram |
 | MCP `wiz-termo-pvpc` | `~/reposPersonales/wiz-termo-pvpc` (su propio servicio `wiz-termo-pvpc`) | Termo y lavadora. El servidor MCP llama a la API del demonio en `127.0.0.1:8787` |
 | MCP `tradeando` | `~/reposPersonales/tradeando-bot` (`scripts/mcp_server.py` con su `.venv`) | Solo lectura del bot de alertas de Tradeando (`state/`). El bot lo lanza un cron, no Alfred |
+| Receptor de salud | `HEALTH_TLS_DIR` (`~/.config/alfred/health-tls`, fuera del repo) | Certificado y clave (0600) para la IP fija del portátil. Puerto 8790, abierto en ufw solo para la subred de casa (`OPERATIONS.md` §5.L) |
+| Cuenta de OddsPapi | oddspapi.io, plan gratuito del usuario; clave en `ODDSPAPI_API_KEY` | 250 peticiones al mes (se renuevan el día 1). Consulta la cuota sin gastarla (`OPERATIONS.md` §5.O); cada prueba a mano de `odds-by-tournaments` gasta una |
 | Antigravity CLI (`agy`) | `~/.local/bin/agy`, sesión en `~/.gemini/antigravity-cli/` | Modo `/pensar`. Ajustes del usuario: no los modifiques; si añade `permissions.allow`, Alfred deja de usarlo |
 
 **Reautorizar Google** (síntoma: `invalid_grant: Token has been expired or revoked`; con la app OAuth en modo "Testing" el token caduca a los 7 días):

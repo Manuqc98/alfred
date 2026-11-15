@@ -77,6 +77,23 @@ async def init_db(db_path: Path) -> None:
             "CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage(created_at);"
         )
 
+        # Datos del reloj enviados por la app «Alfred Salud» (ver alfred.health)
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS health_records (
+                record_key TEXT PRIMARY KEY,
+                day TEXT NOT NULL,
+                type TEXT NOT NULL,
+                start_at TEXT NOT NULL,
+                end_at TEXT,
+                data TEXT NOT NULL
+            );
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_health_records_day ON health_records(day, type);"
+        )
+
         # Índice de texto completo sobre el contenido conversacional (user/assistant)
         cursor = await db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts';"

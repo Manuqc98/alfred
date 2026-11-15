@@ -73,7 +73,7 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 | `/nota <texto>` | Captura rápida en el vault (equivale a `+texto`). |
 | `/leer` | Enlaces pendientes de la nota de lectura. |
 | `/tone [nombre]` | Consulta o cambia el tono (`jarvis`, `cercano`, `ejecutivo`, `mentor`); persiste tras reiniciar. |
-| `/status` | Uptime, modelo, herramientas MCP e internas, RAM/CPU, Obsidian (con botón para arrancarlo y conectar su MCP), incidencias del vigilante del PC y próxima tarea. |
+| `/status` | Uptime, modelo, herramientas MCP e internas, RAM/CPU, Obsidian (con botón para arrancarlo y conectar su MCP), incidencias del vigilante del PC, antigüedad de los datos del reloj (si el receptor de salud está activo) y próxima tarea. |
 | `/ping` | Latencia. |
 | `/clear` | Guarda en memoria lo importante de la conversación y la archiva. |
 | `/sleep` · `/wake` | Hibernación (pausa rutinas automáticas; tus recordatorios siguen activos) y despertar. Cualquier mensaje también despierta. |
@@ -124,7 +124,7 @@ Si ignoras un botón y escribes otra cosa, la acción se cancela y el botón que
 
 Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 
-1. **Morning Briefing** (08:00), **Revisión Semanal** (domingo 19:00) e **Informe semanal de IBKR** (viernes 15:00, sin LLM): tareas de sistema editables/cancelables con `/reminders`. El briefing cierra con un bloque «Casa y día»: tiempo, horas de luz baratas y caras, plan del termo y sesión de Tradeando.
+1. **Morning Briefing** (08:00), **Revisión Semanal** (domingo 19:00) e **Informe semanal de IBKR** (viernes 15:00, sin LLM): tareas de sistema editables/cancelables con `/reminders`. El briefing pone las tareas del día dentro de la agenda, solo los correos importantes y, con datos del reloj, una recomendación breve sin cifras. Cierra con un bloque «Casa y día»: tiempo, la ducha que hoy no calienta el termo y sesión de Tradeando. El precio de la luz y el horario del termo solo se dan si se piden.
 2. **Recordatorios** que pides por chat, con botones `[✅ Hecho] [⏰ +1h] [🌅 Mañana]`.
 3. **Heartbeat** cada 2 horas en horario despierto: solo escribe si hay algo accionable (checklist editable `HEARTBEAT.md`).
 4. **Revisión semanal de Hevy** (viernes 10:00): repaso de la semana frente a lo planificado (sesiones, volumen, marcas y recomendaciones) y borrado de las rutinas de las carpetas «Semana …» para planificar la siguiente.
@@ -133,6 +133,7 @@ Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 7. **Vigilantes del termo y de Tradeando** (sin LLM): solo escriben si el termo da un error o si el bot de Tradeando no arranca o se cae en horario de sesión.
 8. **Vencimientos** (sin LLM): avisos con antelación de las fechas de `VENCIMIENTOS.md`, con botón `[✅ Hecho]` para no volver a avisar de esa fecha.
 9. **Vigilante del PC** (sin LLM): «🖥️ PC» con los servicios fallidos, los crons o copias de seguridad que no se renuevan, los discos llenos o el portátil sin cargador, y «✅ Resuelto» cuando se arreglan.
+10. **Cuotas de la SM1** (sin LLM): «🏐 SM1: Winamax ya tiene cuotas (jornada N)» en cuanto una casa publica la cuota de ganador de algún partido de la jornada, con la hora y las cuotas de cada partido y el enlace a la casa. Un aviso por casa y jornada.
 
 Todos estos mensajes se añaden a la conversación, así que puedes responderlos directamente.
 

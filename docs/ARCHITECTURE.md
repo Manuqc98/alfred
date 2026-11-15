@@ -11,7 +11,7 @@ Este documento describe la arquitectura de Alfred tal y como está implementada:
 3. **MCP-First + herramientas internas:** Las integraciones externas (Hevy, Google Calendar/Tasks, finanzas, vault, web) llegan por MCP vía `stdio`. Lo que depende del propio Alfred (recordatorios, memoria, búsqueda en conversaciones, captura en el vault) son **herramientas internas** registradas en `LocalToolRegistry` y expuestas al LLM igual que las MCP.
 4. **Permission Gate en código:** Cada llamada a herramienta pasa por `PermissionGate` antes de ejecutarse; el LLM no decide si algo requiere confirmación.
 5. **Proactivo pero acotado:** Las tareas de fondo (briefings, heartbeat, recordatorios con prompt) se ejecutan sin historial y **solo con herramientas `auto`**; su resultado se añade a la conversación principal para poder responderlo.
-6. **Seguridad Zero-Trust y Long Polling:** Solo se atiende a `TELEGRAM_ALLOWED_USER_ID`; sin puertos entrantes.
+6. **Seguridad Zero-Trust y Long Polling:** Solo se atiende a `TELEGRAM_ALLOWED_USER_ID`, y Telegram va por long polling, sin puertos entrantes. La única excepción es el receptor de salud (ADR-019): HTTPS en la red local, con token y con el certificado fijado en la app del móvil.
 
 ---
 
@@ -48,12 +48,12 @@ graph TD
     end
 
     subgraph Data ["Persistencia"]
-        DB[(alfred.db: messages + FTS5, kv_state, scheduled_jobs, llm_usage)]
+        DB[(alfred.db: messages + FTS5, kv_state, scheduled_jobs, llm_usage, health_records)]
         Vault[(Vault Obsidian: USER.md, MEMORY.md, HEARTBEAT.md, VENCIMIENTOS.md, inbox)]
     end
 
     subgraph Pro ["Motor proactivo (src/alfred/proactivity)"]
-        Sched[APScheduler: jobs de scheduled_jobs, heartbeat, vencimientos y vigilantes del termo, de Tradeando y del PC]
+        Sched[APScheduler: jobs de scheduled_jobs, heartbeat, vencimientos y vigilantes del termo, de Tradeando, del PC y de las cuotas de la SM1]
     end
 
     Auth --> Handlers --> Loop
@@ -110,7 +110,8 @@ graph TD
 - `db.py` — `alfred.db`:
   - `messages`: historial de todas las sesiones (`/clear` renombra la sesión a `archived_*`, no borra).
   - `messages_fts`: índice FTS5 sobre el contenido, alimentado por trigger; base de `conversation_search`.
-  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, caída del bot de Tradeando, vencimientos ya avisados e incidencias del PC).
+  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, caída del bot de Tradeando, vencimientos ya avisados, incidencias del PC, vigilante de cuotas de la SM1 y última recepción de datos del reloj).
+  - `health_records`: datos del reloj enviados por la app «Alfred Salud» (ver §3.10).
   - `llm_usage` (`usage.py`): modelo, tarea, tokens y coste estimado de cada petición, sin contenido.
 - `schedules.py` — tabla `scheduled_jobs` (recordatorios y tareas; las de sistema llevan `system_key`).
 - `longterm.py` — `USER.md`, `MEMORY.md` y `HEARTBEAT.md` en `ALFRED_VAULT_DIR` del vault: editables por el usuario, inyectados en el prompt, con límite de tamaño para forzar la consolidación. También `VENCIMIENTOS.md`, que no va al prompt: solo lo lee el aviso de vencimientos.
@@ -122,6 +123,7 @@ graph TD
 | `memory_add` / `memory_replace` / `memory_remove` | `memory.py` | Memoria a largo plazo en el vault |
 | `conversation_search` | `memory.py` | Búsqueda FTS5 en todas las conversaciones |
 | `vault_append` | `capture.py` | Añadir al inbox o a notas de captura (append-only) |
+| `health_summary` | `health.py` | Datos del reloj ya resumidos en código, para recomendaciones |
 
 ### 3.6. Permission Gate (`src/alfred/security/`)
 - `config/permissions.yaml`: `auto`, `confirm` (1 toque), `confirm_destructive` (2 toques), `deny` (oculta). No listada → `confirm`; fichero ausente/inválido → `deny` a todo.
@@ -129,9 +131,11 @@ graph TD
 - Ver [`SECURITY.md`](SECURITY.md).
 
 ### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
-- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes), el heartbeat, los vencimientos y los vigilantes del termo, de Tradeando y del PC (sin LLM).
-- `briefing_data.py`: datos del bloque «Casa y día» del briefing preparados en código (previsión de Open-Meteo y resumen de los precios PVPC).
+- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes), el heartbeat, los vencimientos, los vigilantes del termo, de Tradeando, del PC y de las cuotas de la SM1 y las duchas tras un entreno (sin LLM).
+- `briefing_data.py`: previsión de Open-Meteo para el bloque «Casa y día» del briefing, resumida en código.
+- `termo_showers.py`: duchas del termo que sobran tras un entreno del calendario (ADR-020) y su línea del briefing.
 - `due_dates.py`: lectura de `VENCIMIENTOS.md` y cálculo del umbral de aviso de cada fecha.
+- `sm1_odds.py`: vigilante de cuotas de la SM1 (ADR-021). Calendario de la RFEVB, cuotas de OddsPapi, ventana de revisión y texto del aviso.
 - Ver [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md).
 
 ### 3.8. Vault, Obsidian y PC (`src/alfred/vault/`, `src/alfred/system/`)
@@ -147,6 +151,12 @@ graph TD
 ### 3.9. Integración MCP (`src/alfred/mcp/client.py`)
 - `segundo-cerebro`, `mcp-obsidian` (solo si Obsidian está abierto), `markitdown`, `wiz-termo-pvpc` (termo y lavadora) y `tradeando` (bot de alertas de bolsa, solo lectura), configurados en `config/mcp_servers.json` con variables `${VAR}` resueltas desde `Settings`.
 - `vault_search` se descompone en subconsultas si no hay resultados; las lecturas de `mcp-obsidian` caen a `vault_*` si la API REST no responde.
+
+### 3.10. Datos del reloj (`src/alfred/health/`, ADR-019)
+- `schema.py`: contrato v1 con la app «Alfred Salud» del móvil (pydantic estricto). Solo números, fechas y códigos enteros de Health Connect; cualquier otro campo se rechaza.
+- `store.py`: tabla `health_records`. Cada día recibido sustituye por completo al guardado, así que los reenvíos no duplican y las correcciones del móvil se recogen.
+- `summary.py`: `night_summary` (briefing) y `week_summary` (revisiones del domingo y de Hevy), calculados en código, con tablas fijas para las fases de sueño y los tipos de ejercicio. Separa las noches (3 h o más) de las siestas y cuenta una vez las sesiones que Zepp repite.
+- `receiver.py`: `HealthReceiver` (aiohttp, `POST /health/v1`), arrancado en `post_init` y parado en `post_shutdown`. Ver `SECURITY.md` §9 e `INTEGRATIONS.md` §7.
 
 ---
 

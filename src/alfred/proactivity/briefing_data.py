@@ -1,12 +1,10 @@
-"""Datos del Morning Briefing que se preparan en código: previsión del tiempo y precio de la luz.
+"""Datos del Morning Briefing que se preparan en código: la previsión del tiempo.
 
-El tiempo sale de Open-Meteo (gratuito, sin clave ni cuenta). Los precios llegan de
-`pvpc_precios` (wiz-termo-pvpc) y aquí se resumen: las horas baratas y caras se calculan en
-código para que las cifras sean exactas y el prompt no cargue con las 24 horas.
+Sale de Open-Meteo (gratuito, sin clave ni cuenta) y se resume aquí para que las cifras sean
+exactas y el prompt no cargue con las 24 horas.
 """
 
-import json
-from datetime import date, datetime
+from datetime import date
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
@@ -15,9 +13,6 @@ OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 FORECAST_TIMEOUT_SECONDS = 10
 # Probabilidad de lluvia a partir de la cual una hora cuenta como «lluvia probable»
 RAIN_PROBABILITY_THRESHOLD = 50
-CHEAP_HOURS = 6
-EXPENSIVE_HOURS = 4
-PVPC_FALLBACK_CHARS = 1500
 
 _WEEKDAYS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
@@ -139,47 +134,3 @@ def format_forecast(data: Dict[str, Any], today: date) -> str:
             line += f" Lluvia probable: {_hour_ranges(rain_hours[iso_day])}."
         lines.append(line)
     return "\n".join(lines) or "(sin previsión)"
-
-
-def _hourly_prices(day: Dict[str, Any]) -> Dict[int, float]:
-    """Precio medio de cada hora (los tramos pueden llegar por horas o por cuartos de hora)."""
-    buckets: Dict[int, List[float]] = {}
-    for item in day.get("precios") or []:
-        hour = datetime.fromisoformat(str(item["inicio"])).hour
-        buckets.setdefault(hour, []).append(float(item["eur_kwh"]))
-    return {hour: sum(values) / len(values) for hour, values in buckets.items()}
-
-
-def _price_block(prices: Dict[int, float], hours: Sequence[int]) -> str:
-    values = [prices[hour] for hour in hours]
-    low, high = _number(min(values), 3), _number(max(values), 3)
-    span = low if low == high else f"{low}–{high}"
-    return f"{_hour_ranges(hours)} ({span} €/kWh)"
-
-
-def pvpc_summary(raw: str, day: date) -> str:
-    """Resumen del precio de la luz de `day`: media y tramos más baratos y más caros.
-
-    Si la salida de `pvpc_precios` no tiene la forma esperada, se devuelve tal cual (recortada)
-    para que el modelo se quede con lo que pueda.
-    """
-    try:
-        data = json.loads(raw)
-        entry = next(d for d in data["dias"] if d.get("fecha") == day.isoformat())
-        if not entry.get("publicados", True):
-            return f"Los precios del {day:%d/%m} todavía no están publicados."
-        prices = _hourly_prices(entry)
-        if not prices:
-            raise ValueError("sin precios")
-    except (StopIteration, KeyError, TypeError, ValueError):
-        return (raw or "").strip()[:PVPC_FALLBACK_CHARS] or "(sin datos)"
-
-    ranked = sorted(prices, key=lambda hour: prices[hour])
-    mean = entry.get("media_eur_kwh") or sum(prices.values()) / len(prices)
-    cheap = sorted(ranked[:CHEAP_HOURS])
-    expensive = sorted(ranked[-EXPENSIVE_HOURS:])
-    return (
-        f"Precio de la luz (PVPC) del {day:%d/%m}: media {_number(float(mean), 3)} €/kWh.\n"
-        f"Horas más baratas: {_price_block(prices, cheap)}.\n"
-        f"Horas más caras: {_price_block(prices, expensive)}."
-    )

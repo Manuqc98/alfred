@@ -66,6 +66,31 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - Cambiar el título o la fecha de un vencimiento lo convierte en otro: sus avisos empiezan de cero.
 - El tiempo no aparece en el briefing hasta definir `WEATHER_LATITUDE` y `WEATHER_LONGITUDE`.
 - El aviso de sesión de Tradeando del briefing no conoce los festivos de EE. UU.
+- Duchas del termo tras un entreno (ADR-020): solo cuentan los eventos con hora que lleven una de las palabras de `TERMO_SKIP_SHOWER_KEYWORDS` en el título. Un entreno añadido después de las 11:45 no quita la ducha ese día, y uno cancelado después de las 07:45 no la devuelve: hay que pedírselo a Alfred.
+
+### F. Datos del reloj (app «Alfred Salud», ADR-019)
+- Solo llegan con el móvil en el Wi-Fi de casa. Fuera, la app reintenta y, al volver, envía todo lo pendiente (hasta 30 días).
+- Dependen de que Zepp haya sincronizado el reloj con el móvil. A las 07:30 puede faltar todavía el sueño de anoche, y el briefing lo dice.
+- Solo están los tipos que Zepp escribe en Health Connect, con sus valores (pasos, fases del sueño, HRV); Alfred no los recalcula.
+  - Los pasos son solo los del reloj: los que se den sin él no cuentan, aunque el móvil los registre.
+  - Zepp solo escribe calorías activas durante los entrenos: el briefing las da junto a los entrenos, no como gasto del día.
+  - Si Zepp aún no ha pasado a Health Connect lo último del reloj, la cifra queda por debajo de la que muestra Zepp hasta el siguiente envío.
+  - Zepp tiene permiso para escribir la HRV, pero en la primera carga (noviembre de 2026) no había ninguna. Sin HRV, los resúmenes omiten esa línea.
+  - Sin dormir con el reloj no hay sueño nocturno: solo llegan las siestas, y el briefing no habla de la noche.
+  - Zepp escribe a veces la misma siesta dos veces, una hora desplazada. Los resúmenes la cuentan una vez y toman la primera, que puede no ser la hora buena.
+  - Los entrenos de Hevy no aparecen en «Entrenos registrados por el reloj»: la revisión del viernes ya los lee de la API de Hevy.
+- La IP del portátil va en el certificado y en la app: si cambia, hay que regenerar el certificado y recompilar la app.
+- La app se instala a mano, fuera de Google Play. Google prevé exigir la verificación de los desarrolladores para ese tipo de instalaciones; si llega a España, habrá que registrarse o instalar por ADB.
+
+### G. Cuotas de la SM1 (ADR-021)
+- El aviso llega cuando OddsPapi recoge las cuotas, más lo que falte para la siguiente revisión (hasta 60 minutos al principio de la ventana y 15 en las últimas 6 horas). No es la hora exacta en que la casa las publica.
+- Las webs de Winamax y 1xBet no se leen: bloquean a los clientes que no son un navegador. Si OddsPapi deja de cubrir una casa o la SM1, el vigilante no avisa de ella y sigue consultándola hasta el primer partido.
+  - En la J5 de 2026/27 OddsPapi no tenía cuotas de 1xBet para la SM1, y su `1xbet` es la web internacional, que puede no coincidir con 1xbet.es.
+  - OddsPapi no da el enlace del partido en Winamax: el aviso enlaza a la portada de apuestas, o a la página de `SM1_ODDS_LINKS`.
+- El plan gratuito tiene 250 peticiones al mes. Una jornada en la que ninguna casa publique gasta 36 revisiones por casa; si se acaba la cuota, no hay avisos hasta el día 1.
+- Solo revisa con Alfred y el portátil en marcha y fuera del horario de silencio.
+- La ventana depende del calendario de la RFEVB, que se relee cada 3 horas: un cambio de horario tarda hasta 3 horas en notarse. Los partidos que se juegan fuera de la fecha de su jornada no cuentan para la ventana.
+- El grupo de la SM1 en la RFEVB cambia cada temporada (`SM1_RFEVB_GROUP_ID`).
 
 ---
 
