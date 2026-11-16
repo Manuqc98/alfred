@@ -104,28 +104,19 @@ SYSTEM_JOBS: List[Tuple[str, str, str, str]] = [
 ]
 
 DEFAULT_HEARTBEAT_CHECKLIST = (
-    "- Eventos de Google Calendar en las próximas 2 horas que requieran preparación o desplazamiento.\n"
-    "- Correos sin leer importantes que requieran respuesta o acción hoy (gmail_list_unread).\n"
-    "- Tareas de Google Tasks vencidas o que vencen hoy."
+    "- Correos sin leer importantes que requieran respuesta o acción hoy (gmail_list_unread)."
 )
 
 # Datos que el heartbeat consulta siempre sin LLM: el modelo ligero tiende a responder
-# [SILENT] sin mirar nada si se le deja decidir qué herramientas usar
+# [SILENT] sin mirar nada si se le deja decidir qué herramientas usar. Sin calendario ni
+# Google Tasks: Google ya avisa de sus eventos y tareas, y el briefing los resume
 HEARTBEAT_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
-    ("gcal_list_events", {"days_ahead": 1, "days_behind": 0}),
-    ("gtasks_list_tasks", {}),
     ("gmail_list_unread", {"max_results": 10}),
 ]
 # Con los datos precargados basta un puñado de lecturas: el catálogo completo (~70
 # herramientas) multiplicaría los tokens de cada latido
 HEARTBEAT_TOOLS: FrozenSet[str] = frozenset(
-    {
-        "gcal_list_events",
-        "gtasks_list_tasks",
-        "gmail_read_thread",
-        "vault_search",
-        "vault_read_note",
-    }
+    {"gmail_read_thread", "vault_search", "vault_read_note"}
 )
 
 # El briefing recibe sus datos en el prompt: una sola petición en vez de una por fuente
@@ -134,7 +125,15 @@ BRIEFING_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
     ("gtasks_list_tasks", {}),
     ("gmail_list_unread", {"max_results": 15}),
 ]
-BRIEFING_TOOLS = HEARTBEAT_TOOLS
+BRIEFING_TOOLS: FrozenSet[str] = frozenset(
+    {
+        "gcal_list_events",
+        "gtasks_list_tasks",
+        "gmail_read_thread",
+        "vault_search",
+        "vault_read_note",
+    }
+)
 BRIEFING_INBOX_NOTES = 20
 # Datos de Tradeando para el briefing: se añaden solo si su servidor MCP está conectado
 TRADEANDO_TODAY_TOOL = "tradeando_today"

@@ -75,12 +75,14 @@ Comportamiento:
 
 ## 4. Heartbeat (proactividad sin ruido)
 
-Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: eventos en las próximas 2 horas que requieran preparación, correos sin leer que requieran acción hoy y tareas vencidas). Recibe además los 3 últimos avisos enviados para no repetirlos.
+Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: correos sin leer que requieran acción hoy). Recibe además los 3 últimos avisos enviados para no repetirlos.
 
-- **Datos precargados**: antes de llamar al LLM, Alfred consulta directamente, sin LLM, las fuentes de `HEARTBEAT_SOURCES` (`gcal_list_events` de hoy y mañana, `gtasks_list_tasks` y `gmail_list_unread`) con `collect_tool_context`. El resultado, enmascarado y encapsulado, va en el prompt.
+- **Sin eventos de Google Calendar ni tareas de Google Tasks**: Google ya avisa de ellos y el Morning Briefing los resume, así que el heartbeat no los consulta y su prompt le prohíbe recordarlos aunque la checklist los pida. Los recordatorios de Alfred (`schedule_create`) y los vencimientos (§11) siguen avisando por su cuenta.
+- **Solo correos importantes**: los que piden una acción o una respuesta o traen una fecha, un pago o un trámite. Omite boletines, promociones, publicidad y avisos genéricos. Es el mismo criterio que el briefing (`IMPORTANT_EMAILS` en `prompts.py`).
+- **Datos precargados**: antes de llamar al LLM, Alfred consulta directamente, sin LLM, las fuentes de `HEARTBEAT_SOURCES` (`gmail_list_unread`) con `collect_tool_context`. El resultado, enmascarado y encapsulado, va en el prompt.
   - Así el modelo ligero no puede responder `[SILENT]` sin haber mirado nada.
   - Cada latido cuesta una sola petición al LLM.
-  - Solo recibe las lecturas de `HEARTBEAT_TOOLS` (calendario, tareas, un hilo de correo y el vault) para los puntos de la checklist que esos datos no cubran. El catálogo completo multiplicaba por diez los tokens de cada latido.
+  - Solo recibe las lecturas de `HEARTBEAT_TOOLS` (un hilo de correo y el vault) para los puntos de la checklist que esos datos no cubran. El catálogo completo multiplicaba por diez los tokens de cada latido.
 - Si nada requiere atención responde `[SILENT]` y no se envía nada.
 - Respeta `QUIET_HOURS_START`/`QUIET_HOURS_END` (por defecto 23:00–07:30) y la hibernación.
 - Usa `LLM_LIGHT_MODEL` si está configurado para abaratar las comprobaciones.

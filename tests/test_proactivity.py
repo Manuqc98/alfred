@@ -16,12 +16,14 @@ from alfred.memory.schedules import add_job, get_job, list_jobs
 from alfred.proactivity.engine import (
     BRIEFING_SOURCES,
     BRIEFING_TOOLS,
+    DEFAULT_HEARTBEAT_CHECKLIST,
     HEARTBEAT_SOURCES,
     HEARTBEAT_TOOLS,
     ProactivityEngine,
     is_quiet_time,
     parse_when,
 )
+from alfred.proactivity.prompts import HEARTBEAT_PROMPT, IMPORTANT_EMAILS, MORNING_BRIEFING_PROMPT
 
 TZ = ZoneInfo("Europe/Madrid")
 
@@ -237,11 +239,11 @@ async def test_create_job_rejects_past_dates_and_snooze_creates_new_job(mock_app
 @pytest.mark.asyncio
 async def test_heartbeat_sends_and_remembers_recent(mock_app, settings):
     mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(
-        return_value="Tienes reunión en 30 min."
+        return_value="Tienes una reunión que confirmar por correo."
     )
     engine = ProactivityEngine(mock_app, settings)
 
-    assert await engine.run_heartbeat() == "Tienes reunión en 30 min."
+    assert await engine.run_heartbeat() == "Tienes una reunión que confirmar por correo."
     orchestrator = mock_app.bot_data["orchestrator"]
     assert orchestrator.run_background_task.call_args.kwargs["light"] is True
     # Solo unas pocas lecturas: el catálogo completo multiplicaría los tokens de cada latido
@@ -256,7 +258,25 @@ async def test_heartbeat_sends_and_remembers_recent(mock_app, settings):
     # El siguiente latido recibe el aviso previo para no repetirlo
     await engine.run_heartbeat()
     prompt = mock_app.bot_data["orchestrator"].run_background_task.call_args.args[0]
-    assert "reunión en 30 min" in prompt
+    assert "reunión que confirmar por correo" in prompt
+
+
+def test_heartbeat_leaves_google_calendar_and_tasks_to_google():
+    """Google ya avisa de sus eventos y tareas: el heartbeat no los consulta ni los recuerda."""
+    google = {"gcal_list_events", "gtasks_list_tasks"}
+    assert not google & {name for name, _ in HEARTBEAT_SOURCES}
+    assert not google & HEARTBEAT_TOOLS
+    assert "Google Calendar" not in DEFAULT_HEARTBEAT_CHECKLIST
+    assert "No recuerdes eventos de Google Calendar" in HEARTBEAT_PROMPT
+    # El briefing sigue resumiendo la agenda del día
+    assert google <= BRIEFING_TOOLS
+
+
+def test_heartbeat_and_briefing_share_the_important_email_rule():
+    """Ni el heartbeat ni el briefing mencionan boletines ni promociones."""
+    assert "Omite boletines" in IMPORTANT_EMAILS
+    assert IMPORTANT_EMAILS in HEARTBEAT_PROMPT
+    assert IMPORTANT_EMAILS in MORNING_BRIEFING_PROMPT
 
 
 @pytest.mark.asyncio

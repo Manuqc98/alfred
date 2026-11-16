@@ -160,7 +160,7 @@ alfred.db                # Base de datos en uso (gitignored)
 - Cuando una tarea necesita datos concretos, el motor los precarga con `AgentOrchestrator.collect_tool_context`:
   - Solo ejecuta herramientas `auto`, sin pasar por el LLM, con la misma redacción y encapsulado.
   - El resultado va en el prompt.
-  - El heartbeat lo usa con `HEARTBEAT_SOURCES` (calendario, tareas y correo) y el briefing con `BRIEFING_SOURCES` más el listado del inbox. Los dos reciben solo unas pocas lecturas (`HEARTBEAT_TOOLS` / `BRIEFING_TOOLS`), no el catálogo entero.
+  - El heartbeat lo usa con `HEARTBEAT_SOURCES` (solo el correo: de los eventos y tareas de Google ya avisa Google) y el briefing con `BRIEFING_SOURCES` más el listado del inbox. Los dos reciben solo unas pocas lecturas (`HEARTBEAT_TOOLS` / `BRIEFING_TOOLS`), no el catálogo entero.
   - La revisión de Hevy de los viernes precarga con `hevy_query_sql` los entrenos y las marcas de la semana.
   - No confíes en que el modelo, sobre todo el ligero, decida consultar algo por su cuenta.
 - El texto final se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
