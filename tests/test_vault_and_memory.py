@@ -81,7 +81,8 @@ def test_long_term_memory_lifecycle(tmp_path):
     memory.ensure_files()
     for name in ("USER.md", "MEMORY.md", "HEARTBEAT.md", "VENCIMIENTOS.md"):
         assert (vault / "02_Areas/Alfred" / name).exists()
-    assert "Google Calendar" in memory.read_heartbeat()
+    assert "gmail_list_unread" in memory.read_heartbeat()
+    assert "- Eventos de Google Calendar" not in memory.read_heartbeat()
     # La plantilla de vencimientos solo trae el formato, dentro de un comentario
     assert "AAAA-MM-DD | Qué vence" in memory.read_due_dates()
     assert parse_due_dates(memory.read_due_dates(), date(2026, 11, 13)) == ([], 0)

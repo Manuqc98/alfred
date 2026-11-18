@@ -124,3 +124,73 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
 - Lo escribe el manejador de errores de Telegram, con la traza completa. El usuario recibe un aviso de error interno.
 - `Otro proceso está usando el token del bot (409 Conflict).`: hay otra instancia en marcha (por ejemplo, `uv run alfred` con el servicio activo). Para una de las dos.
 - `Fallo de red con Telegram (…)`: cortes de red. El long polling se reconecta solo.
+
+### L. Certificado, token y firewall del receptor de salud
+- **Certificado** (5 años; la IP del portátil debe ser fija, con una reserva DHCP en el router):
+  ```bash
+  TLS=~/.config/alfred/health-tls
+  (umask 077 && mkdir -p "$TLS" && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout "$TLS/key.pem" -out "$TLS/cert.pem" -days 1825 -subj "/CN=Alfred salud" \
+    -addext "subjectAltName=IP:<IP del portátil>,IP:127.0.0.1")
+  ```
+- **`.env`**: `HEALTH_RECEIVER_PORT=8790`, `HEALTH_TLS_DIR` apuntando a esa carpeta y `HEALTH_WEBHOOK_TOKEN` generado con `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+- **Firewall**: ufw viene apagado en Linux Mint, y `systemctl is-active ufw` dice `active` aunque no filtre nada. Compruébalo con `sudo ufw status` («Estado: activo»). Para activarlo dejando abierto solo el receptor a la red de casa:
+  ```bash
+  sudo ufw default deny incoming
+  sudo ufw default allow outgoing
+  sudo ufw allow from <subred de casa, p. ej. 192.168.1.0/24> to any port 8790 proto tcp
+  sudo ufw enable
+  ```
+  `sudo ufw status verbose` debe listar la regla del 8790. Las respuestas a lo que sale del portátil (Telegram, Gemini, el enchufe del termo) y el mDNS siguen pasando.
+- **Red de casa en Alfred**: la misma subred en `HEALTH_ALLOWED_NETWORKS` (`.env`). Con ella, el receptor rechaza los envíos desde otras redes aunque sean privadas.
+- **Cambiar el token o el certificado** (o la IP del portátil): actualizar `.env` o regenerar, reiniciar Alfred y **recompilar e instalar la app**, que lleva ambos dentro.
+
+### M. No llegan datos del reloj
+- `/status` muestra «Salud: Últimos datos del reloj hace…». Con más de 36 h sale ⚠️.
+- Al arrancar, el log debe decir `Receptor de salud escuchando en 0.0.0.0:8790 (HTTPS).` Si no, busca `Receptor de salud desactivado: …` o `No se pudo arrancar el receptor de salud`, por ejemplo si el puerto ya está en uso.
+- `Salud: envío rechazado por token incorrecto.`: el token de la app no coincide con `.env`. Hay que recompilar la app.
+- `Salud: datos rechazados (errores de formato: N).`: la app envía otro formato. Revisa el contrato v1 (`INTEGRATIONS.md` §7).
+- Ninguna línea `Salud:`: el móvil no llega. Puede estar fuera de casa, faltar la regla de ufw o haber cambiado la IP del portátil.
+- **Prueba local**, que no guarda nada: `curl --cacert ~/.config/alfred/health-tls/cert.pem -X POST https://127.0.0.1:8790/health/v1` debe responder `{"ok": false, "error": "unauthorized"}`.
+
+### N. Compilar e instalar la app «Alfred Salud»
+- **Requisitos en el portátil**:
+  - JDK 21: `sudo apt install openjdk-21-jdk-headless`.
+  - Las command-line tools del SDK de Android en `~/Android/Sdk/cmdline-tools/latest`.
+  - Aceptar sus licencias, que lo hace el usuario: `~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager --licenses`.
+  - Instalar `sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"`.
+- **Secretos** en `android/local-secrets.properties` (0600, fuera de git):
+  - `alfred.url`: `https://<IP del portátil>:8790/health/v1`.
+  - `alfred.token`: el `HEALTH_WEBHOOK_TOKEN` de `.env`.
+  - `alfred.certPath`: el `cert.pem` de `HEALTH_TLS_DIR`.
+  - `signing.*`: el almacén de claves `~/.config/alfred-salud/release.jks` (0600) y su contraseña.
+  - Si se pierde el almacén de claves, la nueva versión no se puede instalar encima: hay que desinstalar la app antes.
+- **Compilar**: `cd android && umask 077 && ./gradlew test assembleRelease` (y `./gradlew lintRelease`, que debe quedar sin avisos). La primera vez tarda unos 5 minutos. El APK queda en `android/app/build/outputs/apk/release/app-release.apk` y lleva el token y el certificado dentro: no se comparte.
+- **Instalar**:
+  - Activar la depuración USB del móvil y conectarlo.
+  - `~/Android/Sdk/platform-tools/adb install -r android/app/build/outputs/apk/release/app-release.apk`.
+  - Desactivar de nuevo la depuración USB.
+- **En el móvil**: abrir «Alfred Salud», pulsar «Conceder permisos» (también la lectura en segundo plano) y luego «Sincronizar ahora». La primera vez envía los últimos 30 días.
+- **Estado**: la pantalla de la app muestra los permisos, si el móvil permite leer en segundo plano y el resultado del último envío. En Alfred, `/status` y el log (§5.M).
+
+### O. Cuotas de la SM1 (ADR-021)
+- **Activarlo**: `ODDSPAPI_API_KEY` en `.env` (la cuenta gratuita de oddspapi.io la crea el usuario) y reiniciar Alfred. Sin clave, o con `SM1_ODDS_BOOKMAKERS` vacío, el job no se registra.
+- **Log**:
+  - `SM1: winamax.es publica cuotas de N partidos de la jornada X.`: aviso enviado.
+  - `SM1: calendario de la RFEVB no disponible (…)`: sigue con el calendario guardado, si lo hay.
+  - `SM1: OddsPapi no responde (…)`: se reintenta en la siguiente revisión.
+  - `SM1: no se pueden revisar las cuotas (REQUEST_LIMIT_EXCEEDED | HTTP_401 …)`: cuota agotada o clave rechazada; el usuario recibe un aviso por jornada.
+- **Cuota restante** (no gasta peticiones ni muestra la clave):
+  ```bash
+  uv run python -c "
+  import asyncio, httpx
+  from alfred.config import Settings
+  from alfred.proactivity.sm1_odds import fetch_remaining_requests
+  async def main():
+      async with httpx.AsyncClient(timeout=15) as client:
+          print(await fetch_remaining_requests(client, Settings().oddspapi_api_key.get_secret_value()))
+  asyncio.run(main())"
+  ```
+- **Estado**: `uv run python -c "import sqlite3; print(sqlite3.connect('alfred.db').execute(\"SELECT value FROM kv_state WHERE key='sm1_odds_watch'\").fetchone())"`. Borrar esa fila hace que la jornada se vuelva a vigilar desde cero.
+- **Nueva temporada**: el grupo de la SM1 en la RFEVB cambia (`SM1_RFEVB_GROUP_ID`; el informe SM1 de los viernes lo tiene en `superliga_bot/league/teams_catalog.py`). El torneo de OddsPapi (`SM1_ODDSPAPI_TOURNAMENT_ID=1480`) no debería cambiar; se comprueba con `/v4/tournaments?sportId=23`, que gasta 1 petición.
+- Fuera de temporada no hay jornada próxima y no se gasta ninguna petición.

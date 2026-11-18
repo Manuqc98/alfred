@@ -176,10 +176,25 @@ flowchart LR
 - [x] Vigilante del PC sin LLM: systemd, crons y copias de seguridad, discos y batería (`config/pc_watch.yaml`).
 - [x] Manejador de errores del gateway de Telegram.
 
+### Fase 16: Datos del reloj (Health Connect, ADR-019)
+- [x] Receptor HTTPS en la red local, contrato v1 y tabla `health_records`.
+- [x] Resúmenes en código para el Morning Briefing, la revisión del domingo y la de Hevy.
+- [x] App Android «Alfred Salud» (lectura de Health Connect, envío a las 07:30 y a las 22:00).
+- [x] Puesta en marcha en el móvil: IP fija, regla de ufw, permisos y primera carga de 30 días.
+- [x] Pasos, calorías y pulso leídos solo de Zepp, sin sumar los del móvil (app 1.3).
+- [x] Sincronización a la hora local exacta tras los cambios de hora y sin cierres por errores de Health Connect (app 1.4).
+- [x] Datos del reloj para recomendaciones: sin cifras en el briefing y `health_summary` en la conversación.
+
+### Fase 17: Briefing a medida y termo según el calendario
+- [x] Briefing con las tareas del día en la agenda, solo correos importantes y sin precio de la luz ni horario del termo.
+- [x] El termo no calienta para la ducha de la noche los días de vóley o gimnasio (ADR-020).
+
+### Fase 18: Cuotas de la SM1
+- [x] Aviso sin LLM cuando Winamax y 1xBet publican la cuota de ganador de los partidos de la jornada, con el calendario de la RFEVB y las cuotas de OddsPapi (ADR-021).
+
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).
 - [ ] Temas de foro de Telegram por dominio (Gym, Dinero, Notas) con sesiones separadas.
 - [ ] Vigilantes por condición (p. ej. caída de un valor > 5 %).
 - [ ] Procedimientos guardados ("recetas") reutilizables.
-- [ ] Datos del reloj (pulso, sueño, peso) a través de Health Connect.
 - [ ] Gastos del mes, bajo demanda o en el briefing.

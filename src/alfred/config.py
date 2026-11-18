@@ -188,6 +188,14 @@ class Settings(BaseSettings):
         default=15,
         description="Minutos entre revisiones de alertas del termo (wiz-termo-pvpc); 0 = desactivado",
     )
+    termo_skip_shower_keywords: str = Field(
+        default="",
+        description=(
+            "Palabras, separadas por comas, del título de un evento con hora tras el que el usuario "
+            "se ducha fuera: ese día el termo solo calienta para la primera ducha. "
+            "Vacío = desactivado (ADR-020)"
+        ),
+    )
     tradeando_watch_interval_minutes: int = Field(
         default=5,
         description="Minutos entre revisiones del bot de Tradeando en horario de sesión; 0 = desactivado",
@@ -213,6 +221,77 @@ class Settings(BaseSettings):
         ge=-180,
         le=180,
         description="Longitud para la previsión del tiempo del briefing",
+    )
+
+    # Cuotas de la SM1 (voleibol): aviso cuando las casas publican los partidos (ADR-021)
+    oddspapi_api_key: Optional[SecretStr] = Field(
+        default=None,
+        description="Clave del plan gratuito de OddsPapi; sin clave el vigilante no se activa",
+    )
+    sm1_odds_bookmakers: str = Field(
+        default="winamax.es,1xbet",
+        description="Casas que se vigilan, separadas por comas (nombres de OddsPapi)",
+    )
+    sm1_odds_links: str = Field(
+        default="",
+        description="Enlace del aviso por casa, «casa=https://…» separados por comas",
+    )
+    sm1_odds_start_hours: int = Field(
+        default=18,
+        ge=1,
+        le=72,
+        description="Horas antes del primer partido de la jornada en que empieza a revisar",
+    )
+    sm1_odds_fast_hours: int = Field(
+        default=6,
+        ge=0,
+        le=72,
+        description="Horas antes del primer partido en que pasa a revisar con más frecuencia",
+    )
+    sm1_odds_slow_minutes: int = Field(
+        default=60,
+        ge=5,
+        description="Minutos entre revisiones al principio de la ventana",
+    )
+    sm1_odds_fast_minutes: int = Field(
+        default=15,
+        ge=5,
+        description="Minutos entre revisiones en las últimas horas antes del primer partido",
+    )
+    sm1_rfevb_group_id: int = Field(
+        default=206,
+        description="Grupo de la SM1 en el API de la RFEVB (cambia cada temporada)",
+    )
+    sm1_oddspapi_tournament_id: int = Field(
+        default=1480,
+        description="Torneo de la Superliga Masculina española en OddsPapi",
+    )
+
+    # Datos del reloj (app «Alfred Salud» → receptor HTTPS en la red local, ADR-019)
+    health_receiver_port: int = Field(
+        default=0,
+        ge=0,
+        le=65535,
+        description="Puerto del receptor HTTPS de datos de salud; 0 = desactivado",
+    )
+    health_receiver_host: str = Field(
+        default="0.0.0.0",
+        description="Dirección en la que escucha el receptor de salud",
+    )
+    health_allowed_networks: str = Field(
+        default="",
+        description=(
+            "Redes (CIDR, separadas por comas) desde las que el receptor de salud acepta envíos, "
+            "además del propio equipo; vacío = cualquier red privada"
+        ),
+    )
+    health_webhook_token: Optional[SecretStr] = Field(
+        default=None,
+        description="Token que envía la app Alfred Salud (Authorization: Bearer), 32+ caracteres",
+    )
+    health_tls_dir: Optional[Path] = Field(
+        default=None,
+        description="Carpeta con cert.pem y key.pem del receptor de salud",
     )
 
     # Audio & Transcripción

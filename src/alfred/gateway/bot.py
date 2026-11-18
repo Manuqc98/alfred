@@ -41,6 +41,7 @@ from alfred.gateway.handlers import (
     voice_message_handler,
     wake_command,
 )
+from alfred.health.receiver import HealthReceiver
 from alfred.mcp.client import MCPManager
 from alfred.memory.db import get_state, init_db
 from alfred.memory.longterm import LongTermMemory
@@ -110,10 +111,22 @@ def create_bot_application(
             logger.info("Iniciando Motor Proactivo...")
             await app.bot_data["proactivity_engine"].start()
 
+        receiver = app.bot_data.get("health_receiver")
+        if receiver:
+            try:
+                await receiver.start()
+            except Exception as exc:
+                # Sin receptor Alfred sigue funcionando: solo faltarán los datos del reloj
+                logger.error("No se pudo arrancar el receptor de salud: %s", exc)
+                app.bot_data["health_receiver"] = None
+
     async def on_post_shutdown(app: Application) -> None:
         """Cierre ordenado de subprocesos, motor proactivo y sesiones MCP."""
         if "proactivity_engine" in app.bot_data:
             app.bot_data["proactivity_engine"].stop()
+
+        if app.bot_data.get("health_receiver"):
+            await app.bot_data["health_receiver"].stop()
 
         if mcp_manager:
             logger.info("Cerrando sesiones y subprocesos MCP...")
@@ -136,6 +149,7 @@ def create_bot_application(
     application.bot_data["alfred_tone"] = settings.alfred_tone
     application.bot_data["read_later_note"] = settings.read_later_note
     application.bot_data["timezone"] = settings.timezone
+    application.bot_data["health_receiver"] = HealthReceiver.from_settings(settings)
     application.bot_data["orchestrator"] = orchestrator
     application.bot_data["transcriber"] = transcriber
     application.bot_data["mcp_manager"] = mcp_manager

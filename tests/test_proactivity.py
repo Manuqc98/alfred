@@ -16,12 +16,14 @@ from alfred.memory.schedules import add_job, get_job, list_jobs
 from alfred.proactivity.engine import (
     BRIEFING_SOURCES,
     BRIEFING_TOOLS,
+    DEFAULT_HEARTBEAT_CHECKLIST,
     HEARTBEAT_SOURCES,
     HEARTBEAT_TOOLS,
     ProactivityEngine,
     is_quiet_time,
     parse_when,
 )
+from alfred.proactivity.prompts import HEARTBEAT_PROMPT, IMPORTANT_EMAILS, MORNING_BRIEFING_PROMPT
 
 TZ = ZoneInfo("Europe/Madrid")
 
@@ -237,11 +239,11 @@ async def test_create_job_rejects_past_dates_and_snooze_creates_new_job(mock_app
 @pytest.mark.asyncio
 async def test_heartbeat_sends_and_remembers_recent(mock_app, settings):
     mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(
-        return_value="Tienes reunión en 30 min."
+        return_value="Tienes una reunión que confirmar por correo."
     )
     engine = ProactivityEngine(mock_app, settings)
 
-    assert await engine.run_heartbeat() == "Tienes reunión en 30 min."
+    assert await engine.run_heartbeat() == "Tienes una reunión que confirmar por correo."
     orchestrator = mock_app.bot_data["orchestrator"]
     assert orchestrator.run_background_task.call_args.kwargs["light"] is True
     # Solo unas pocas lecturas: el catálogo completo multiplicaría los tokens de cada latido
@@ -256,7 +258,25 @@ async def test_heartbeat_sends_and_remembers_recent(mock_app, settings):
     # El siguiente latido recibe el aviso previo para no repetirlo
     await engine.run_heartbeat()
     prompt = mock_app.bot_data["orchestrator"].run_background_task.call_args.args[0]
-    assert "reunión en 30 min" in prompt
+    assert "reunión que confirmar por correo" in prompt
+
+
+def test_heartbeat_leaves_google_calendar_and_tasks_to_google():
+    """Google ya avisa de sus eventos y tareas: el heartbeat no los consulta ni los recuerda."""
+    google = {"gcal_list_events", "gtasks_list_tasks"}
+    assert not google & {name for name, _ in HEARTBEAT_SOURCES}
+    assert not google & HEARTBEAT_TOOLS
+    assert "Google Calendar" not in DEFAULT_HEARTBEAT_CHECKLIST
+    assert "No recuerdes eventos de Google Calendar" in HEARTBEAT_PROMPT
+    # El briefing sigue resumiendo la agenda del día
+    assert google <= BRIEFING_TOOLS
+
+
+def test_heartbeat_and_briefing_share_the_important_email_rule():
+    """Ni el heartbeat ni el briefing mencionan boletines ni promociones."""
+    assert "Omite boletines" in IMPORTANT_EMAILS
+    assert IMPORTANT_EMAILS in HEARTBEAT_PROMPT
+    assert IMPORTANT_EMAILS in MORNING_BRIEFING_PROMPT
 
 
 @pytest.mark.asyncio
@@ -422,6 +442,71 @@ async def test_hevy_weekly_job_is_friday_morning_and_recorded(mock_app, settings
     assert recorded[1] == "Revisión semanal de Hevy"
 
 
+async def _ingest_days(db_path, *days):
+    from alfred.health.schema import HealthPayload
+    from alfred.health.store import ingest
+
+    payload = {"version": 1, "days": list(days)}
+    await ingest(db_path, HealthPayload.model_validate_json(json.dumps(payload)))
+
+
+@pytest.mark.asyncio
+async def test_briefing_includes_the_watch_summary_only_with_data(mock_app, settings):
+    engine = ProactivityEngine(mock_app, settings)
+    orchestrator = mock_app.bot_data["orchestrator"]
+    now = datetime(2026, 11, 14, 8, 0, tzinfo=TZ)
+
+    await engine.generate_morning_briefing("1", now=now)
+    assert "[salud]" not in orchestrator.run_background_task.call_args.args[0]
+
+    await _ingest_days(settings.database_path, {"date": "2026-11-13", "steps": 8000})
+    await engine.generate_morning_briefing("1", now=now)
+
+    prompt = orchestrator.run_background_task.call_args.args[0]
+    assert "[salud] Ayer: 8.000 pasos." in prompt
+    # Las cifras del reloj no se listan: solo sirven para una recomendación breve
+    assert "no listes sus cifras" in prompt
+
+
+@pytest.mark.asyncio
+async def test_weekly_review_job_uses_the_code_prompt_and_the_watch_week(mock_app, settings):
+    from alfred.proactivity.prompts import WEEKLY_REVIEW_PROMPT
+
+    engine = ProactivityEngine(mock_app, settings)
+    await engine._seed_system_jobs()
+    jobs = await list_jobs(settings.database_path)
+    job = next(j for j in jobs if j.system_key == "weekly_review")
+    orchestrator = mock_app.bot_data["orchestrator"]
+
+    await engine._run_job(job.id)
+    assert orchestrator.run_background_task.call_args.args[0] == WEEKLY_REVIEW_PROMPT
+    mock_app.bot.send_message.assert_awaited()
+
+    today = datetime.now(TZ).date().isoformat()
+    await _ingest_days(settings.database_path, {"date": today, "steps": 9000})
+    await engine._run_job(job.id)
+
+    prompt = orchestrator.run_background_task.call_args.args[0]
+    assert prompt.startswith(WEEKLY_REVIEW_PROMPT)
+    assert "<salud>\n[salud] Semana del" in prompt and "No hagas un apartado" in prompt
+
+
+@pytest.mark.asyncio
+async def test_hevy_weekly_adds_the_watch_week(mock_app, settings):
+    mock_app.bot_data["mcp_manager"] = _hevy_mcp()
+    orchestrator = mock_app.bot_data["orchestrator"]
+    engine = ProactivityEngine(mock_app, settings)
+
+    await engine.run_hevy_weekly()
+    prompt = orchestrator.run_background_task.call_args.args[0]
+    assert "<reloj>\n(sin datos del reloj)\n</reloj>" in prompt
+
+    today = datetime.now(TZ).date().isoformat()
+    await _ingest_days(settings.database_path, {"date": today, "steps": 9000})
+    await engine.run_hevy_weekly()
+    assert "<reloj>\n[salud] Semana del" in orchestrator.run_background_task.call_args.args[0]
+
+
 @pytest.mark.asyncio
 async def test_briefing_command_manual_execution():
     """El comando /briefing usa una tarea de fondo entregada en la sesión del usuario."""
@@ -450,7 +535,7 @@ async def test_briefing_command_manual_execution():
     assert msg.reply_text.call_count >= 2
 
 
-def _briefing_manager(*names, prices="{}"):
+def _briefing_manager(*names):
     """MCPManager falso con las herramientas de casa y Tradeando que usa el briefing."""
     manager = MagicMock()
     tools = []
@@ -459,31 +544,156 @@ def _briefing_manager(*names, prices="{}"):
         tool.name = name
         tools.append(tool)
     manager.get_tools.return_value = tools
-    manager.call_tool = AsyncMock(return_value=prices)
+    manager.call_tool = AsyncMock(return_value="{}")
+    return manager
+
+
+def _showers_manager(events, termo_reply=None):
+    """MCPManager falso con el calendario y el termo para las duchas tras un entreno."""
+    manager = _briefing_manager("gcal_list_events", "termo_plan", "termo_ducha")
+    plan = {
+        "dias": [
+            {
+                "fecha": "2026-11-16",
+                "duchas": [
+                    {"hora": "07:15", "omitida": False},
+                    {"hora": "19:00", "omitida": False},
+                    {"hora": "22:30", "omitida": True},
+                ],
+            }
+        ]
+    }
+
+    async def call_tool(name, args):
+        if name == "gcal_list_events":
+            return json.dumps({"count": len(events), "events": events})
+        if name == "termo_plan":
+            return json.dumps(plan)
+        return termo_reply or json.dumps({**args, "omitida": True, "dia": {}})
+
+    manager.call_tool = AsyncMock(side_effect=call_tool)
     return manager
 
 
 @pytest.mark.asyncio
-async def test_briefing_adds_home_weather_and_tradeando_data(mock_app, settings, monkeypatch):
-    prices = json.dumps(
-        {
-            "dias": [
-                {
-                    "fecha": "2026-11-13",
-                    "publicados": True,
-                    "precios": [
-                        {"inicio": f"2026-11-13T{h:02d}:00:00+01:00", "eur_kwh": 0.1 + h / 100}
-                        for h in range(24)
-                    ],
-                }
-            ]
-        }
+async def test_termo_showers_skips_the_showers_after_a_training_once_a_day(mock_app, settings):
+    settings.termo_skip_shower_keywords = "voley, Gimnasio"
+    events = [
+        {"summary": "Pedro Voley - Cumpleaños", "start": "2026-11-16", "end": "2026-11-17"},
+        {"summary": "Dentista", "start": "2026-11-16T10:00:00+01:00"},
+        {"summary": "🏋️ GIMNASIO — Pierna", "start": "2026-11-16T17:30:00+01:00"},
+    ]
+    manager = _showers_manager(events)
+    mock_app.bot_data["mcp_manager"] = manager
+    engine = ProactivityEngine(mock_app, settings)
+    morning = datetime(2026, 11, 16, 7, 45, tzinfo=TZ)
+
+    assert await engine.run_termo_showers(now=morning) == ["19:00"]
+
+    manager.call_tool.assert_any_await(
+        "termo_ducha", {"fecha": "2026-11-16", "hora": "19:00", "omitir": True}
     )
-    manager = _briefing_manager("termo_plan", "pvpc_precios", "tradeando_today", prices=prices)
+    state = json.loads(await get_state(settings.database_path, "termo_skipped_showers"))
+    assert state == {
+        "date": "2026-11-16",
+        "showers": ["19:00"],
+        "event": "17:30",
+        "keyword": "gimnasio",
+    }
+
+    # A las 11:45 ya no se toca: si el usuario la recuperó, se queda recuperada
+    manager.call_tool.reset_mock()
+    assert await engine.run_termo_showers(now=morning.replace(hour=11)) == []
+    manager.call_tool.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_termo_showers_keeps_what_was_skipped_when_a_later_call_fails(mock_app, settings):
+    settings.termo_skip_shower_keywords = "gimnasio"
+    events = [{"summary": "Gimnasio", "start": "2026-11-16T17:30:00+01:00"}]
+    plan = {
+        "dias": [
+            {
+                "fecha": "2026-11-16",
+                "duchas": [{"hora": h, "omitida": False} for h in ("07:15", "19:00", "22:30")],
+            }
+        ]
+    }
+
+    async def call_tool(name, args):
+        if name == "gcal_list_events":
+            return json.dumps({"events": events})
+        if name == "termo_plan":
+            return json.dumps(plan)
+        if args["hora"] == "22:30":
+            return json.dumps({"error": "el demonio no responde"})
+        return json.dumps({**args, "omitida": True})
+
+    manager = _briefing_manager("gcal_list_events", "termo_plan", "termo_ducha")
+    manager.call_tool = AsyncMock(side_effect=call_tool)
+    mock_app.bot_data["mcp_manager"] = manager
+    # Un estado ilegible de otro día no rompe la revisión
+    await set_state(settings.database_path, "termo_skipped_showers", "no es json")
+    engine = ProactivityEngine(mock_app, settings)
+    morning = datetime(2026, 11, 16, 7, 45, tzinfo=TZ)
+
+    assert await engine.run_termo_showers(now=morning) == ["19:00"]
+    state = json.loads(await get_state(settings.database_path, "termo_skipped_showers"))
+    assert state["showers"] == ["19:00"]
+    # Ya consta que hoy se quitó una: a las 11:45 no se vuelve a tocar
+    manager.call_tool.reset_mock()
+    assert await engine.run_termo_showers(now=morning.replace(hour=11)) == []
+    manager.call_tool.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_termo_showers_does_nothing_without_a_timed_training(mock_app, settings, caplog):
+    settings.termo_skip_shower_keywords = "voley,gimnasio"
+    morning = datetime(2026, 11, 16, 7, 45, tzinfo=TZ)
+    birthday = [{"summary": "Pedro Voley - Cumpleaños", "start": "2026-11-16", "end": "2026-11-17"}]
+    manager = _showers_manager(birthday)
+    mock_app.bot_data["mcp_manager"] = manager
+    engine = ProactivityEngine(mock_app, settings)
+
+    assert await engine.run_termo_showers(now=morning) == []
+    assert [c.args[0] for c in manager.call_tool.await_args_list] == ["gcal_list_events"]
+
+    # Si el termo no confirma, no se guarda nada y se reintenta en la siguiente revisión
+    training = [{"summary": "Entreno vóley", "start": "2026-11-16T17:00:00+01:00"}]
+    error = json.dumps({"error": "Ducha secreta 22:30 no configurada"})
+    mock_app.bot_data["mcp_manager"] = _showers_manager(training, termo_reply=error)
+    with caplog.at_level("WARNING"):
+        assert await engine.run_termo_showers(now=morning) == []
+    assert await get_state(settings.database_path, "termo_skipped_showers") is None
+    assert (
+        "ValueError" in caplog.text and "secreta" not in caplog.text and "vóley" not in caplog.text
+    )
+
+    # Sin palabras clave, en hibernación o sin la herramienta del termo, ni se consulta
+    for keywords, sleeping, tools in (
+        ("", False, ("gcal_list_events", "termo_plan", "termo_ducha")),
+        ("voley", True, ("gcal_list_events", "termo_plan", "termo_ducha")),
+        ("voley", False, ("gcal_list_events", "termo_plan")),
+    ):
+        settings.termo_skip_shower_keywords = keywords
+        manager = _briefing_manager(*tools)
+        mock_app.bot_data["mcp_manager"] = manager
+        mock_app.bot_data["is_sleeping"] = sleeping
+        assert await ProactivityEngine(mock_app, settings).run_termo_showers(now=morning) == []
+        manager.call_tool.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_briefing_adds_weather_tradeando_and_skipped_showers_but_no_prices(
+    mock_app, settings, monkeypatch
+):
+    manager = _briefing_manager("termo_plan", "pvpc_precios", "tradeando_today")
     mock_app.bot_data["mcp_manager"] = manager
     settings.weather_latitude, settings.weather_longitude = 40.0, -3.0
     forecast = AsyncMock(return_value={"daily": {"time": ["2026-11-13"], "weather_code": [3]}})
     monkeypatch.setattr("alfred.proactivity.engine.fetch_forecast", forecast)
+    skipped = {"date": "2026-11-13", "showers": ["19:00"], "event": "17:30", "keyword": "gimnasio"}
+    await set_state(settings.database_path, "termo_skipped_showers", json.dumps(skipped))
     engine = ProactivityEngine(mock_app, settings)
     friday = datetime(2026, 11, 13, 8, 0, tzinfo=TZ)
 
@@ -491,21 +701,20 @@ async def test_briefing_adds_home_weather_and_tradeando_data(mock_app, settings,
 
     orchestrator = mock_app.bot_data["orchestrator"]
     orchestrator.collect_tool_context.assert_awaited_once_with(
-        BRIEFING_SOURCES
-        + [
-            ("termo_plan", {"fecha": "2026-11-13"}),
-            ("tradeando_today", {"fecha": "2026-11-12"}),
-        ]
+        BRIEFING_SOURCES + [("tradeando_today", {"fecha": "2026-11-12"})]
     )
     forecast.assert_awaited_once_with(40.0, -3.0, "Europe/Madrid")
-    # Los precios se resumen en código: al prompt no llegan las 24 horas
-    manager.call_tool.assert_awaited_once_with("pvpc_precios", {"fecha": "2026-11-13"})
+    # Ni el precio de la luz ni el plan del termo: solo se dan si el usuario los pide
+    manager.call_tool.assert_not_called()
     prompt = orchestrator.run_background_task.call_args.args[0]
     assert "[open_meteo] Hoy (viernes 13/11): cubierto." in prompt
-    assert "[pvpc_precios] Precio de la luz (PVPC) del 13/11" in prompt
-    assert "Horas más baratas: 0–6 h" in prompt and "eur_kwh" not in prompt
+    assert "Termo: hoy no calienta para la ducha de las 19:00, porque a las 17:30" in prompt
     assert "hay sesión de mercado" in prompt
     assert orchestrator.run_background_task.call_args.kwargs["include_tools"] == BRIEFING_TOOLS
+
+    # La nota de las duchas es solo del día en que se omitieron
+    await engine.generate_morning_briefing("1", now=datetime(2026, 11, 14, 8, 0, tzinfo=TZ))
+    assert "Termo:" not in orchestrator.run_background_task.call_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -518,7 +727,7 @@ async def test_briefing_skips_data_that_is_not_available(mock_app, settings, mon
     engine = ProactivityEngine(mock_app, settings)
     orchestrator = mock_app.bot_data["orchestrator"]
 
-    # Sin coordenadas no se pide la previsión; sin wiz-termo-pvpc, ni plan ni precios
+    # Sin coordenadas no se pide la previsión
     await engine.generate_morning_briefing("1", now=datetime(2026, 11, 14, 8, 0, tzinfo=TZ))
     assert orchestrator.collect_tool_context.call_args.args[0] == BRIEFING_SOURCES + [
         ("tradeando_today", {"fecha": "2026-11-13"})
@@ -667,6 +876,21 @@ async def test_termo_watch_is_scheduled_every_15_minutes(mock_app, settings):
     await engine.start()
     job = engine.scheduler.get_job("termo_watch")
     assert job and job.trigger.interval == timedelta(minutes=15)
+    # Sin palabras clave no se revisan las duchas
+    assert engine.scheduler.get_job("termo_showers") is None
+    engine.stop()
+
+
+@pytest.mark.asyncio
+async def test_termo_showers_run_before_the_briefing_and_before_noon(mock_app, settings):
+    settings.termo_skip_shower_keywords = "gimnasio"
+    engine = ProactivityEngine(mock_app, settings)
+    await engine.start()
+    job = engine.scheduler.get_job("termo_showers")
+    after_midnight = datetime(2026, 11, 16, 0, 1, tzinfo=TZ)
+    first = job.trigger.get_next_fire_time(None, after_midnight)
+    second = job.trigger.get_next_fire_time(first, first + timedelta(minutes=1))
+    assert (first.hour, first.minute, second.hour, second.minute) == (7, 45, 11, 45)
     engine.stop()
 
 

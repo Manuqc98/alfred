@@ -16,6 +16,7 @@ Alfred no solo responde: te escribe cuando hay algo útil que decir, recuerda lo
 | Vigilante de Tradeando | Cada `TRADEANDO_WATCH_INTERVAL_MINUTES` (5); solo avisa en sesión de mercado | No | Incidencia pendiente y caída del bot en `kv_state` |
 | Vencimientos | Cada `DUE_DATES_INTERVAL_MINUTES` (60) fuera del horario de silencio | No | Último umbral avisado de cada fecha en `kv_state` |
 | Vigilante del PC | Cada `PC_WATCH_INTERVAL_MINUTES` (15) fuera del horario de silencio | No | Incidencias vistas y avisadas en `kv_state` |
+| Cuotas de la SM1 | Despierta cada 5 min; consulta solo en la ventana previa al primer partido de la jornada (§14) | No | Calendario, casas avisadas y última revisión en `kv_state` |
 
 ```mermaid
 sequenceDiagram
@@ -45,10 +46,10 @@ sequenceDiagram
 
 | `system_key` | Cuándo | Contenido |
 |---|---|---|
-| `morning_briefing` | `0 8 * * *` | Eventos de hoy, tareas pendientes/vencidas, correos sin leer de la bandeja principal, notas del inbox y un bloque final «Casa y día» (tiempo, luz, termo y Tradeando; ver §10). También bajo demanda con `/briefing`. Datos precargados sin LLM (`BRIEFING_SOURCES` y listado del inbox leído del disco): una sola petición, con las lecturas de `BRIEFING_TOOLS` por si falta algún detalle. Su prompt sale siempre del código, no de la fila sembrada. |
-| `hevy_weekly` | `0 10 * * fri` | Repaso de la semana de gimnasio con IA y borrado de las rutinas y carpetas «Semana …» (ver §5). |
+| `morning_briefing` | `0 8 * * *` | «Agenda del día» con los eventos y las tareas que vencen hoy o ya vencidas, solo los correos importantes (piden acción o respuesta, o traen una fecha, un pago o un trámite), notas del inbox, enfoque del día y un bloque final «Casa y día» (tiempo, ducha que hoy no calienta el termo y Tradeando; ver §10). Con datos del reloj, una recomendación breve para el día, sin cifras (§13). El precio de la luz y el horario del termo no aparecen: solo se dan si el usuario los pide. También bajo demanda con `/briefing`. Datos precargados sin LLM (`BRIEFING_SOURCES` y listado del inbox leído del disco): una sola petición, con las lecturas de `BRIEFING_TOOLS` por si falta algún detalle. Su prompt sale siempre del código, no de la fila sembrada. |
+| `hevy_weekly` | `0 10 * * fri` | Repaso de la semana de gimnasio con IA, junto al sueño y la recuperación del reloj (§13), y borrado de las rutinas y carpetas «Semana …» (ver §5). |
 | `ibkr_weekly` | `0 15 * * fri` | Sin LLM.<br>1. Lanza `broker_sync`, que descarga el extracto Flex oficial de Interactive Brokers.<br>2. Lee las posiciones abiertas del CSV (`finance/ibkr_report.py`).<br>3. Envía el valor, el coste y la ganancia o pérdida latente, las 3 posiciones que más ganan y las 3 que más pierden, y la rentabilidad de cada activo en su divisa.<br>Si la sincronización falla, avisa y usa el último extracto con su fecha. Los datos son del cierre del día hábil anterior. |
-| `weekly_review` | `0 19 * * sun` | Entrenos de la semana, agenda destacada, tareas y notas nuevas; 3 focos para la siguiente. |
+| `weekly_review` | `0 19 * * sun` | Entrenos de la semana, agenda destacada, tareas y notas nuevas; 3 focos para la siguiente. Con datos del reloj, una o dos recomendaciones para la semana dentro de los focos, sin un apartado de cifras (§13). Su prompt sale del código, no de la fila sembrada. |
 
 Los prompts están en `proactivity/prompts.py`. Si una tarea de sistema falla porque la API se ha quedado sin saldo (HTTP 402), Alfred lo avisa por Telegram una vez al día. Se siembran **una sola vez**: si cancelas una desde `/reminders`, no reaparece al reiniciar. Se omiten mientras Alfred hiberna (`/sleep`).
 
@@ -74,12 +75,14 @@ Comportamiento:
 
 ## 4. Heartbeat (proactividad sin ruido)
 
-Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: eventos en las próximas 2 horas que requieran preparación, correos sin leer que requieran acción hoy y tareas vencidas). Recibe además los 3 últimos avisos enviados para no repetirlos.
+Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: correos sin leer que requieran acción hoy). Recibe además los 3 últimos avisos enviados para no repetirlos.
 
-- **Datos precargados**: antes de llamar al LLM, Alfred consulta directamente, sin LLM, las fuentes de `HEARTBEAT_SOURCES` (`gcal_list_events` de hoy y mañana, `gtasks_list_tasks` y `gmail_list_unread`) con `collect_tool_context`. El resultado, enmascarado y encapsulado, va en el prompt.
+- **Sin eventos de Google Calendar ni tareas de Google Tasks**: Google ya avisa de ellos y el Morning Briefing los resume, así que el heartbeat no los consulta y su prompt le prohíbe recordarlos aunque la checklist los pida. Los recordatorios de Alfred (`schedule_create`) y los vencimientos (§11) siguen avisando por su cuenta.
+- **Solo correos importantes**: los que piden una acción o una respuesta o traen una fecha, un pago o un trámite. Omite boletines, promociones, publicidad y avisos genéricos. Es el mismo criterio que el briefing (`IMPORTANT_EMAILS` en `prompts.py`).
+- **Datos precargados**: antes de llamar al LLM, Alfred consulta directamente, sin LLM, las fuentes de `HEARTBEAT_SOURCES` (`gmail_list_unread`) con `collect_tool_context`. El resultado, enmascarado y encapsulado, va en el prompt.
   - Así el modelo ligero no puede responder `[SILENT]` sin haber mirado nada.
   - Cada latido cuesta una sola petición al LLM.
-  - Solo recibe las lecturas de `HEARTBEAT_TOOLS` (calendario, tareas, un hilo de correo y el vault) para los puntos de la checklist que esos datos no cubran. El catálogo completo multiplicaba por diez los tokens de cada latido.
+  - Solo recibe las lecturas de `HEARTBEAT_TOOLS` (un hilo de correo y el vault) para los puntos de la checklist que esos datos no cubran. El catálogo completo multiplicaba por diez los tokens de cada latido.
 - Si nada requiere atención responde `[SILENT]` y no se envía nada.
 - Respeta `QUIET_HOURS_START`/`QUIET_HOURS_END` (por defecto 23:00–07:30) y la hibernación.
 - Usa `LLM_LIGHT_MODEL` si está configurado para abaratar las comprobaciones.
@@ -132,6 +135,20 @@ El termo lo gobierna un demonio aparte (`INTEGRATIONS.md` §4.8) que solo genera
 - Se entrega también en hibernación (`/sleep`), como los recordatorios: son errores que el usuario quiere saber.
 - Sin el servidor `wiz-termo-pvpc` conectado no hace nada.
 
+### Duchas tras un entreno (ADR-020)
+
+Los días de vóley o gimnasio el usuario se ducha allí, así que el termo no necesita calentar para la ducha de la noche. `run_termo_showers` lo decide **sin LLM** (`proactivity/termo_showers.py`):
+
+1. A las 07:45 (antes del briefing) y a las 11:45 (antes de que empiece a calentar para la ducha de la noche) lee el calendario de hoy con `gcal_list_events`.
+2. Busca el primer evento **con hora** cuyo título lleve alguna palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, sin distinguir mayúsculas ni tildes. Los eventos de todo el día (cumpleaños, festivos) y los cancelados no cuentan.
+3. Omite con `termo_ducha(omitir=true)` las duchas de hoy de `termo_plan` que aún no han pasado, menos la primera (la de la mañana). No se compara con la hora del evento: el entreno puede empezar a la misma hora que la ducha de la noche.
+4. Guarda en `kv_state` (`termo_skipped_showers`) el día, las duchas, la hora del evento y la palabra. El briefing lo añade a «Casa y día» con 🚿.
+
+- Solo actúa **una vez al día**: si el usuario recupera la ducha («hoy me ducho en casa»), el modelo la recupera con `termo_ducha(omitir=false)`, que pide confirmación, y la revisión de las 11:45 no la vuelve a quitar.
+- Ante cualquier fallo (calendario sin autorizar, termo caído o sin confirmar) no omite nada y reintenta en la siguiente revisión: el termo calienta como siempre, que es lo seguro. Si falla a medias, guarda las que sí omitió: salen en el briefing y no se vuelven a tocar ese día. El log solo guarda el tipo de error y el número de duchas, nunca títulos ni horas.
+- La línea del briefing dice que hay «un entreno o un partido», sin la palabra clave tal cual. Un estado guardado que no se pueda leer se ignora.
+- Sin palabras clave, en hibernación (`/sleep`) o sin las herramientas `gcal_list_events`, `termo_plan` y `termo_ducha` conectadas, no hace nada.
+
 ---
 
 ## 9. Vigilante del bot de Tradeando (`tradeando`)
@@ -158,15 +175,14 @@ El briefing cierra con un bloque de una línea por dato. Todo se prepara en cód
 | Dato | Fuente | Cuándo se incluye |
 |---|---|---|
 | Tiempo de hoy y mañana | Open-Meteo (sin clave ni cuenta) | Solo si están definidas `WEATHER_LATITUDE` y `WEATHER_LONGITUDE` |
-| Horas baratas y caras de luz | `pvpc_precios`, resumido en código: media, 6 horas más baratas y 4 más caras | Si la herramienta está conectada |
-| Plan del termo de hoy | `termo_plan` | Si la herramienta está conectada |
+| Ducha que hoy no calienta el termo | `termo_skipped_showers` en `kv_state` (§8) | Si hoy se omitió alguna por un entreno |
 | Sesión de ayer de Tradeando | `tradeando_today` con la fecha de ayer | Si ayer fue laborable y la herramienta está conectada |
 | Aviso de sesión de hoy | Nota fija en código | De lunes a viernes, si `tradeando_today` está conectada |
 
 - Sigue siendo **una sola petición** al LLM y no se añaden herramientas a `BRIEFING_TOOLS` (ADR-014).
 - Las coordenadas se envían redondeadas a 2 decimales (≈1 km). La previsión es de 2 días, con las horas de lluvia probable (≥ 50 %).
 - Si Open-Meteo falla o tarda más de 10 s, el briefing sale sin el tiempo. El log solo guarda el tipo de error, porque el mensaje lleva la URL con las coordenadas.
-- Si los precios de la luz aún no están publicados, lo dice.
+- El precio de la luz y el plan del termo ya no se precargan: el usuario solo los quiere cuando pregunta (para poner la lavadora, por ejemplo), y entonces el modelo usa `pvpc_precios`, `lavadora_mejor_inicio` o `termo_plan`.
 - El aviso de sesión no conoce los festivos de EE. UU.
 
 ---
@@ -210,4 +226,60 @@ Comprueba **sin LLM** el estado del portátil (`system/pc_watch.py`). Qué se vi
 - No avisa en horario de silencio. Se entrega también en hibernación.
 - Solo funciona con Alfred y el portátil en marcha: no puede avisar de su propia caída.
 - Fuera de temporada, la regla del informe SM1 avisará una vez y seguirá activa hasta que se quite o vuelva a haber informes.
+
+---
+
+## 13. Datos del reloj en el briefing y las revisiones (ADR-019)
+
+La app «Alfred Salud» envía los datos del reloj a las 07:30 y a las 22:00 (`INTEGRATIONS.md` §7). Las tareas no los consultan: los resume el código (`alfred/health/summary.py`) y los añade como bloque externo `salud`, sin peticiones nuevas (ADR-014).
+
+Al usuario no le interesan las cifras en sí, sino recomendaciones para el día o los siguientes y el complemento de sus entrenos. Por eso:
+- El briefing no las lista: solo da, si los datos la justifican, una recomendación breve para el día (descanso, actividad, sueño, hidratación o carga de entreno).
+- La revisión del domingo las usa para una o dos recomendaciones dentro de los focos de la semana.
+- La revisión de Hevy las cruza con la carga del gimnasio.
+- En la conversación, el modelo consulta `health_summary` antes de recomendar sobre nutrición, sueño, descanso o entreno (`INTEGRATIONS.md` §4.7).
+
+| Tarea | Resumen | Contenido |
+|---|---|---|
+| Morning Briefing | `night_summary` | Sueño de anoche con horario y fases; pulso en reposo y HRV nocturna frente a la media de los 7 días anteriores; pasos, siestas y entrenos de ayer, con las kcal que Zepp apunta en ellos |
+| Revisión del domingo | `week_summary` | Los 7 últimos días frente a los 7 anteriores: sueño medio (y profundo y REM), siestas, pulso en reposo, HRV, pasos, entrenos por tipo y el detalle por día |
+| Revisión de Hevy (viernes) | `week_summary` | Lo mismo, para relacionar la carga del gimnasio con el sueño y la recuperación |
+
+- Sin datos, el bloque no aparece (en Hevy, «sin datos del reloj»).
+- Los pasos del día en curso no entran en la media semanal: en la revisión de Hevy de las 10:00 o en la del domingo la bajarían. En el detalle por día salen como «hasta ahora».
+- Una sesión de sueño de menos de 3 horas es una **siesta** (`NIGHT_MIN`): no cuenta como noche y va con la actividad del día. Las siestas que Zepp repite (solapadas, o con la misma duración y justo una hora después, ±1 min) cuentan una vez. Dos siestas distintas de la misma duración a otra distancia cuentan las dos.
+- La línea del sueño de anoche solo aparece si el reloj registró alguna noche en los 7 días anteriores; el usuario no suele dormir con él. Si hay noches recientes y a las 08:00 todavía no ha llegado la de hoy, el resumen lo dice y da el resto.
+- A primera hora, el pulso en reposo y la HRV pueden ser del día anterior; el resumen lo indica.
+- Los prompts piden recomendaciones apoyadas en las cifras, sin consejos médicos.
+
+---
+
+## 14. Cuotas de la SM1 (ADR-021)
+
+Los sábados el usuario apuesta prepartido en la Superliga Masculina de voleibol (SM1) y antes tenía que entrar una y otra vez en las casas para ver si ya habían publicado los partidos. `run_sm1_odds_watch` (`proactivity/sm1_odds.py`) lo revisa **sin LLM** y avisa por Telegram en cuanto una casa tiene la **cuota de ganador** (mercado 1-2) de algún partido de la jornada. Alfred solo avisa: nunca apuesta, ni entra en ninguna casa, ni maneja sus credenciales.
+
+| Dato | Fuente | Coste |
+|---|---|---|
+| Calendario de la jornada | API público de la RFEVB (`rfevb.fontventa.com`, grupo `SM1_RFEVB_GROUP_ID`), jornada actual y próxima | Gratis y sin clave; se guarda 3 horas en el estado |
+| Cuotas de cada casa | OddsPapi `odds-by-tournaments` (torneo `SM1_ODDSPAPI_TOURNAMENT_ID`, mercado `231` «Winner») | 1 petición por casa y revisión |
+| Cuota que queda | OddsPapi `/v4/account` | No gasta peticiones |
+| Nombres de los partidos | OddsPapi `/v4/fixtures` | 1 petición cuando una casa publica partidos cuyo nombre aún no se tiene, y solo si sobra cuota tras consultar las casas |
+
+**Ventana y frecuencia** (con los valores por defecto):
+- La ventana empieza `SM1_ODDS_START_HOURS` (18) horas antes del **primer partido de la jornada** y termina cuando empieza. Las horas de la RFEVB son peninsulares; en los partidos de Canarias se usa la hora «en la Península».
+- Al principio revisa cada `SM1_ODDS_SLOW_MINUTES` (60), y en las últimas `SM1_ODDS_FAST_HOURS` (6), cada `SM1_ODDS_FAST_MINUTES` (15).
+- El job despierta cada 5 minutos, pero solo consulta OddsPapi cuando toca. Fuera de la ventana solo relee el calendario de la RFEVB, como mucho cada 3 horas. Si no hay nada que pedir (`needs_network`), ni siquiera abre una conexión.
+- No revisa en horario de silencio (`QUIET_HOURS_*`); avisa también en hibernación.
+
+**Aviso**:
+- Uno por casa y jornada, que se identifica por su número y la temporada: si la RFEVB cambia de día el primer partido, no se repiten los avisos. «🏐 SM1: Winamax ya tiene cuotas (jornada 6)», con los partidos que ya tienen las dos cuotas de ganador, su hora y el enlace a la casa.
+- Si OddsPapi da el enlace del evento (1xBet), el nombre del partido enlaza a él. El enlace del final es la portada de apuestas de cada casa, o el de `SM1_ODDS_LINKS`.
+- Después, esa casa no se vuelve a consultar hasta la jornada siguiente; con todas avisadas, el vigilante no gasta más peticiones esa semana.
+- Los partidos cuentan si empiezan entre 12 horas antes del primero y 12 horas después del último de la jornada.
+
+**Cuota de OddsPapi** (plan gratuito: 250 peticiones al mes, se renueva el día 1):
+- Antes de cada revisión consulta `/v4/account`. Si quedan menos peticiones que casas por revisar, no consulta y avisa una vez por jornada: que se ha acabado la cuota, o que no quedan peticiones para todas las casas. Los nombres de los partidos solo se piden si sobra alguna. También avisa, una vez por jornada, si OddsPapi rechaza la clave.
+- En la J4 y la J5 de 2026/27, OddsPapi recogió las cuotas el sábado entre 3 y 5 horas antes del primer partido. En una semana así se gastan unas 20–30 peticiones; en el peor caso (ninguna casa publica), 36 revisiones por casa.
+
+**Estado** (`sm1_odds_watch` en `kv_state`): calendario guardado, jornada vigilada, casas avisadas, última revisión, nombres de los partidos y último problema avisado. Una casa solo se marca como avisada si el mensaje se ha enviado.
 
