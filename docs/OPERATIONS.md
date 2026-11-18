@@ -134,7 +134,14 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
     -addext "subjectAltName=IP:<IP del portátil>,IP:127.0.0.1")
   ```
 - **`.env`**: `HEALTH_RECEIVER_PORT=8790`, `HEALTH_TLS_DIR` apuntando a esa carpeta y `HEALTH_WEBHOOK_TOKEN` generado con `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`.
-- **Firewall** (ufw está activo): `sudo ufw allow from <subred de casa, p. ej. 192.168.1.0/24> to any port 8790 proto tcp`.
+- **Firewall**: ufw viene apagado en Linux Mint, y `systemctl is-active ufw` dice `active` aunque no filtre nada. Compruébalo con `sudo ufw status` («Estado: activo»). Para activarlo dejando abierto solo el receptor a la red de casa:
+  ```bash
+  sudo ufw default deny incoming
+  sudo ufw default allow outgoing
+  sudo ufw allow from <subred de casa, p. ej. 192.168.1.0/24> to any port 8790 proto tcp
+  sudo ufw enable
+  ```
+  `sudo ufw status verbose` debe listar la regla del 8790. Las respuestas a lo que sale del portátil (Telegram, Gemini, el enchufe del termo) y el mDNS siguen pasando.
 - **Red de casa en Alfred**: la misma subred en `HEALTH_ALLOWED_NETWORKS` (`.env`). Con ella, el receptor rechaza los envíos desde otras redes aunque sean privadas.
 - **Cambiar el token o el certificado** (o la IP del portátil): actualizar `.env` o regenerar, reiniciar Alfred y **recompilar e instalar la app**, que lleva ambos dentro.
 
