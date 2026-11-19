@@ -117,7 +117,7 @@ Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cere
 
 ### 4.1. Obsidian y Segundo Cerebro
 - `vault_status_and_index()`: 🟢 Consulta la estructura completa de carpetas e índice.
-- `vault_search(query, tag, folder)`: 🟢 Búsqueda de texto y etiquetas en el Vault.
+- `vault_search(query, tag, folder)`: 🟢 Búsqueda de texto y etiquetas en el Vault. No distingue tildes ni mayúsculas y exige todas las palabras de la consulta o su raíz aproximada («carnet de conducir» encuentra «Carné» en una nota que habla del «Conductor»). Devuelve hasta 15 notas, ordenadas de más a menos exactas, cada una con su título y hasta 3 líneas que coinciden, con su número. Si hay más, añade sus rutas en `more_paths` (hasta 50 en total), para no pasar de `MAX_TOOL_OUTPUT_CHARS`.
 - `vault_read_note(relative_path)`: 🟢 Lectura íntegra de un documento Markdown.
 - `vault_write_note(relative_path, content)`: 🟡 Crea o sobrescribe una nota (requiere confirmación).
 - `vault_convert_to_markdown(source_path, target_relative_path)`: 🟡 Convierte documentos externos e inserta en el Vault.
