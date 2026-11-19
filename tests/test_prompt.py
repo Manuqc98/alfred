@@ -75,6 +75,15 @@ def test_system_prompt_is_stable_and_time_goes_in_a_note():
     )
 
 
+def test_system_prompt_digs_into_the_vault_before_saying_no():
+    """Una búsqueda sin el dato no basta: otra grafía y abrir las notas relacionadas."""
+    prompt = build_system_prompt()
+
+    assert "Antes de responder que un dato no consta en el vault" in prompt
+    assert "`carné`/`carnet`" in prompt
+    assert "siguiendo también sus enlaces `[[...]]`" in prompt
+
+
 def test_system_prompt_asks_for_parallel_tool_calls():
     assert "pídelas todas a la vez" in build_system_prompt()
 
