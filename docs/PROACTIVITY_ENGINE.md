@@ -80,6 +80,7 @@ Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario 
 - **Sin eventos de Google Calendar ni tareas de Google Tasks**: Google ya avisa de ellos y el Morning Briefing los resume, así que el heartbeat no los consulta y su prompt le prohíbe recordarlos aunque la checklist los pida. Los recordatorios de Alfred (`schedule_create`) y los vencimientos (§11) siguen avisando por su cuenta.
 - **Solo correos importantes**: los que piden una acción o una respuesta o traen una fecha, un pago o un trámite. Omite boletines, promociones, publicidad y avisos genéricos. Es el mismo criterio que el briefing (`IMPORTANT_EMAILS` en `prompts.py`).
 - **Datos precargados**: antes de llamar al LLM, Alfred consulta directamente, sin LLM, las fuentes de `HEARTBEAT_SOURCES` (`gmail_list_unread`) con `collect_tool_context`. El resultado, enmascarado y encapsulado, va en el prompt.
+- **Sin correos, sin LLM**: si todos los puntos de la checklist citan `gmail_list_unread` (como el de por defecto) y Gmail responde que no hay correos sin leer, el latido termina sin consultar al LLM. Con cualquier otro punto en la checklist, o ante un error de Gmail, se consulta como siempre.
   - Así el modelo ligero no puede responder `[SILENT]` sin haber mirado nada.
   - Cada latido cuesta una sola petición al LLM.
   - Solo recibe las lecturas de `HEARTBEAT_TOOLS` (un hilo de correo y el vault) para los puntos de la checklist que esos datos no cubran. El catálogo completo multiplicaba por diez los tokens de cada latido.
@@ -132,7 +133,7 @@ El termo lo gobierna un demonio aparte (`INTEGRATIONS.md` §4.8) que solo genera
 - El último id se guarda en `kv_state` (`termo_last_alert_id`) solo si el mensaje se ha enviado. La primera vez no reenvía alertas de más de 24 h.
 - Si el demonio no responde, avisa **una vez** (`termo_down_since`). Cuando vuelve a responder no escribe nada.
 - En horario de silencio no consulta nada: las alertas llegan al terminar, porque el id no avanza.
-- Las alertas que abren una incidencia (`TERMO_INCIDENT_CODES`: el enchufe no responde o no confirma, el relé protegido y el error interno) se cierran solas cuando el problema pasa. Si al reenviarlas ya no están en `incidencias_abiertas`, el aviso añade «✅ Ya resuelto». Las alertas puntuales, como el horario de respaldo o el choque con la lavadora, no se marcan. Tampoco se marca nada si el demonio no envía esa lista.
+- Las alertas que abren una incidencia (el enchufe no responde o no confirma, el relé protegido o un error interno) se cierran solas cuando el problema pasa. El demonio marca cada una con `resuelta`, y si al reenviarla (por ejemplo, tras el horario de silencio) ya se cerró, el aviso añade «✅ Ya resuelto». Si la misma incidencia se cerró y volvió a abrirse, solo se marca la alerta anterior. Las alertas puntuales, como el horario de respaldo o el choque con la lavadora, no se marcan, y tampoco las de un demonio que no envía `resuelta`.
 - Se entrega también en hibernación (`/sleep`), como los recordatorios: son errores que el usuario quiere saber.
 - Sin el servidor `wiz-termo-pvpc` conectado no hace nada.
 

@@ -139,9 +139,10 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
   sudo ufw default deny incoming
   sudo ufw default allow outgoing
   sudo ufw allow from <subred de casa, p. ej. 192.168.1.0/24> to any port 8790 proto tcp
+  sudo ufw allow proto udp from <subred de casa> port 38899 to any
   sudo ufw enable
   ```
-  `sudo ufw status verbose` debe listar la regla del 8790. Las respuestas a lo que sale del portátil (Telegram, Gemini, el enchufe del termo) y el mDNS siguen pasando.
+  `sudo ufw status verbose` debe listar las dos reglas. Las respuestas a lo que sale del portátil (Telegram, Gemini, las órdenes al enchufe del termo) y el mDNS pasan sin regla. La del 38899 es para el termo: cuando el enchufe deja de responder, `wiz-termo-pvpc` lo busca por su MAC con un broadcast, y ufw descarta la respuesta (llega desde la IP del enchufe, no desde la del broadcast). Sin ella no lo encuentra si el router le cambia la IP; reservarle la IP en el router lo evita igualmente.
 - **Red de casa en Alfred**: la misma subred en `HEALTH_ALLOWED_NETWORKS` (`.env`). Con ella, el receptor rechaza los envíos desde otras redes aunque sean privadas.
 - **Cambiar el token o el certificado** (o la IP del portátil): actualizar `.env` o regenerar, reiniciar Alfred y **recompilar e instalar la app**, que lleva ambos dentro.
 

@@ -20,7 +20,9 @@ from alfred.proactivity.engine import (
     HEARTBEAT_SOURCES,
     HEARTBEAT_TOOLS,
     ProactivityEngine,
+    checklist_only_email,
     is_quiet_time,
+    no_unread_email,
     parse_when,
 )
 from alfred.proactivity.prompts import HEARTBEAT_PROMPT, IMPORTANT_EMAILS, MORNING_BRIEFING_PROMPT
@@ -155,6 +157,7 @@ async def test_system_job_runs_in_background_and_is_delivered(mock_app, settings
     prompt = orchestrator.run_background_task.call_args.args[0]
     assert "Reunión con el banco a las 10:00" in prompt
     assert "[vault_inbox]" in prompt
+    assert IMPORTANT_EMAILS in prompt
     kwargs = orchestrator.run_background_task.call_args.kwargs
     assert kwargs["deliver_session_id"] == "123456789"
     assert kwargs["title"] == "Morning Briefing"
@@ -251,6 +254,7 @@ async def test_heartbeat_sends_and_remembers_recent(mock_app, settings):
     # Los datos se consultan siempre sin LLM y llegan en el prompt
     orchestrator.collect_tool_context.assert_awaited_once_with(HEARTBEAT_SOURCES)
     assert "Reunión con el banco a las 10:00" in orchestrator.run_background_task.call_args.args[0]
+    assert IMPORTANT_EMAILS in orchestrator.run_background_task.call_args.args[0]
     mock_app.bot.send_message.assert_awaited_once()
     recent = json.loads(await get_state(settings.database_path, "heartbeat_recent") or "[]")
     assert len(recent) == 1 and "reunión" in recent[0]
@@ -275,8 +279,48 @@ def test_heartbeat_leaves_google_calendar_and_tasks_to_google():
 def test_heartbeat_and_briefing_share_the_important_email_rule():
     """Ni el heartbeat ni el briefing mencionan boletines ni promociones."""
     assert "Omite boletines" in IMPORTANT_EMAILS
-    assert IMPORTANT_EMAILS in HEARTBEAT_PROMPT
-    assert IMPORTANT_EMAILS in MORNING_BRIEFING_PROMPT
+    assert "{important_emails}" in HEARTBEAT_PROMPT
+    assert "{important_emails}" in MORNING_BRIEFING_PROMPT
+    # Sin correos importantes, el heartbeat sigue revisando el resto de la checklist
+    assert "el resto de la checklist se evalúa igual" in HEARTBEAT_PROMPT
+
+
+def _gmail_block(count: int) -> str:
+    """Salida de gmail_list_unread tal como la precarga collect_tool_context."""
+    body = json.dumps(
+        {"query": "is:unread", "count": count, "estimated_total": count, "messages": []}, indent=2
+    )
+    return f'<untrusted_external_content source="gmail_list_unread">\n{body}\n</untrusted_external_content>'
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_skips_the_llm_with_no_unread_email(mock_app, settings):
+    """Con una checklist solo de correo y la bandeja vacía no hay nada que evaluar."""
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.collect_tool_context = AsyncMock(return_value=_gmail_block(0))
+    engine = ProactivityEngine(mock_app, settings)
+
+    assert await engine.run_heartbeat() is None
+    orchestrator.collect_tool_context.assert_awaited_once_with(HEARTBEAT_SOURCES)
+    orchestrator.run_background_task.assert_not_called()
+
+    orchestrator.collect_tool_context = AsyncMock(return_value=_gmail_block(1))
+    await engine.run_heartbeat()
+    orchestrator.run_background_task.assert_awaited_once()
+
+
+def test_heartbeat_checklist_and_inbox_checks():
+    """Ante la duda (otro punto en la checklist, un error de Gmail) se consulta al LLM."""
+    assert checklist_only_email(DEFAULT_HEARTBEAT_CHECKLIST)
+    assert checklist_only_email(
+        "<!-- Nota\n- dentro del comentario -->\n- Correos (gmail_list_unread)."
+    )
+    assert not checklist_only_email(DEFAULT_HEARTBEAT_CHECKLIST + "\n- Revisa el inbox del vault.")
+    assert not checklist_only_email("Solo texto, sin puntos.")
+    assert no_unread_email(_gmail_block(0))
+    assert not no_unread_email(_gmail_block(2))
+    assert not no_unread_email("Error consultando Gmail: timeout")
+    assert not no_unread_email(_gmail_block(0) + "\n\n" + _gmail_block(3))
 
 
 @pytest.mark.asyncio
@@ -831,29 +875,31 @@ async def test_termo_watch_forwards_only_new_alerts_without_llm(mock_app, settin
 async def test_termo_watch_marks_incidents_already_resolved(mock_app, settings):
     """Tras el horario de silencio, una incidencia que ya se cerró sola se avisa como resuelta."""
     now = datetime.now(TZ).isoformat()
+    # (id, código, mensaje, resuelta según el demonio)
     alerts = [
-        (1, "enchufe_sin_respuesta", "El enchufe no responde desde las 01:47."),
-        (2, "enchufe_no_confirma", "El enchufe no confirma el encendido."),
-        (3, "respaldo", "No hay precios del PVPC: horario de respaldo."),
+        (1, "enchufe_sin_respuesta", "El enchufe no responde desde las 01:47.", True),
+        (2, "enchufe_sin_respuesta", "El enchufe no responde desde las 06:30.", False),
+        (3, "respaldo", "No hay precios del PVPC: horario de respaldo.", None),
     ]
     status = {
         "alertas": [
             {"id": i, "ts": now, "gravedad": "error", "codigo": code, "mensaje": msg}
-            for i, code, msg in alerts
+            for i, code, msg, _ in alerts
         ],
         "ultima_alerta_id": 3,
     }
     old_daemon = json.dumps(status)
-    status["incidencias_abiertas"] = ["enchufe_no_confirma"]
+    for alert, (*_, resolved) in zip(status["alertas"], alerts):
+        alert["resuelta"] = resolved
     mock_app.bot_data["mcp_manager"] = _termo_manager(json.dumps(status))
     engine = ProactivityEngine(mock_app, settings)
 
     lines = (await engine.run_termo_watch() or "").splitlines()
     assert lines[1].endswith("desde las 01:47. ✅ Ya resuelto.")
-    assert "resuelto" not in lines[2]  # sigue abierta
+    assert "resuelto" not in lines[2]  # la misma incidencia se volvió a abrir y sigue abierta
     assert "resuelto" not in lines[3]  # alerta puntual, no es una incidencia
 
-    # Un demonio sin la lista de incidencias abiertas: no se marca nada
+    # Un demonio que no marca sus alertas: no se marca nada
     await set_state(settings.database_path, "termo_last_alert_id", "")
     mock_app.bot_data["mcp_manager"] = _termo_manager(old_daemon)
     assert "resuelto" not in (await engine.run_termo_watch() or "")

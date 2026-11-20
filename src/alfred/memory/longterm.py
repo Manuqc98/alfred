@@ -29,9 +29,11 @@ _TEMPLATES: Dict[str, str] = {
     ),
     HEARTBEAT_FILE: (
         "# Checklist del heartbeat\n\n"
-        "<!-- Alfred revisa esta lista cada 2 horas en horario despierto y solo escribe si algo "
-        "requiere atención. No recuerda eventos de Google Calendar ni tareas de Google Tasks: "
-        "ya avisa Google y el Morning Briefing los resume. -->\n\n"
+        "<!-- Alfred revisa esta lista cada HEARTBEAT_INTERVAL_MINUTES en horario despierto y "
+        "solo escribe si algo requiere atención. No recuerda eventos de Google Calendar ni "
+        "tareas de Google Tasks: ya avisa Google y el Morning Briefing los resume. Si todos los "
+        "puntos citan gmail_list_unread y no hay correos sin leer, ni siquiera consulta al LLM. "
+        "-->\n\n"
         "- Correos sin leer importantes que requieran respuesta o acción hoy (gmail_list_unread).\n"
     ),
     DUE_DATES_FILE: (

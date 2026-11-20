@@ -178,81 +178,6 @@ class MCPManager:
                 output_parts.append(str(part))
         return "\n".join(output_parts).strip()
 
-    async def _smart_vault_search(self, arguments: Dict[str, Any]) -> str:
-        """Ejecuta una búsqueda inteligente sobre el Vault tolerando operadores OR y términos múltiples."""
-        query = str(arguments.get("query", "")).strip()
-        tag = arguments.get("tag", "")
-        folder = arguments.get("folder", "")
-
-        # Si no tiene operadores booleanos ni comas, probar la búsqueda directa primero
-        if not (" OR " in query.upper() or "," in query):
-            res_str = await self._execute_session_tool("segundo-cerebro", "vault_search", arguments)
-            try:
-                data = json.loads(res_str)
-                if data.get("count", 0) > 0 or not query:
-                    return res_str
-            except Exception:
-                return res_str
-
-        # Descomponer en subconsultas individuales
-        sub_queries: List[str] = []
-        if " OR " in query.upper() or "," in query:
-            sub_queries = [
-                t.strip() for t in re.split(r"\s+OR\s+|\s*,\s*", query, flags=re.I) if t.strip()
-            ]
-        else:
-            stop_words = {
-                "de",
-                "la",
-                "el",
-                "en",
-                "y",
-                "a",
-                "los",
-                "las",
-                "un",
-                "una",
-                "por",
-                "con",
-                "para",
-                "mis",
-                "sus",
-                "or",
-            }
-            sub_queries = [
-                w
-                for w in re.findall(r"\b[a-zA-ZáéíóúÁÉÍÓÚñÑ]{3,}\b", query.lower())
-                if w not in stop_words
-            ]
-
-        combined_results: List[Dict[str, Any]] = []
-        seen_paths: set[str] = set()
-
-        for sq in sub_queries[:8]:
-            try:
-                sub_res = await self._execute_session_tool(
-                    "segundo-cerebro",
-                    "vault_search",
-                    {"query": sq, "tag": tag, "folder": folder},
-                )
-                data = json.loads(sub_res)
-                for item in data.get("results", []):
-                    p = item.get("path")
-                    if p and p not in seen_paths:
-                        seen_paths.add(p)
-                        combined_results.append(item)
-            except Exception as err:
-                logger.debug("Error en subconsulta '%s': %s", sq, err)
-
-        return json.dumps(
-            {
-                "count": len(combined_results),
-                "results": combined_results[:25],
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-
     async def _handle_obsidian_fallback(
         self, name: str, arguments: Dict[str, Any]
     ) -> Optional[str]:
@@ -282,10 +207,8 @@ class MCPManager:
 
         if name in ("obsidian_simple_search", "obsidian_complex_search", "obsidian_search_by_tag"):
             q = arguments.get("query") or arguments.get("tag", "")
-            logger.info(
-                "Fallback activo: buscando '%s' con 'vault_search' directamente de disco.", q
-            )
-            return await self._smart_vault_search({"query": q})
+            logger.info("Fallback activo: buscando con 'vault_search' directamente de disco.")
+            return await self._execute_session_tool("segundo-cerebro", "vault_search", {"query": q})
 
         if name == "obsidian_get_active_note":
             return (
@@ -301,10 +224,6 @@ class MCPManager:
             if str(getattr(level, "value", level)).lower() == "deny":
                 logger.critical("Intento de ejecución bloqueado: '%s' tiene nivel DENY.", name)
                 raise PermissionError(f"Herramienta '{name}' denegada por política de seguridad.")
-
-        # Optimización y resiliencia para vault_search
-        if name == "vault_search" and "segundo-cerebro" in self._sessions:
-            return await self._smart_vault_search(arguments)
 
         server_name = self._tool_to_server.get(name)
         if not server_name or server_name not in self._sessions:

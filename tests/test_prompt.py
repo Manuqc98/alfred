@@ -45,9 +45,10 @@ def test_morning_briefing_includes_unread_email():
 
 
 def test_morning_briefing_filters_email_and_puts_tasks_in_the_agenda():
-    from alfred.proactivity.prompts import MORNING_BRIEFING_PROMPT
+    from alfred.proactivity.prompts import IMPORTANT_EMAILS, MORNING_BRIEFING_PROMPT
 
-    assert "Correos: solo los importantes" in MORNING_BRIEFING_PROMPT
+    assert "Correos: {important_emails}" in MORNING_BRIEFING_PROMPT
+    assert IMPORTANT_EMAILS.startswith("solo los importantes")
     assert "en el mismo bloque, las tareas que vencen hoy" in MORNING_BRIEFING_PROMPT
     assert "No des el precio de la luz ni el horario del termo" in MORNING_BRIEFING_PROMPT
     assert "no listes sus cifras" in MORNING_BRIEFING_PROMPT
