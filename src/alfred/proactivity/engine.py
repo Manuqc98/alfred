@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Tuple
@@ -61,6 +62,7 @@ from alfred.proactivity.hevy_week import (
 from alfred.proactivity.prompts import (
     HEARTBEAT_PROMPT,
     HEVY_WEEKLY_PROMPT,
+    IMPORTANT_EMAILS,
     MORNING_BRIEFING_PROMPT,
     WEEKLY_REVIEW_HEALTH,
     WEEKLY_REVIEW_PROMPT,
@@ -125,15 +127,7 @@ BRIEFING_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
     ("gtasks_list_tasks", {}),
     ("gmail_list_unread", {"max_results": 15}),
 ]
-BRIEFING_TOOLS: FrozenSet[str] = frozenset(
-    {
-        "gcal_list_events",
-        "gtasks_list_tasks",
-        "gmail_read_thread",
-        "vault_search",
-        "vault_read_note",
-    }
-)
+BRIEFING_TOOLS: FrozenSet[str] = HEARTBEAT_TOOLS | {"gcal_list_events", "gtasks_list_tasks"}
 BRIEFING_INBOX_NOTES = 20
 # Datos de Tradeando para el briefing: se añaden solo si su servidor MCP está conectado
 TRADEANDO_TODAY_TOOL = "tradeando_today"
@@ -148,12 +142,6 @@ MAX_JOB_RETRIES = 3
 TERMO_STATUS_TOOL = "termo_estado"
 # En la primera revisión (sin último id guardado) no se reenvían alertas más antiguas
 TERMO_FIRST_RUN_MAX_AGE = timedelta(hours=24)
-# Alertas del demonio que abren una incidencia y se cierran solas cuando el problema pasa. Si al
-# reenviarla (por ejemplo, tras el horario de silencio) ya no está en `incidencias_abiertas`, el
-# aviso lo dice. El resto de alertas son puntuales y no se marcan
-TERMO_INCIDENT_CODES: FrozenSet[str] = frozenset(
-    {"enchufe_sin_respuesta", "enchufe_no_confirma", "rele_protegido", "error_interno"}
-)
 
 # Duchas tras un vóley o gimnasio del calendario (ADR-020): se revisa antes del briefing y otra
 # vez antes del mediodía, cuando empieza a calentar para la ducha de la noche. Solo se omite una
@@ -182,6 +170,35 @@ PC_WATCH_STATE_KEY = "pc_watch_state"
 SM1_ODDS_STATE_KEY = "sm1_odds_watch"
 # Tope de una revisión completa, además del timeout de cada petición
 SM1_ODDS_DEADLINE_SECONDS = 120
+
+
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+
+
+def checklist_only_email(checklist: str) -> bool:
+    """Si todos los puntos de la checklist del heartbeat son de correo (citan gmail_list_unread)."""
+    items = [
+        line
+        for line in _HTML_COMMENT.sub("", checklist).splitlines()
+        if line.lstrip().startswith(("-", "*"))
+    ]
+    return bool(items) and all("gmail_list_unread" in item for item in items)
+
+
+def no_unread_email(data: str) -> bool:
+    """Si gmail_list_unread, la única fuente del heartbeat, respondió sin correos.
+
+    Ante cualquier duda (un error, otro formato u otra fuente en los datos) devuelve False y el
+    heartbeat consulta al LLM como siempre.
+    """
+    start, end = data.find("{"), data.rfind("}")
+    if start < 0:
+        return False
+    try:
+        result = json.loads(data[start : end + 1])
+    except ValueError:
+        return False
+    return isinstance(result, dict) and result.get("count") == 0
 
 
 def is_quiet_time(now: datetime, start: str, end: str) -> bool:
@@ -642,7 +659,9 @@ class ProactivityEngine:
         if TRADEANDO_TODAY_TOOL in available and now.weekday() < 5:
             blocks.append(TRADEANDO_SESSION_NOTE)
         return await orchestrator.run_background_task(
-            MORNING_BRIEFING_PROMPT.format(data="\n\n".join(b for b in blocks if b)),
+            MORNING_BRIEFING_PROMPT.format(
+                data="\n\n".join(b for b in blocks if b), important_emails=IMPORTANT_EMAILS
+            ),
             tone=tone,
             deliver_session_id=deliver_session_id,
             title=title,
@@ -721,15 +740,22 @@ class ProactivityEngine:
         if not in_hours or not self._in_unsolicited_window(now):
             return None
 
-        checklist = self.long_term_memory.read_heartbeat() if self.long_term_memory else ""
+        checklist = (
+            self.long_term_memory.read_heartbeat() if self.long_term_memory else ""
+        ).strip() or DEFAULT_HEARTBEAT_CHECKLIST
         recent: List[str] = json.loads(await get_state(self.db_path, "heartbeat_recent") or "[]")
         try:
             data = await orchestrator.collect_tool_context(HEARTBEAT_SOURCES)
+            # Si la checklist solo pide correos y no hay ninguno sin leer, no hay nada que evaluar
+            if checklist_only_email(checklist) and no_unread_email(data):
+                logger.info("Heartbeat: no hay correos sin leer, no se consulta al LLM.")
+                return None
             prompt = HEARTBEAT_PROMPT.format(
                 now=f"{now:%d/%m/%Y %H:%M}",
                 data=data or "(sin datos)",
-                checklist=checklist.strip() or DEFAULT_HEARTBEAT_CHECKLIST,
+                checklist=checklist,
                 recent="\n".join(f"- {r}" for r in recent) or "(ninguno)",
+                important_emails=IMPORTANT_EMAILS,
             )
             text = await orchestrator.run_background_task(
                 prompt,
@@ -863,20 +889,16 @@ class ProactivityEngine:
             if latest != last_id:
                 await set_state(self.db_path, "termo_last_alert_id", str(latest))
             return None
-        # Sin la lista (un demonio antiguo) no se sabe qué sigue abierto: no se marca nada
-        open_incidents = status.get("incidencias_abiertas")
+        # El demonio marca con `resuelta` las alertas de una incidencia que ya se cerró (por
+        # ejemplo, las de la noche que llegan al acabar el horario de silencio). Las puntuales
+        # llevan None y las de un demonio antiguo no lo traen: no se marcan
         lines = []
         for a in alerts:
             line = (
                 f"• {datetime.fromisoformat(a['ts']).astimezone(self.tz):%d/%m %H:%M} — "
                 f"{escape_html(str(a.get('mensaje', '')))}"
             )
-            code = a.get("codigo")
-            if (
-                isinstance(open_incidents, list)
-                and code in TERMO_INCIDENT_CODES
-                and code not in open_incidents
-            ):
+            if a.get("resuelta") is True:
                 line += " ✅ Ya resuelto."
             lines.append(line)
         text = "🚿 <b>Termo</b>\n" + "\n".join(lines)
