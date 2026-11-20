@@ -32,6 +32,7 @@ from alfred.gateway.formatting import (
     split_long_message,
     strip_html_tags,
 )
+from alfred.gym.plan import next_monday
 from alfred.health.summary import night_summary, week_summary
 from alfred.llm.errors import describe_llm_error, is_billing_error
 from alfred.memory.db import get_state, set_state
@@ -55,6 +56,7 @@ from alfred.proactivity.due_dates import (
 )
 from alfred.proactivity.hevy_week import (
     exercises_sql,
+    plan_summary,
     week_folders,
     week_routines,
     workouts_sql,
@@ -90,8 +92,8 @@ IBKR_WEEKLY_DESCRIPTION = (
 )
 
 HEVY_WEEKLY_DESCRIPTION = (
-    "Importa los entrenos de Hevy, repasa la semana con IA frente a lo planificado y borra las "
-    "rutinas de las carpetas «Semana …» para planificar la siguiente."
+    "Importa los entrenos de Hevy, repasa la semana con IA frente a lo planificado, borra las "
+    "rutinas de las carpetas «Semana …» y planifica la semana siguiente (ADR-022)."
 )
 # Lecturas extra para el repaso de Hevy, por si los datos precargados no bastan
 HEVY_WEEKLY_TOOLS: FrozenSet[str] = frozenset({"hevy_query_sql", "hevy_exercise_progression"})
@@ -481,6 +483,7 @@ class ProactivityEngine:
                 await self._send_proactive_message(chat_id=user_id, text=text)
                 if orchestrator:
                     await orchestrator.record_proactive_message(str(user_id), job.title, text)
+                await self.plan_next_gym_week(user_id)
             elif job.system_key == "ibkr_weekly":
                 text = await self.run_ibkr_report()
                 await self._send_html(user_id, text)
@@ -1193,6 +1196,7 @@ class ProactivityEngine:
             await mcp_manager.call_tool("hevy_sync_incremental", {})
         except Exception as err:
             logger.warning("Revisión de Hevy: no se pudieron importar entrenos nuevos (%s).", err)
+        vault_notes = await self._regenerate_gym_notes(mcp_manager)
         folders: Optional[List[Dict[str, Any]]] = None
         planned: Optional[List[Dict[str, Any]]] = None
         try:
@@ -1215,6 +1219,10 @@ class ProactivityEngine:
                     monday=f"{monday:%d/%m/%Y}",
                     data=data or "(sin datos)",
                     health=await self._health_block(week_summary, today) or "(sin datos del reloj)",
+                    plan=orchestrator.external_block(
+                        "hevy_rutinas",
+                        plan_summary(planned) if planned is not None else "(no disponibles)",
+                    ),
                 ),
                 tone=tone,
                 title="Revisión semanal de Hevy",
@@ -1225,7 +1233,39 @@ class ProactivityEngine:
             review = f"⚠️ No he podido preparar el repaso: {describe_llm_error(err, self.tz) or err}"
 
         cleanup = await self._delete_week_routines(mcp_manager, planned, folders)
-        return f"{review or '🏋️ Semana sin datos que repasar.'}\n\n{cleanup}"
+        return f"{review or '🏋️ Semana sin datos que repasar.'}\n\n{cleanup}\n\n{vault_notes}"
+
+    async def _regenerate_gym_notes(self, mcp_manager: Any) -> str:
+        """Regenera las notas de entrenos del vault (historial, marcas y Gym.md).
+
+        `hevy_sync_incremental` solo lo hace cada 10 entrenos importados: así el vault tiene
+        cada viernes los entrenos de la semana.
+        """
+        try:
+            raw = await mcp_manager.call_tool("hevy_regenerate_dashboards", {})
+            ok = str(json.loads(raw).get("status", "")).lower() == "success"
+        except Exception:
+            ok = False
+        if not ok:
+            logger.warning("Revisión de Hevy: no se pudieron regenerar las notas del vault.")
+            return "⚠️ No he podido actualizar las notas de entrenos del vault."
+        return "📒 Notas de entrenos del vault actualizadas (historial, marcas y Gym)."
+
+    async def plan_next_gym_week(self, user_id: int) -> None:
+        """Tras la revisión del viernes, el planificador prepara la semana siguiente (ADR-022).
+
+        Nunca lanza: un fallo no debe repetir la revisión ni el borrado.
+        """
+        planner = self.app.bot_data.get("gym_planner")
+        if not planner:
+            return
+        try:
+            today = datetime.now(self.tz).date()
+            await planner.run_and_deliver(self.app.bot, user_id, next_monday(today))
+        except Exception as err:
+            logger.warning(
+                "Planificador de gimnasio fallido tras la revisión (%s).", type(err).__name__
+            )
 
     async def _delete_week_routines(
         self,

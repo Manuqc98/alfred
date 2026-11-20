@@ -351,3 +351,30 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Una jornada en la que ninguna casa publique gasta 36 revisiones por casa. Con dos casas, unas 300 peticiones al mes en el peor caso: al acabarse la cuota, se avisa y no hay más revisiones hasta el día 1.
   - El grupo de la RFEVB cambia cada temporada (`SM1_RFEVB_GROUP_ID`).
 
+
+---
+
+## ADR-022: Planificador Semanal de Gimnasio con Argon por la API y Validación en Código
+
+- **Estado**: Aceptado.
+- **Contexto**:
+  - El 20/11/2026 el usuario pidió las rutinas de la semana y Flash-Lite, desde el bucle de la conversación, creó 3 rutinas inservibles: reutilizó los pocos `template_id` que tenía a mano (un press de pecho con la nota «Tracciones»), metió pecho en el día de pierna, programó la mitad de las series de las semanas anteriores y puso el gimnasio a 15 minutos del dentista.
+  - El modelo ligero decidía qué consultar, elegía los ejercicios y escribía en Hevy sin que nada lo comprobara. Además, no leía las notas de entrenamiento del vault.
+  - El usuario quiere un modelo superior, que tenga en cuenta los entrenos del vault y que la semana siguiente se cree al cerrar la anterior, el viernes.
+- **Decisión**:
+  - Un planificador propio (`src/alfred/gym/`). El código reúne los datos sin LLM: el historial por series de 4 semanas (`hevy_query_sql`), el catálogo completo de ejercicios (`hevy_exercise_catalog`), las rutinas que ya hay, el calendario de la semana, el resumen del reloj, `USER.md` y `MEMORY.md`, las notas del vault de `GYM_PLANNER_NOTES` y las dos últimas notas de planificación.
+  - **Gemini 4 Argon por la API** diseña la semana y devuelve solo JSON (`response_mime_type`, razonamiento alto). Su cadena de respaldo (`GYM_PLANNER_FALLBACK_MODELS`) nunca baja a un Flash-Lite.
+  - `validate_plan` comprueba en código cada `template_id` contra el catálogo, el tipo de cada serie, que ningún ejercicio se repita en una sesión, que el foco cuadre con los grupos musculares, el volumen frente a las sesiones recientes del mismo día, las cargas frente a la mejor serie reciente, los partidos, los choques con otros eventos (con margen) y el límite de rutinas de Hevy. Si falla, el modelo recibe los errores en una sola ronda de corrección; si sigue fallando, no se crea nada.
+  - Lo crea el código, nunca el modelo: la carpeta «Semana …», las rutinas, los eventos de gimnasio (color 1) y una nota `Planificacion_Semana_…` en `GYM_PLAN_DIR`, solo añadiendo. El usuario recibe el resumen de lo creado de verdad, con un botón «Rehacer».
+  - Al rehacer una semana se borran, también desde el código, la carpeta «Semana …» de esa semana con sus rutinas y los eventos que el planificador creó para ella (ids en `kv_state`). Nada más.
+  - Se dispara el viernes tras la revisión de Hevy (ADR-017), con `/rutinas` y con la herramienta `gym_plan_week`, que el modelo de la conversación debe usar en vez de montar rutinas por su cuenta. No está al alcance de las tareas de fondo.
+- **Alternativas descartadas**:
+  - Seguir con Flash-Lite en el bucle con más reglas en el prompt: ya las tenía y no las siguió.
+  - Argon vía `agy`: el ADR-015 lo limita a `/pensar` y prohíbe usarlo en tareas programadas, y no devuelve JSON fiable.
+  - `gemini-3.8-flash` como modelo principal del planificador: más barato, pero razona peor; queda de respaldo.
+  - Que el modelo llame a las herramientas de Hevy: es lo que falló; el código valida y crea.
+- **Consecuencias**:
+  - Unos 0,3–0,6 $ por plan con la tarifa de Argon desde el 1/12/2026 (4 $ y 20 $ por millón de tokens de entrada y salida), más si hace falta la corrección. Con un plan a la semana, unos 2 $ al mes.
+  - Nueva excepción al invariante de tareas de fondo (como el ADR-017): crear y borrar en Hevy y Calendar desde el código, solo lo de la semana que se planifica.
+  - Nueva excepción a la escritura en el vault: `VaultWriter.append_plan_note`, solo en `GYM_PLAN_DIR` y solo esa nota por semana, append-only.
+  - El catálogo de ejercicios lo sirve segundo-cerebro (fuera del repo); la base de datos de Hevy no guarda `template_id`.

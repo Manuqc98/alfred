@@ -375,3 +375,28 @@ async def test_gemini_thinking_level_mapping():
     )
     cfg_alias = p_alias._client.aio.models.generate_content.await_args.kwargs["config"]
     assert cfg_alias.thinking_config is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_explicit_fallback_chain_and_json_output():
+    """Una cadena propia sustituye a la de Flash-Lite y se puede pedir solo JSON."""
+    provider = GeminiProvider(
+        api_key="k",
+        model_name="gemini-4-argon",
+        fallback_model="backup-model",
+        fallback_chain=["gemini-3.1-pro-preview", "gemini-3.8-flash"],
+    )
+    assert provider._get_candidate_models() == [
+        "gemini-4-argon",
+        "gemini-3.1-pro-preview",
+        "gemini-3.8-flash",
+    ]
+    provider._client.aio.models.generate_content = AsyncMock(return_value=_ok_response())
+
+    await provider.generate(
+        messages=[Message.user("plan")],
+        options=GenerateOptions(response_mime_type="application/json"),
+    )
+
+    config = provider._client.aio.models.generate_content.call_args.kwargs["config"]
+    assert config.response_mime_type == "application/json"

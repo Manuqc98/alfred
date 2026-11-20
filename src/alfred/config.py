@@ -96,6 +96,45 @@ class Settings(BaseSettings):
         ge=30,
         description="Tiempo máximo de una respuesta de agy antes de pasar a la API",
     )
+    # Planificador semanal de gimnasio (ADR-022): un modelo capaz por la API diseña la semana
+    gym_planner_enabled: bool = Field(
+        default=True,
+        description="Planificador de rutinas de Hevy (viernes y /rutinas)",
+    )
+    gym_planner_model: str = Field(
+        default="gemini-4-argon",
+        description="Modelo de la API que diseña la semana de gimnasio",
+    )
+    gym_planner_fallback_models: str = Field(
+        default="gemini-3.1-pro-preview,gemini-3.8-flash",
+        description="Respaldo del planificador, separado por comas (nunca un Flash-Lite)",
+    )
+    gym_plan_dir: str = Field(
+        default="",
+        description="Carpeta del vault donde se añade la nota semanal del plan (vacío = sin nota)",
+    )
+    gym_planner_notes: str = Field(
+        default="",
+        description="Notas del vault, separadas por comas, que lee el planificador",
+    )
+    gym_event_location: str = Field(
+        default="",
+        description="Ubicación de los eventos de gimnasio en Google Calendar",
+    )
+    gym_match_keywords: str = Field(
+        default="partido",
+        description="Palabras, separadas por comas, del título de un evento de partido",
+    )
+    gym_event_margin_minutes: int = Field(
+        default=45,
+        ge=0,
+        description="Margen entre el gimnasio y otros eventos (desplazamiento y ducha)",
+    )
+    hevy_max_routines: int = Field(
+        default=4,
+        ge=1,
+        description="Rutinas que admite la cuenta de Hevy (4 en el plan gratuito)",
+    )
     llm_monthly_budget_usd: float = Field(
         default=10.0,
         ge=0,

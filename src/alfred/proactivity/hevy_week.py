@@ -61,13 +61,29 @@ def exercises_sql(monday: date) -> str:
     )
 
 
+def _planned_sets(exercise: Dict[str, Any]) -> str:
+    """«4 series, hasta 87,5 kg × 5» con las series de una rutina de hevy_list_routines."""
+    sets = [s for s in exercise.get("sets") or [] if isinstance(s, dict)]
+    work = [s for s in sets if s.get("indicator", s.get("type")) != "warmup"]
+    count = len(work) or exercise.get("sets_count")
+    if not count:
+        return ""
+    text = f"{count} series"
+    weighted = [s for s in work if s.get("weight_kg")]
+    if weighted:
+        top = max(weighted, key=lambda s: float(s["weight_kg"]))
+        weight = f"{float(top['weight_kg']):g}".replace(".", ",")
+        text += f", hasta {weight} kg" + (f" × {top['reps']}" if top.get("reps") else "")
+    return text
+
+
 def plan_summary(routines: List[Dict[str, Any]]) -> str:
-    """Resumen legible de lo planificado: título y ejercicios de cada rutina."""
+    """Resumen legible de lo planificado: título, ejercicios, series y carga de cada rutina."""
     lines: List[str] = []
     for routine in routines:
         lines.append(f"- {routine.get('title')}")
         for exercise in routine.get("exercises") or []:
             name = exercise.get("es_title") or exercise.get("title")
-            sets = exercise.get("sets_count")
-            lines.append(f"  - {name}" + (f" ({sets} series)" if sets else ""))
+            sets = _planned_sets(exercise)
+            lines.append(f"  - {name}" + (f" ({sets})" if sets else ""))
     return "\n".join(lines) or "(no había rutinas planificadas en carpetas «Semana …»)"

@@ -97,9 +97,26 @@ def test_system_prompt_covers_hevy_overload_folders_and_calendar():
         "hevy_delete_folder",
         "custom_only=True",
         'color_id="1"',
-        "Sobrecarga progresiva",
+        "nunca uno distinto con una nota",
     ):
         assert token in prompt
+
+
+def test_system_prompt_delegates_the_week_to_the_gym_planner():
+    """La semana la diseña el planificador (ADR-022), no el modelo de la conversación."""
+    prompt = build_system_prompt()
+    assert "La semana se planifica siempre con `gym_plan_week`" in prompt
+    assert "no crees rutinas ni eventos de gimnasio por tu cuenta" in prompt
+
+
+def test_system_prompt_lists_the_real_automatic_tasks():
+    """Alfred no inventa horarios: cada tarea de sistema aparece en el prompt."""
+    from alfred.proactivity.engine import SYSTEM_JOBS
+
+    prompt = build_system_prompt()
+    for _, title, _, _ in SYSTEM_JOBS:
+        assert f"**{title}**" in prompt
+    assert "Nunca digas que algo ocurre «habitualmente»" in prompt
 
 
 def test_deep_think_prompt_forbids_mcp_calls_and_write_claims():

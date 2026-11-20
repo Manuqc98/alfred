@@ -160,3 +160,25 @@ async def test_fts_index_rebuilt_for_existing_databases(tmp_path):
 
     await init_db(db)
     assert len(await search_messages(db, "hipoteca")) == 1
+
+
+def test_plan_note_is_append_only_and_only_in_its_folder(tmp_path):
+    """Única escritura fuera del inbox y las capturas (ADR-022): la nota semanal del plan."""
+    import pytest
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    writer = VaultWriter(vault, routes={}, plan_dir="02_Areas/Gym")
+    monday = date(2026, 11, 23)
+
+    path = writer.append_plan_note(monday, "## Plan de la semana")
+    assert path == "02_Areas/Gym/Planificacion_Semana_2026-11-23_a_2026-11-29.md"
+    writer.append_plan_note(monday, "## Plan rehecho")
+    text = (vault / path).read_text(encoding="utf-8")
+    assert text.startswith("---\n") and text.count("---\n") == 2
+    assert text.index("## Plan de la semana") < text.index("## Plan rehecho")
+    # La carpeta del plan no abre la puerta a otras notas por la vía general
+    with pytest.raises(ValueError):
+        writer.append("algo", note="02_Areas/Gym/Gym.md")
+    with pytest.raises(ValueError):
+        VaultWriter(vault, routes={}).append_plan_note(monday, "x")

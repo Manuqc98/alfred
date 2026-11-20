@@ -47,7 +47,7 @@ sequenceDiagram
 | `system_key` | Cuándo | Contenido |
 |---|---|---|
 | `morning_briefing` | `0 8 * * *` | «Agenda del día» con los eventos y las tareas que vencen hoy o ya vencidas, solo los correos importantes (piden acción o respuesta, o traen una fecha, un pago o un trámite), notas del inbox, enfoque del día y un bloque final «Casa y día» (tiempo, ducha que hoy no calienta el termo y Tradeando; ver §10). Con datos del reloj, una recomendación breve para el día, sin cifras (§13). El precio de la luz y el horario del termo no aparecen: solo se dan si el usuario los pide. También bajo demanda con `/briefing`. Datos precargados sin LLM (`BRIEFING_SOURCES` y listado del inbox leído del disco): una sola petición, con las lecturas de `BRIEFING_TOOLS` por si falta algún detalle. Su prompt sale siempre del código, no de la fila sembrada. |
-| `hevy_weekly` | `0 10 * * fri` | Repaso de la semana de gimnasio con IA, junto al sueño y la recuperación del reloj (§13), y borrado de las rutinas y carpetas «Semana …» (ver §5). |
+| `hevy_weekly` | `0 10 * * fri` | Repaso de la semana de gimnasio con IA frente a lo planificado, junto al sueño y la recuperación del reloj (§13), borrado de las rutinas y carpetas «Semana …» y planificación de la semana siguiente con Argon (ver §5). |
 | `ibkr_weekly` | `0 15 * * fri` | Sin LLM.<br>1. Lanza `broker_sync`, que descarga el extracto Flex oficial de Interactive Brokers.<br>2. Lee las posiciones abiertas del CSV (`finance/ibkr_report.py`).<br>3. Envía el valor, el coste y la ganancia o pérdida latente, las 3 posiciones que más ganan y las 3 que más pierden, y la rentabilidad de cada activo en su divisa.<br>Si la sincronización falla, avisa y usa el último extracto con su fecha. Los datos son del cierre del día hábil anterior. |
 | `weekly_review` | `0 19 * * sun` | Entrenos de la semana, agenda destacada, tareas y notas nuevas; 3 focos para la siguiente. Con datos del reloj, una o dos recomendaciones para la semana dentro de los focos, sin un apartado de cifras (§13). Su prompt sale del código, no de la fila sembrada. |
 
@@ -95,16 +95,21 @@ Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario 
 
 Sustituye al vigilante post-entreno, que miraba Hevy cada 30 minutos de 18:00 a 22:00. El usuario prefiere un repaso por semana; si quiere ajustar algo, se lo pide a Alfred en el chat.
 
-1. **Importa** los entrenos nuevos con `hevy_sync_incremental` (sin LLM).
+1. **Importa** los entrenos nuevos con `hevy_sync_incremental` y **regenera las notas de entrenos del vault** con `hevy_regenerate_dashboards` (historial de sesiones, marcas y `Gym.md`), sin LLM. La importación sola solo las regenera cada 10 entrenos; así el vault tiene cada viernes los de la semana. El mensaje dice si se actualizaron.
 2. **Localiza carpetas y rutinas «Semana …»** (`hevy_get_folders` + `hevy_list_routines`, `proactivity/hevy_week.py`). Las rutinas y carpetas fuera de ellas no se tocan.
 3. **Precarga** con `hevy_query_sql` los entrenos desde el lunes y, por ejercicio, el mejor 1RM estimado de la semana frente al de antes (redondeados a 1 decimal), para detectar marcas personales.
-4. **Repasa con IA** (Flash-Lite, `HEVY_WEEKLY_PROMPT`, lecturas `HEVY_WEEKLY_TOOLS`): entrenos realizados, nuevos récords (si los hay) y un análisis conciso.
+4. **Repasa con IA** (Flash-Lite, `HEVY_WEEKLY_PROMPT`, lecturas `HEVY_WEEKLY_TOOLS`): entrenos realizados, nuevos récords (si los hay), un análisis conciso y el plan frente a lo hecho (las rutinas planificadas, resumidas con `plan_summary`: sesiones que no hizo y cargas o series que no alcanzó).
 5. **Borra** con código, no con el LLM, las rutinas de las carpetas «Semana …» (`hevy_delete_routine`) y, si no ha fallado ninguna rutina de esa carpeta, también la propia carpeta (`hevy_delete_folder`) para dejar sitio a la semana siguiente.
    - Se borran aunque falle el repaso.
    - No se borra nada si no se pueden leer las rutinas o carpetas.
    - El mensaje lista las rutinas y carpetas borradas y las que fallaron.
+6. **Planifica la semana siguiente** (ADR-022) después de enviar el repaso: `GymPlanner.run_and_deliver` con el lunes que viene. Es el mismo planificador de `/rutinas`:
+   - Reúne en código el historial por series de 4 semanas, el catálogo de ejercicios, el calendario, el reloj, el perfil y la memoria, las notas de `GYM_PLANNER_NOTES` y las dos últimas notas de planificación.
+   - Argon por la API diseña la semana en JSON y `validate_plan` la comprueba, con una ronda de corrección. Si sigue mal, avisa y no crea nada.
+   - El código crea la carpeta «Semana …», las rutinas, los eventos de gimnasio y la nota `Planificacion_Semana_…`, y envía el resumen con el botón «🔁 Rehacer».
+   - Un fallo del planificador no repite el repaso ni el borrado.
 
-El mensaje queda en la conversación, así que puedes pedir ajustes o la nueva planificación respondiendo a él.
+El mensaje queda en la conversación, así que puedes pedir ajustes respondiendo a él. Para rehacer la semana, el botón «Rehacer» o `/rutinas` con indicaciones.
 
 ---
 

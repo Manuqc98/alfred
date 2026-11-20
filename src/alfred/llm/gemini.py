@@ -6,7 +6,7 @@ import copy
 import logging
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from google import genai
 from google.genai import types
@@ -86,10 +86,14 @@ class GeminiProvider(LLMProvider):
         api_key: str,
         model_name: str = "gemini-3.5-flash-lite",
         fallback_model: Optional[str] = None,
+        fallback_chain: Optional[Sequence[str]] = None,
     ) -> None:
+        """`fallback_chain` sustituye a la cadena por defecto (y a `fallback_model`): una tarea
+        que necesita un modelo capaz no debe acabar en un Flash-Lite."""
         self._api_key = api_key
         self._model_name = model_name
         self._fallback_model = fallback_model
+        self._fallback_chain = tuple(fallback_chain) if fallback_chain is not None else None
         self._exhausted_until: Dict[str, float] = {}
         self._client = genai.Client(
             api_key=api_key,
@@ -99,10 +103,14 @@ class GeminiProvider(LLMProvider):
     def _get_candidate_models(self) -> List[str]:
         """Devuelve la cadena de modelos priorizando los que no tengan cuota diaria agotada."""
         raw_chain: List[str] = [self._model_name]
-        if self._fallback_model and self._fallback_model not in raw_chain:
-            raw_chain.append(self._fallback_model)
-        for candidate in self._DEFAULT_FALLBACK_CHAIN:
-            if candidate not in raw_chain:
+        if self._fallback_chain is not None:
+            fallbacks: Sequence[str] = self._fallback_chain
+        else:
+            fallbacks = ((self._fallback_model,) if self._fallback_model else ()) + (
+                self._DEFAULT_FALLBACK_CHAIN
+            )
+        for candidate in fallbacks:
+            if candidate and candidate not in raw_chain:
                 raw_chain.append(candidate)
 
         # Reloj de pared: el monotónico no avanza mientras el portátil está suspendido
@@ -214,6 +222,9 @@ class GeminiProvider(LLMProvider):
 
         if opts.max_tokens:
             config_kwargs["max_output_tokens"] = opts.max_tokens
+
+        if opts.response_mime_type:
+            config_kwargs["response_mime_type"] = opts.response_mime_type
 
         if tools:
             config_kwargs["tools"] = self._convert_tools(tools)

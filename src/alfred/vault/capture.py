@@ -2,7 +2,7 @@
 
 import logging
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Dict, Iterable, List, Optional
 from zoneinfo import ZoneInfo
@@ -37,6 +37,9 @@ class VaultWriter:
     asociadas a hashtags en `capture_routes.yaml` y las notas extra indicadas (p. ej. la de
     lectura). Para cualquier otra nota están `vault_write_note` / `obsidian_append_content`,
     que pasan por el Permission Gate.
+
+    Única excepción (ADR-022): el planificador de gimnasio añade su plan a la nota
+    `Planificacion_Semana_AAAA-MM-DD_a_AAAA-MM-DD.md` de `plan_dir`, y solo con `append_plan_note`.
     """
 
     def __init__(
@@ -46,6 +49,7 @@ class VaultWriter:
         routes: Optional[Dict[str, str]] = None,
         timezone: str = "Europe/Madrid",
         extra_notes: Iterable[str] = (),
+        plan_dir: Optional[str] = None,
     ) -> None:
         self.vault_path = Path(vault_path)
         self.inbox_template = inbox_template
@@ -53,6 +57,7 @@ class VaultWriter:
         self.tz = ZoneInfo(timezone)
         self.inbox_dir = PurePosixPath(inbox_template).parent
         self.allowed_notes = {PurePosixPath(n) for n in (*self.routes.values(), *extra_notes)}
+        self.plan_dir = plan_dir.strip().strip("/") if plan_dir and plan_dir.strip() else None
 
     def _check_allowed(self, relative: str) -> None:
         rel = PurePosixPath(relative.strip())
@@ -126,6 +131,46 @@ class VaultWriter:
 
         written = str(target.relative_to(self.vault_path.resolve()))
         logger.info("Captura añadida a '%s' (%d caracteres).", written, len(entry))
+        return written
+
+    def plan_note_path(self, monday: date) -> str:
+        if not self.plan_dir:
+            raise ValueError("No hay carpeta para los planes de gimnasio (GYM_PLAN_DIR).")
+        sunday = monday + timedelta(days=6)
+        return (
+            f"{self.plan_dir}/Planificacion_Semana_{monday.isoformat()}_a_{sunday.isoformat()}.md"
+        )
+
+    def append_plan_note(self, monday: date, markdown: str) -> str:
+        """Añade el plan de la semana a su nota (la crea con su frontmatter si no existe).
+
+        Devuelve la ruta relativa. Como el resto de VaultWriter, nunca sobrescribe.
+        """
+        content = markdown.strip()
+        if not content:
+            raise ValueError("El plan a guardar está vacío.")
+        if not self.vault_path.is_dir():
+            raise ValueError(f"El vault no existe en '{self.vault_path}'.")
+        target = self.resolve(self.plan_note_path(monday))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            prefix = "\n" if target.read_text(encoding="utf-8").endswith("\n") else "\n\n"
+        else:
+            label = f"{monday:%d/%m}–{monday + timedelta(days=6):%d/%m}"
+            prefix = (
+                "---\n"
+                f'title: "Planificación de la semana {label}"\n'
+                f"date: {monday.isoformat()}\n"
+                "category: Gym\n"
+                "tags: [gym, hevy, planificacion]\n"
+                'source: "Planificador de Alfred (Hevy + Google Calendar)"\n'
+                "---\n\n"
+                f"# Planificación de la semana {label}\n\n"
+            )
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(f"{prefix}{content}\n")
+        written = str(target.relative_to(self.vault_path.resolve()))
+        logger.info("Plan de gimnasio añadido a '%s' (%d caracteres).", written, len(content))
         return written
 
     def pending_items(self, relative_path: str, limit: int = 15) -> List[str]:

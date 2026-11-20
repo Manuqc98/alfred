@@ -10,7 +10,7 @@ import signal
 import tempfile
 import time
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, List, Optional
 from zoneinfo import ZoneInfo
@@ -30,6 +30,7 @@ from alfred.gateway.formatting import (
     split_long_message,
     strip_html_tags,
 )
+from alfred.gym.planner import REDO_PREFIX
 from alfred.health.store import HEALTH_STATE_KEY
 from alfred.llm.errors import describe_llm_error
 from alfred.llm.types import Attachment
@@ -37,6 +38,7 @@ from alfred.mcp.client import OBSIDIAN_SERVER
 from alfred.memory.db import clear_history, get_state, set_state
 from alfred.security.permissions import PermissionLevel
 from alfred.system.obsidian import is_obsidian_running, start_obsidian
+from alfred.tools.gym import start_planning
 
 logger = logging.getLogger("alfred.gateway.handlers")
 START_TIME = time.time()
@@ -315,6 +317,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "<b>Comandos:</b>\n"
         "• /briefing — Morning Briefing bajo demanda\n"
         "• /pensar — Pensarlo a fondo con Gemini 4 Argon (tarda un par de minutos)\n"
+        "• /rutinas — Planificar la semana de gimnasio en Hevy y Calendar\n"
         "• /consumo — Gasto estimado de Gemini este mes\n"
         "• /reminders — Recordatorios y tareas programadas\n"
         "• /nota — Captura rápida en el vault\n"
@@ -523,6 +526,43 @@ async def _deep_think_reply(
         else f"⚠️ Antigravity no disponible: respondido con la API ({result.model})"
     )
     await send_safe_reply(update, f"{result.text}\n\n_{footer}_")
+
+
+async def routines_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /rutinas [actual] [indicaciones]: planifica la semana de gimnasio (ADR-022)."""
+    msg = update.effective_message
+    if not msg:
+        return
+    args = list(context.args or [])
+    semana = args.pop(0) if args and args[0].lower() in ("actual", "esta") else ""
+    started = start_planning(context.application, semana, " ".join(args))
+    await msg.reply_text(f"🏋️ {escape_html(started)}", parse_mode=ParseMode.HTML)
+
+
+async def _handle_gym_redo(query, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
+    """Botón «Rehacer» del plan de gimnasio: vuelve a planificar esa misma semana."""
+    planner = context.bot_data.get("gym_planner")
+    chat_id = context.bot_data.get("allowed_user_id")
+    try:
+        monday = date.fromisoformat(data.split(":", 1)[1])
+    except ValueError:
+        return
+    original = query.message.text_html if query.message and query.message.text else ""
+    # La consulta ya está respondida (callback_query_handler): el aviso va en el propio mensaje
+    if not planner or not chat_id or planner.busy:
+        note = (
+            "⏳ <i>Ya estoy planificando una semana: llegará en un mensaje aparte.</i>"
+            if planner and planner.busy
+            else "⚠️ <i>El planificador de gimnasio no está activo.</i>"
+        )
+        with suppress(Exception):
+            await query.edit_message_text(f"{original}\n\n{note}", parse_mode=ParseMode.HTML)
+        return
+    with suppress(Exception):
+        await query.edit_message_text(
+            f"{original}\n\n🔁 <i>Rehaciendo la semana…</i>", parse_mode=ParseMode.HTML
+        )
+    context.application.create_task(planner.run_and_deliver(context.bot, int(chat_id), monday))
 
 
 async def usage_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1191,6 +1231,11 @@ async def callback_query_handler(
     # 3. Patrimonio: importar los extractos recibidos con #extracto
     if data == FIN_UPDATE_CALLBACK:
         await _handle_finance_update(query, context)
+        return
+
+    # 3a. Rehacer la semana de gimnasio
+    if data.startswith(REDO_PREFIX):
+        await _handle_gym_redo(query, context, data)
         return
 
     # 3b. Recordatorios y tareas programadas

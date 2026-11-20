@@ -1,7 +1,8 @@
 """Tests para los handlers de comandos básicos."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 from telegram.constants import ParseMode
@@ -613,3 +614,76 @@ def test_error_handler_is_registered(tmp_path):
     )
     application = create_bot_application(settings)
     assert error_handler in application.error_handlers
+
+
+def _planner_app(busy=False):
+    planner = MagicMock()
+    planner.busy = busy
+    planner.model_label = "gemini-4-argon"
+    planner.run_and_deliver = MagicMock(return_value="corrutina")
+    application = MagicMock()
+    application.bot_data = {
+        "gym_planner": planner,
+        "allowed_user_id": 7,
+        "timezone": "Europe/Madrid",
+    }
+    return application, planner
+
+
+@pytest.mark.asyncio
+async def test_rutinas_command_and_tool_launch_the_planner_in_background():
+    from alfred.gateway.handlers import routines_command
+    from alfred.gym.plan import next_monday
+    from alfred.tools.gym import build_gym_tools
+
+    application, planner = _planner_app()
+    context = MagicMock()
+    context.application = application
+    context.args = ["actual", "sin", "pierna", "pesada"]
+    update = _text_update("/rutinas actual sin pierna pesada")
+
+    await routines_command(update, context)
+
+    bot, chat_id, monday, instructions = planner.run_and_deliver.call_args.args
+    today = datetime.now(ZoneInfo("Europe/Madrid")).date()
+    assert monday == today - timedelta(days=today.weekday()) and chat_id == 7
+    assert instructions == "sin pierna pesada"
+    application.create_task.assert_called_once_with("corrutina")
+    assert "en marcha con gemini-4-argon" in update.message.reply_text.call_args.args[0]
+
+    # La herramienta del modelo hace lo mismo y le prohíbe crear rutinas por su cuenta
+    (tool,) = build_gym_tools(application)
+    reply = await tool.handler({"indicaciones": "más core"})
+    assert planner.run_and_deliver.call_args.args[2:] == (next_monday(today), "más core")
+    assert "No crees rutinas ni eventos" in reply
+
+    planner.busy = True
+    assert "Ya hay una semana" in await tool.handler({})
+
+
+@pytest.mark.asyncio
+async def test_gym_redo_button_replans_that_week():
+    from alfred.gateway.handlers import callback_query_handler
+    from alfred.gym.planner import REDO_PREFIX
+
+    application, planner = _planner_app()
+    context = MagicMock()
+    context.application = application
+    context.bot_data = application.bot_data
+    update = MagicMock()
+    update.callback_query.data = f"{REDO_PREFIX}2026-11-23"
+    update.callback_query.answer = AsyncMock()
+    update.callback_query.edit_message_text = AsyncMock()
+    update.callback_query.message.text = "Semana"
+    update.callback_query.message.text_html = "<b>Semana</b>"
+
+    await callback_query_handler(update, context)
+
+    assert planner.run_and_deliver.call_args.args[1:] == (7, date(2026, 11, 23))
+    assert "Rehaciendo" in update.callback_query.edit_message_text.call_args.args[0]
+
+    planner.busy = True
+    planner.run_and_deliver.reset_mock()
+    await callback_query_handler(update, context)
+    planner.run_and_deliver.assert_not_called()
+    assert "Ya estoy planificando" in update.callback_query.edit_message_text.call_args.args[0]

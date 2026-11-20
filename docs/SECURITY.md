@@ -98,6 +98,12 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 - La consolidación de memoria previa a `/clear` es la única tarea de fondo con `memory_*`, y solo con ellas.
 - El heartbeat respeta el horario de silencio (`QUIET_HOURS_*`), y todas las tareas de sistema respetan la hibernación (`/sleep`).
 - La revisión de Hevy de los viernes borra rutinas y carpetas «Semana …» por decisión del usuario (ADR-017). Lo hace el código, no el LLM, y solo borra la carpeta cuando todas sus rutinas han quedado eliminadas. El LLM del repaso solo tiene `hevy_query_sql` y `hevy_exercise_progression`.
+- El planificador de gimnasio (ADR-022) es una excepción del mismo tipo:
+  - El modelo (Argon por la API) no tiene herramientas: solo devuelve un plan en JSON, con todos sus datos enmascarados y encapsulados.
+  - El código valida el plan y crea la carpeta, las rutinas, los eventos y la nota, comprobando que cada herramienta sea 🟢 `auto`.
+  - Al rehacer una semana borra solo su carpeta «Semana …» y los eventos que él mismo creó (ids en `kv_state`).
+  - `gym_plan_week`, la herramienta con la que la conversación lo lanza, está en `BACKGROUND_EXCLUDED_TOOLS`: ninguna tarea de fondo puede pedirlo.
+  - La nota del plan es la única escritura nueva en el vault sin confirmación: `VaultWriter.append_plan_note`, append-only y solo `Planificacion_Semana_…` en `GYM_PLAN_DIR`.
 - Finanzas sin LLM (`finance/update.py`), con solo herramientas 🟢:
   - El informe de IBKR de los viernes llama a `broker_sync`.
   - El botón «📊 Actualizar patrimonio» llama a `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary`.

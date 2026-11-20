@@ -43,7 +43,15 @@ AUTO_DELETE_TOOLS: FrozenSet[str] = frozenset(
 # Herramientas que una tarea de fondo no debe usar por su cuenta (evita tareas que se
 # reprograman a sí mismas, que reescriben la memoria o que borran sin que el usuario esté presente).
 BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = (
-    MEMORY_TOOLS | AUTO_DELETE_TOOLS | {"schedule_create", "schedule_cancel"}
+    MEMORY_TOOLS
+    | AUTO_DELETE_TOOLS
+    | {
+        "schedule_create",
+        "schedule_cancel",
+        # El planificador de gimnasio crea y borra rutinas y eventos: solo a petición del usuario
+        # o desde la revisión del viernes, en código (ADR-022)
+        "gym_plan_week",
+    }
 )
 
 _UNFULFILLED_ACTION_RE = re.compile(
@@ -325,7 +333,7 @@ class AgentOrchestrator:
         """Enmascara y encapsula datos externos obtenidos sin herramienta (p. ej. del vault)."""
         return _wrap_untrusted(source, self.redact(text))
 
-    async def _track_usage(self, response: LLMResponse, task: str, llm: LLMProvider) -> None:
+    async def track_usage(self, response: LLMResponse, task: str, llm: LLMProvider) -> None:
         if not self.budget:
             return
         model = str(response.provider_meta.get("model") or llm.model_name)
@@ -436,7 +444,7 @@ class AgentOrchestrator:
                 tools=available_tools if available_tools else None,
                 options=options,
             )
-            await self._track_usage(response, task, llm)
+            await self.track_usage(response, task, llm)
 
             # Si el modelo no pide herramientas, comprobar antes si prometió ejecutar ahora algo pendiente
             if not response.has_tool_calls:

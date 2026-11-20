@@ -195,3 +195,15 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
 - **Estado**: `uv run python -c "import sqlite3; print(sqlite3.connect('alfred.db').execute(\"SELECT value FROM kv_state WHERE key='sm1_odds_watch'\").fetchone())"`. Borrar esa fila hace que la jornada se vuelva a vigilar desde cero.
 - **Nueva temporada**: el grupo de la SM1 en la RFEVB cambia (`SM1_RFEVB_GROUP_ID`; el informe SM1 de los viernes lo tiene en `superliga_bot/league/teams_catalog.py`). El torneo de OddsPapi (`SM1_ODDSPAPI_TOURNAMENT_ID=1480`) no debería cambiar; se comprueba con `/v4/tournaments?sportId=23`, que gasta 1 petición.
 - Fuera de temporada no hay jornada próxima y no se gasta ninguna petición.
+
+### P. Planificador de gimnasio (ADR-022)
+- **Lanzarlo a mano**: `/rutinas` (semana siguiente), `/rutinas actual` o `/rutinas sin pierna pesada, rodilla cargada`. El botón «🔁 Rehacer» del mensaje sustituye esa semana.
+- **Log** (solo recuentos y tipos de error, nunca el plan):
+  - `Planificador: el plan tiene N errores (intento 1).`: el modelo recibe los errores y corrige una vez.
+  - `Planificador: semana AAAA-MM-DD planificada (N sesiones, M avisos).`: creado; los avisos son piezas que fallaron (rutina, evento o nota) y salen en el mensaje.
+  - `Planificador: no se pudieron reunir los datos (PlannerError | …)`: falta una herramienta. Si es `hevy_exercise_catalog`, segundo-cerebro no la tiene o no arrancó.
+  - `Planificador: el modelo falló (…)`: Argon y su respaldo no respondieron; el mensaje dice por qué (cuota, saldo…).
+- **Hevy lleno**: «Hevy ya tiene N rutinas de 4» quiere decir que las rutinas fuera de esa semana ocupan las 4 plazas del plan gratuito. Borre alguna o espere a la revisión del viernes.
+- **Qué creó en cada semana**: `uv run python -c "import sqlite3; print(sqlite3.connect('alfred.db').execute(\"SELECT key, value FROM kv_state WHERE key LIKE 'gym_plan:%'\").fetchall())"`.
+- **Coste**: en `/consumo`, tarea «Planificación de gimnasio» (unos 0,3–0,6 $ por plan con Argon).
+- **Notas que lee**: `GYM_PLANNER_NOTES` en `.env` (rutas del vault separadas por comas; `nota.md#Título` lee solo esa sección), más las dos últimas `Planificacion_Semana_…` de `GYM_PLAN_DIR`. Cambiarlas exige reiniciar Alfred.

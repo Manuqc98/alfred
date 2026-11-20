@@ -139,16 +139,18 @@ Alfred dispone de dos vías complementarias para interactuar con tu Segundo Cere
 
 ### 4.2. Entrenamiento y Salud (`hevy_*`)
 - `hevy_query_sql(sql_query)`: 🟢 Consultas analíticas SQL en modo solo lectura (`mode=ro`) sobre `hevy_workouts.sqlite`.
-- `hevy_exercise_progression(exercise_query, limit)`: 🟢 Historial de cargas y repeticiones de un ejercicio.
-- `hevy_get_folders()` / `hevy_list_routines()` / `hevy_search_exercises(query, limit=15, custom_only=False)`: 🟢 Catálogo de carpetas, rutinas (con sus series planificadas) y ejercicios oficiales o personalizados.
+- `hevy_exercise_progression(exercise_query, limit)`: 🟢 Historial de cargas y repeticiones de un ejercicio. Acepta el nombre en español: lo traduce al título inglés con el que la base de datos guarda los entrenos.
+- `hevy_get_folders()` / `hevy_list_routines()` / `hevy_search_exercises(query, limit=15, custom_only=False)`: 🟢 Catálogo de carpetas, rutinas (con sus series planificadas) y ejercicios oficiales o personalizados. La búsqueda ordena primero las coincidencias exactas y las de inicio de palabra, en español o en inglés.
+- `hevy_exercise_catalog(muscle_group?, custom_only?)`: 🟢 Catálogo completo (unos 450 ejercicios oficiales sin archivar más los personalizados, en vivo): id, título en inglés y en español, grupo muscular, tipo y equipo. Lo lee el planificador de gimnasio para validar cada `template_id`; en la conversación es mejor `hevy_search_exercises`.
 - `hevy_check_new_workouts()`: 🟢 Comprueba en la API de Hevy si existen entrenos posteriores al último registrado en SQLite sin realizar escrituras. Ya no lo usa ninguna tarea automática.
-- **Revisión de los viernes (sin LLM salvo el repaso)**: `hevy_sync_incremental`, `hevy_get_folders`, `hevy_list_routines` y `hevy_query_sql`. Después `hevy_delete_routine` y `hevy_delete_folder` sobre las rutinas y carpetas «Semana …» (ADR-017).
+- **Revisión de los viernes (sin LLM salvo el repaso)**: `hevy_sync_incremental`, `hevy_regenerate_dashboards` (las notas de entrenos del vault, cada viernes), `hevy_get_folders`, `hevy_list_routines` y `hevy_query_sql`. Después `hevy_delete_routine` y `hevy_delete_folder` sobre las rutinas y carpetas «Semana …» (ADR-017).
 - `hevy_sync_incremental(limit=15)` *(Nueva)*: 🟢 Sincroniza entrenamientos e incrementa el contador `pending_dashboards_count` en la tabla `sync_metadata`. Solo regenera dashboards Markdown si el contador alcanza 10.
 - `hevy_regenerate_dashboards()` *(Nueva)*: 🟢 Regeneración manual inmediata de dashboards Markdown en Obsidian y puesta a cero del contador.
 - `hevy_sync(limit)` / `hevy_sync_csv(csv_path)`: 🟢 Sincronizaciones completas directas.
 - `hevy_create_folder(title)`: 🟢 Crea una carpeta de rutinas en Hevy.
 - `hevy_create_routine(...)` / `hevy_update_routine(...)`: 🟢 Crea o actualiza una plantilla de entrenamiento en Hevy.
 - `hevy_delete_routine(routine_id)` / `hevy_delete_folder(folder_id)`: 🟢 Borra una rutina o carpeta sin confirmación, solo en la conversación (vetadas en tareas de fondo).
+- **Planificador de gimnasio (ADR-022)**: `hevy_sync_incremental`, `hevy_exercise_catalog`, `hevy_query_sql`, `hevy_get_folders`, `hevy_list_routines` y `gcal_list_events` para los datos; `hevy_create_folder`, `hevy_create_routine` y `gcal_create_event` para crear la semana, y `hevy_delete_routine`, `hevy_delete_folder` y `gcal_delete_event` solo al rehacerla. Todas desde el código: el modelo solo devuelve el plan.
 
 ### 4.3. Agenda y Tareas (`gcal_*`, `gtasks_*`)
 - `gcal_status()`: 🟢 Comprueba la validez del token OAuth2 de Google Calendar y Tasks.
@@ -199,6 +201,7 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 - `conversation_search(query, limit)`: 🟢 Búsqueda FTS5 en todas las conversaciones (incluidas las archivadas).
 - `vault_append(text, note?)`: 🟢 Añade al inbox o a notas de captura sin sobrescribir.
 - `health_summary(fecha?)`: 🟢 Datos del reloj ya resumidos en código (`night_summary` y `week_summary`, §7): el día y los 7 últimos frente a los 7 anteriores. El prompt pide consultarlo antes de recomendar sobre nutrición, sueño, descanso o entreno.
+- `gym_plan_week(semana?, indicaciones?)`: 🟢 Lanza en segundo plano el planificador de gimnasio (ADR-022) para la semana siguiente («actual» para esta) y responde al momento; el plan llega en un mensaje aparte. El prompt pide usarla siempre que el usuario quiera las rutinas de la semana, en vez de crearlas con `hevy_create_routine`. Vetada en tareas de fondo (`BACKGROUND_EXCLUDED_TOOLS`).
 
 ### 4.8. Termo y lavadora (`wiz-termo-pvpc`)
 Proyecto aparte, en `~/reposPersonales/wiz-termo-pvpc` (ver su `README.md` y `SPEC.md`):

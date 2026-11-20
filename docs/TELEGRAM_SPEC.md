@@ -68,6 +68,7 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 | `/start` | Bienvenida y resumen de lo que se le puede enviar. |
 | `/briefing` | Morning Briefing inmediato (también se añade a la conversación para poder responderlo). |
 | `/pensar <pregunta>` | Modo «piensa a fondo»: Alfred reúne los datos con sus lecturas y Gemini 4 Argon (CLI de Antigravity) lo razona. Responde en segundo plano (1–3 min), sin bloquear el chat; una sola pregunta a la vez. El pie indica el modelo y el tiempo, o que respondió la API porque Antigravity no estaba disponible. La respuesta queda en la conversación. |
+| `/rutinas [actual] [indicaciones]` | Planifica la semana de gimnasio (ADR-022), por defecto la siguiente: Gemini 4 Argon la diseña con el historial de Hevy, las notas del vault y el calendario, y el código la valida y crea la carpeta «Semana …», las rutinas, los eventos de gimnasio y la nota del vault. Responde al momento y el plan llega en 1–2 min con el botón `[🔁 Rehacer]`, que sustituye esa semana. Las indicaciones (p. ej. «sin pierna pesada») se le pasan al modelo. También se lanza al pedirlo con palabras (`gym_plan_week`). |
 | `/consumo` | Gasto estimado de Gemini en el mes: total frente al presupuesto, previsión a fin de mes, tokens (y % servido desde caché) y desglose por tarea. |
 | `/reminders` | Lista recordatorios y tareas programadas con botón 🗑 para cancelarlas. |
 | `/nota <texto>` | Captura rápida en el vault (equivale a `+texto`). |
@@ -127,7 +128,7 @@ Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 1. **Morning Briefing** (08:00), **Revisión Semanal** (domingo 19:00) e **Informe semanal de IBKR** (viernes 15:00, sin LLM): tareas de sistema editables/cancelables con `/reminders`. El briefing pone las tareas del día dentro de la agenda, solo los correos importantes y, con datos del reloj, una recomendación breve sin cifras. Cierra con un bloque «Casa y día»: tiempo, la ducha que hoy no calienta el termo y sesión de Tradeando. El precio de la luz y el horario del termo solo se dan si se piden.
 2. **Recordatorios** que pides por chat, con botones `[✅ Hecho] [⏰ +1h] [🌅 Mañana]`.
 3. **Heartbeat** cada 2 horas en horario despierto: solo escribe si hay algo accionable (checklist editable `HEARTBEAT.md`).
-4. **Revisión semanal de Hevy** (viernes 10:00): repaso de la semana frente a lo planificado (sesiones, volumen, marcas y recomendaciones) y borrado de las rutinas de las carpetas «Semana …» para planificar la siguiente.
+4. **Revisión semanal de Hevy** (viernes 10:00): repaso de la semana frente a lo planificado (sesiones, volumen, marcas y recomendaciones) borrado de las rutinas de las carpetas «Semana …» y actualización de las notas de entrenos del vault. Después llega el plan de la semana siguiente («🏋️ Semana DD/MM–DD/MM»), con lo creado en Hevy y Calendar y el botón `[🔁 Rehacer]`.
 5. **Avisos de gasto**: al cruzar el 50, 80 y 100 % de `LLM_MONTHLY_BUDGET_USD` (una vez por umbral y mes), con enlace a `/consumo`.
 6. **Saldo agotado**: si una tarea automática falla porque la API no tiene saldo (HTTP 402), Alfred lo avisa una vez al día en lugar de fallar en silencio.
 7. **Vigilantes del termo y de Tradeando** (sin LLM): solo escriben si el termo da un error o si el bot de Tradeando no arranca o se cae en horario de sesión.
@@ -192,6 +193,7 @@ clear - Guardar lo importante en memoria y archivar la conversación
 shutdown - Apagar completamente el proceso en el PC
 briefing - Generar el Morning Briefing bajo demanda
 pensar - Pensarlo a fondo con Gemini 4 Argon
+rutinas - Planificar la semana de gimnasio
 consumo - Gasto estimado de Gemini este mes
 reminders - Ver y cancelar recordatorios y tareas programadas
 nota - Captura rápida en el vault

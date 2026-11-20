@@ -352,7 +352,17 @@ def test_week_folder_detection_and_routines():
             "id": "a",
             "title": "Lunes",
             "folder_id": 1,
-            "exercises": [{"es_title": "Sentadilla", "sets_count": 4}],
+            "exercises": [
+                {"es_title": "Sentadilla", "sets_count": 4},
+                {
+                    "es_title": "Press de banca",
+                    "sets": [
+                        {"indicator": "warmup", "weight_kg": 40, "reps": 8},
+                        {"indicator": "normal", "weight_kg": 65, "reps": 6},
+                        {"indicator": "normal", "weight_kg": 67.5, "reps": 6},
+                    ],
+                },
+            ],
         },
         {"id": "b", "title": "Estiramientos", "folder_id": 2, "exercises": []},
         {"id": "c", "title": "Suelta", "folder_id": None, "exercises": []},
@@ -360,7 +370,9 @@ def test_week_folder_detection_and_routines():
     assert [f["id"] for f in week_folders(folders)] == [1]
     planned = week_routines(folders, routines)
     assert [r["id"] for r in planned] == ["a"]
-    assert plan_summary(planned) == "- Lunes\n  - Sentadilla (4 series)"
+    assert plan_summary(planned) == (
+        "- Lunes\n  - Sentadilla (4 series)\n  - Press de banca (2 series, hasta 67,5 kg × 6)"
+    )
     assert "ROUND(MAX(s.estimated_1rm_kg), 1)" in exercises_sql(date(2026, 11, 9))
 
 
@@ -385,7 +397,7 @@ def _hevy_mcp(delete_fails: frozenset = frozenset(), *, routines_override=None):
             if args["routine_id"] in delete_fails:
                 return "Error eliminando rutina"
             return json.dumps({"status": "success"})
-        if name == "hevy_delete_folder":
+        if name in ("hevy_delete_folder", "hevy_regenerate_dashboards"):
             return json.dumps({"status": "success"})
         return json.dumps({"status": "ok"})
 
@@ -410,6 +422,9 @@ async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, 
 
     calls = [c.args for c in mcp.call_tool.await_args_list]
     assert calls[0] == ("hevy_sync_incremental", {})  # Primero importa los entrenos nuevos
+    # y regenera las notas de entrenos del vault, aunque no lleve 10 entrenos pendientes
+    assert calls[1] == ("hevy_regenerate_dashboards", {})
+    assert text.endswith("📒 Notas de entrenos del vault actualizadas (historial, marcas y Gym).")
     assert [a for n, a in calls if n == "hevy_delete_routine"] == [
         {"routine_id": "a"},
         {"routine_id": "b"},
@@ -425,6 +440,9 @@ async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, 
     assert "Nuevos récords" in review.args[0]
     assert "Análisis conciso" in review.args[0]
     assert "frente a las planificadas" not in review.args[0]
+    # Lo planificado entra en el repaso para compararlo con lo hecho
+    assert "[hevy_rutinas] - Lunes — Pierna" in review.args[0]
+    assert "Plan frente a lo hecho" in review.args[0]
     assert text.startswith("**Entrenos realizados**")
     assert "• Lunes — Pierna" in text and "No he podido borrar rutinas:** Jueves — Torso" in text
 
@@ -441,6 +459,19 @@ async def test_hevy_weekly_still_deletes_if_the_review_fails(mock_app, settings)
     calls = [c.args for c in mcp.call_tool.await_args_list]
     assert [a for n, a in calls if n == "hevy_delete_folder"] == [{"folder_id": 1}]
     assert "No he podido preparar el repaso" in text and "saldo prepagado" in text
+    assert "Notas de entrenos del vault actualizadas" in text
+
+    # Si la regeneración falla, el mensaje lo dice y lo demás sigue igual
+    failing = mcp.call_tool.side_effect
+
+    async def broken_notes(name, args):
+        if name == "hevy_regenerate_dashboards":
+            return "Error regenerando dashboards de gimnasio: disco lleno"
+        return await failing(name, args)
+
+    mcp.call_tool = AsyncMock(side_effect=broken_notes)
+    text = await ProactivityEngine(mock_app, settings).run_hevy_weekly()
+    assert text.endswith("⚠️ No he podido actualizar las notas de entrenos del vault.")
     assert "• Jueves — Torso" in text
     assert "• 🏐 Semana 09/11–15/11" in text
 
@@ -484,6 +515,32 @@ async def test_hevy_weekly_job_is_friday_morning_and_recorded(mock_app, settings
     mock_app.bot.send_message.assert_awaited()
     recorded = mock_app.bot_data["orchestrator"].record_proactive_message.await_args.args
     assert recorded[1] == "Revisión semanal de Hevy"
+
+
+@pytest.mark.asyncio
+async def test_hevy_weekly_job_plans_next_week_after_the_review(mock_app, settings):
+    """Tras el repaso y el borrado, el planificador prepara la semana siguiente (ADR-022)."""
+    from alfred.gym.plan import next_monday
+
+    mock_app.bot_data["mcp_manager"] = _hevy_mcp()
+    order = []
+    mock_app.bot.send_message = AsyncMock(side_effect=lambda **kw: order.append("repaso"))
+    planner = MagicMock()
+    planner.run_and_deliver = AsyncMock(side_effect=lambda *a, **kw: order.append("plan"))
+    mock_app.bot_data["gym_planner"] = planner
+    engine = ProactivityEngine(mock_app, settings)
+    await engine._seed_system_jobs()
+    job = next(j for j in await list_jobs(settings.database_path) if j.system_key == "hevy_weekly")
+
+    await engine._run_job(job.id)
+
+    assert order[-1] == "plan" and "repaso" in order
+    bot, chat_id, monday = planner.run_and_deliver.await_args.args
+    assert chat_id == 123456789 and monday == next_monday(datetime.now(TZ).date())
+
+    # Si el planificador falla, la revisión no se repite ni falla
+    planner.run_and_deliver = AsyncMock(side_effect=RuntimeError("caído"))
+    assert await engine._run_job(job.id) is not None
 
 
 async def _ingest_days(db_path, *days):

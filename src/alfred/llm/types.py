@@ -110,6 +110,8 @@ class GenerateOptions:
     max_tokens: Optional[int] = None
     system_instruction: Optional[str] = None
     thinking_level: Optional[str] = None
+    # "application/json" pide al modelo una respuesta que sea solo JSON
+    response_mime_type: Optional[str] = None
 
 
 @dataclass

@@ -98,6 +98,7 @@ graph TD
 - Consumo: tras cada llamada, `BudgetMonitor` (`agent/budget.py`) registra tokens y coste estimado en `llm_usage`, avisa al cruzar el 50/80/100 % del presupuesto y genera el informe de `/consumo`.
 - `consolidate_session`: antes de `/clear`, pasa la conversación al LLM con solo `memory_*` disponibles.
 - `DeepThinker` (`agent/deep_think.py`), para `/pensar`: un dossier con lecturas de Alfred (Flash-Lite), la respuesta de Gemini 4 Argon vía el CLI de Antigravity (`llm/antigravity.py`) y la API como respaldo. Se ejecuta en una tarea de fondo de la `Application`, sin bloquear el chat. Ver `INTEGRATIONS.md` §5.
+- `GymPlanner` (`gym/planner.py`, ADR-022), para `/rutinas`, `gym_plan_week` y el viernes: reúne en código los datos de Hevy, Calendar, el reloj y el vault (`gym/data.py`); Gemini 4 Argon por la API (proveedor propio, con una cadena de respaldo sin Flash-Lite y respuesta solo JSON) diseña la semana; `validate_plan` (`gym/plan.py`) la comprueba con una ronda de corrección, y el código crea la carpeta, las rutinas, los eventos y la nota del vault. Los ids creados quedan en `kv_state` (`gym_plan:<lunes>`) para «Rehacer». Se ejecuta en una tarea de la `Application`, un plan a la vez.
 
 ### 3.3. Capa LLM (`src/alfred/llm/`)
 - Tipos neutros; `Message.attachments` lleva imágenes del turno actual (no se persisten).
@@ -110,7 +111,7 @@ graph TD
 - `db.py` — `alfred.db`:
   - `messages`: historial de todas las sesiones (`/clear` renombra la sesión a `archived_*`, no borra).
   - `messages_fts`: índice FTS5 sobre el contenido, alimentado por trigger; base de `conversation_search`.
-  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, caída del bot de Tradeando, vencimientos ya avisados, incidencias del PC, vigilante de cuotas de la SM1 y última recepción de datos del reloj).
+  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, caída del bot de Tradeando, vencimientos ya avisados, incidencias del PC, vigilante de cuotas de la SM1, última recepción de datos del reloj y lo que creó el planificador de gimnasio en cada semana).
   - `health_records`: datos del reloj enviados por la app «Alfred Salud» (ver §3.10).
   - `llm_usage` (`usage.py`): modelo, tarea, tokens y coste estimado de cada petición, sin contenido.
 - `schedules.py` — tabla `scheduled_jobs` (recordatorios y tareas; las de sistema llevan `system_key`).

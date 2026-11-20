@@ -73,7 +73,8 @@ src/alfred/
 │   ├── schedule.py      # schedule_create / schedule_list / schedule_cancel
 │   ├── memory.py        # memory_add / memory_replace / memory_remove + conversation_search
 │   ├── capture.py       # vault_append
-│   └── health.py        # health_summary: datos del reloj ya resumidos, para recomendaciones
+│   ├── health.py        # health_summary: datos del reloj ya resumidos, para recomendaciones
+│   └── gym.py           # gym_plan_week: lanza el planificador de gimnasio en segundo plano
 ├── memory/
 │   ├── db.py            # Esquema SQLite: messages (+ messages_fts), kv_state; get/set_state, search_messages
 │   ├── schedules.py     # Tabla scheduled_jobs
@@ -94,6 +95,7 @@ src/alfred/
 ├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
 ├── finance/             # Sin LLM: informe de IBKR desde el extracto Flex y actualización de patrimonio
 ├── health/              # Datos del reloj: contrato v1 (schema), health_records (store), resúmenes y receptor HTTPS
+├── gym/                 # Planificador de gimnasio (ADR-022): plan (esquema y validate_plan), data, prompts y planner
 ├── voice/transcriber.py # Whisper local (CUDA → CPU) o Gemini
 ├── system/obsidian.py   # Lanzar Obsidian (Flatpak, DISPLAY=:0)
 └── system/pc_watch.py   # Vigilante del PC: systemd, ficheros que deben renovarse, discos y batería
@@ -152,6 +154,12 @@ alfred.db                # Base de datos en uso (gitignored)
   3. Lo envía a `AntigravityClient.ask`. Ante cualquier fallo responde la API sin herramientas.
 - La pregunta y la respuesta se guardan en la conversación con `record_exchange`.
 
+### Planificador de gimnasio (`/rutinas`, `gym_plan_week`, viernes; ADR-022)
+- `GymPlanner.plan_week` reúne en código, sin LLM, el historial por series de 4 semanas, el catálogo de ejercicios (`hevy_exercise_catalog`), las rutinas de Hevy, el calendario de la semana, el resumen del reloj, `USER.md`/`MEMORY.md`, las notas de `GYM_PLANNER_NOTES` y las dos últimas notas de planificación.
+- Argon por la API (`GYM_PLANNER_MODEL`, con su propia cadena de respaldo, nunca Flash-Lite) devuelve el plan en JSON. `validate_plan` lo comprueba (ids, tipos, ejercicios repetidos, foco, volumen, cargas, partidos, choques en el calendario y límite de rutinas) y le devuelve los errores una sola vez. Si sigue mal, no se crea nada.
+- El código crea la carpeta «Semana …», las rutinas, los eventos (color 1) y añade la nota `Planificacion_Semana_…` en `GYM_PLAN_DIR`. Guarda los ids en `kv_state` (`gym_plan:<lunes>`) para que «Rehacer» (`gym_redo`) borre solo lo de esa semana.
+- `/rutinas` y `gym_plan_week` lo lanzan como tarea de la `Application`, como `/pensar`; el viernes lo llama `_run_job` después de la revisión de Hevy. El modelo de la conversación no crea la semana por su cuenta.
+
 ### Tareas de fondo (briefings, heartbeat, recordatorios con prompt, Hevy)
 - `ProactivityEngine` las dispara y llama a `AgentOrchestrator.run_background_task`, que trabaja así:
   - Usa un contexto efímero, sin historial.
@@ -161,7 +169,7 @@ alfred.db                # Base de datos en uso (gitignored)
   - Solo ejecuta herramientas `auto`, sin pasar por el LLM, con la misma redacción y encapsulado.
   - El resultado va en el prompt.
   - El heartbeat lo usa con `HEARTBEAT_SOURCES` (solo el correo: de los eventos y tareas de Google ya avisa Google) y el briefing con `BRIEFING_SOURCES` más el listado del inbox. Los dos reciben solo unas pocas lecturas (`HEARTBEAT_TOOLS` / `BRIEFING_TOOLS`), no el catálogo entero.
-  - La revisión de Hevy de los viernes precarga con `hevy_query_sql` los entrenos y las marcas de la semana.
+  - La revisión de Hevy de los viernes regenera las notas de entrenos del vault (`hevy_regenerate_dashboards`), precarga con `hevy_query_sql` los entrenos y las marcas de la semana, y compara con lo planificado (`plan_summary`). Después llama al planificador para la semana siguiente.
   - No confíes en que el modelo, sobre todo el ligero, decida consultar algo por su cuenta.
 - El texto final se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
@@ -227,6 +235,7 @@ alfred.db                # Base de datos en uso (gitignored)
    - Excepciones por decisión del usuario, siempre en código y nunca del LLM:
      - ADR-017: la revisión de Hevy de los viernes borra las rutinas de las carpetas «Semana …». Solo esas.
      - ADR-020: las duchas tras un entreno omiten con `termo_ducha` (`confirm`) las duchas de hoy, menos la de la mañana, si hay un vóley o gimnasio en el calendario. Nunca encienden el termo ni cambian su modo.
+     - ADR-022: el planificador de gimnasio crea la carpeta, las rutinas y los eventos de la semana que planifica, y al rehacerla borra solo la carpeta «Semana …» de esa semana y los eventos que creó él. `gym_plan_week` no está al alcance de las tareas de fondo.
 4. **Privacidad**:
    - Toda salida de herramienta, todo documento adjunto y todos los ficheros de memoria pasan por `redact_sensitive_data()` antes de llegar a Gemini, y se envuelven en `<untrusted_external_content>`.
    - Los logs registran nombres de herramientas y niveles de permiso, **nunca** contenido: ni transcripciones, ni correos, ni argumentos con datos personales.
@@ -235,7 +244,9 @@ alfred.db                # Base de datos en uso (gitignored)
    - No se añaden herramientas que envíen, modifiquen o borren correo sin decisión explícita del usuario, un ADR y confirmación `confirm`.
 6. **Escrituras en el vault**:
    - Sin confirmación, solo a través de `VaultWriter`, que es append-only, rechaza rutas absolutas, `../`, carpetas ocultas y ficheros que no sean `.md`, y escribe únicamente en el inbox, las rutas de captura o `READ_LATER_NOTE`.
-   - Única excepción: `ExtractStore`. Guarda PDF, CSV o Excel enviados con `#extracto` solo en `FINANCE_EXTRACTS_DIR` y nunca sobrescribe.
+   - Excepciones:
+     - `ExtractStore`. Guarda PDF, CSV o Excel enviados con `#extracto` solo en `FINANCE_EXTRACTS_DIR` y nunca sobrescribe.
+     - `VaultWriter.append_plan_note` (ADR-022): el planificador de gimnasio añade, sin sobrescribir, a la nota `Planificacion_Semana_AAAA-MM-DD_a_AAAA-MM-DD.md` de `GYM_PLAN_DIR`. Ninguna otra nota de esa carpeta.
    - Borrar notas está en `deny`.
 7. **Pares tool-call/tool-result**:
    - Cada `ToolCall` guardado en SQLite tiene su `ToolResult` en el mensaje siguiente.
@@ -277,6 +288,7 @@ alfred.db                # Base de datos en uso (gitignored)
 - **Modelos por tarea**:
   - `LLM_LIGHT_MODEL` (proveedor ligero) solo lo usa el heartbeat.
   - El resto de tareas de fondo, y la conversación, usan el proveedor principal.
+  - `GYM_PLANNER_MODEL` (`gemini-4-argon`, 4/20 $ por millón desde el 1/12/2026) solo lo usa el planificador de gimnasio: unos 0,3–0,6 $ por plan (ADR-022).
 - **Ahorro de tokens (ADR-014)**: no reintroduzcas datos que cambien en cada petición al principio del system prompt (rompe la caché implícita), no amplíes las herramientas del heartbeat o del briefing sin medir y mantén el recorte de resultados antiguos.
 - **Gasto**: `/consumo` y los avisos al 50/80/100 % de `LLM_MONTHLY_BUDGET_USD` salen de `llm_usage`. Si cambian las tarifas, actualiza `llm/pricing.py`.
 - **Al probar a mano**, cada mensaje de prueba gasta cuota y dinero reales. Los tests nunca deben llamar a Gemini.

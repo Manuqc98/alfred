@@ -1,7 +1,7 @@
 """Factoría y registro para instanciar proveedores de LLM según la configuración."""
 
 import logging
-from typing import Optional
+from typing import Optional, Sequence
 
 from alfred.config import Settings
 from alfred.llm.base import LLMProvider
@@ -10,10 +10,15 @@ from alfred.llm.gemini import GeminiProvider
 logger = logging.getLogger("alfred.llm.factory")
 
 
-def get_llm_provider(settings: Settings, model_name: Optional[str] = None) -> LLMProvider:
+def get_llm_provider(
+    settings: Settings,
+    model_name: Optional[str] = None,
+    fallback_chain: Optional[Sequence[str]] = None,
+) -> LLMProvider:
     """Devuelve la instancia del proveedor LLM configurado en Settings.
 
-    `model_name` permite instanciar el mismo proveedor con otro modelo (p. ej. el ligero).
+    `model_name` permite instanciar el mismo proveedor con otro modelo (p. ej. el ligero) y
+    `fallback_chain`, sustituir su cadena de respaldo.
     """
     provider_key = settings.llm_provider.strip().lower()
     model = model_name or settings.llm_model
@@ -26,6 +31,7 @@ def get_llm_provider(settings: Settings, model_name: Optional[str] = None) -> LL
             api_key=settings.gemini_api_key.get_secret_value(),
             model_name=model,
             fallback_model=settings.llm_fallback_model,
+            fallback_chain=fallback_chain,
         )
 
     raise ValueError(
