@@ -29,29 +29,32 @@ def test_expand_env_vars():
 
 
 @pytest.mark.asyncio
-async def test_smart_vault_search_decomposition():
-    """Verifica que queries con OR o comas descompongan en subconsultas."""
+async def test_vault_search_goes_straight_to_segundo_cerebro():
+    """Las alternativas (OR, comas) y los resultados parciales los resuelve el servidor.
+
+    Una sola llamada: su orden de relevancia y su límite de tamaño llegan intactos al modelo.
+    """
     settings = Settings(telegram_bot_token="fake:token", telegram_allowed_user_id=123)
     manager = MCPManager(settings=settings, config_path=Path("tests/fixtures/nonexistent.yaml"))
-    # Mock _sessions y _execute_session_tool
     manager._sessions = {"segundo-cerebro": MagicMock()}
+    manager._tool_to_server = {"vault_search": "segundo-cerebro"}
+    reply = json.dumps({"count": 2, "results": [{"path": "A.md"}, {"path": "B.md"}]})
+    manager._execute_session_tool = AsyncMock(return_value=reply)  # type: ignore[method-assign]
 
-    async def mock_execute(server_name, name, arguments):
-        q = arguments.get("query", "")
-        if "contrato" in q:
-            return json.dumps({"count": 1, "results": [{"path": "02_Areas/Contrato.md"}]})
-        if "proyecto" in q:
-            return json.dumps({"count": 1, "results": [{"path": "02_Areas/Proyecto.md"}]})
-        return json.dumps({"count": 0, "results": []})
+    arguments = {"query": "contrato OR proyecto"}
+    assert await manager.call_tool("vault_search", arguments) == reply
+    manager._execute_session_tool.assert_awaited_once_with(
+        "segundo-cerebro", "vault_search", arguments
+    )
 
-    manager._execute_session_tool = AsyncMock(side_effect=mock_execute)  # type: ignore[method-assign]
-
-    result = await manager._smart_vault_search({"query": "contrato OR proyecto"})
-    data = json.loads(result)
-    assert data["count"] == 2
-    paths = [r["path"] for r in data["results"]]
-    assert "02_Areas/Contrato.md" in paths
-    assert "02_Areas/Proyecto.md" in paths
+    # La búsqueda de mcp-obsidian con Obsidian cerrado cae a la misma herramienta
+    manager._execute_session_tool.reset_mock()
+    assert (
+        await manager._handle_obsidian_fallback("obsidian_simple_search", {"query": "x"}) == reply
+    )
+    manager._execute_session_tool.assert_awaited_once_with(
+        "segundo-cerebro", "vault_search", {"query": "x"}
+    )
 
 
 @pytest.mark.asyncio

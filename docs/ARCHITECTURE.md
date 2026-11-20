@@ -150,7 +150,7 @@ graph TD
 
 ### 3.9. Integración MCP (`src/alfred/mcp/client.py`)
 - `segundo-cerebro`, `mcp-obsidian` (solo si Obsidian está abierto), `markitdown`, `wiz-termo-pvpc` (termo y lavadora) y `tradeando` (bot de alertas de bolsa, solo lectura), configurados en `config/mcp_servers.json` con variables `${VAR}` resueltas desde `Settings`.
-- `vault_search` se descompone en subconsultas si no hay resultados; las lecturas de `mcp-obsidian` caen a `vault_*` si la API REST no responde.
+- `vault_search` busca sin tildes y por raíz, admite alternativas (`OR`, comas), devuelve resultados parciales si ninguna nota tiene todas las palabras y trae las líneas que coinciden (`INTEGRATIONS.md` §4.1). `MCPManager` se la pasa tal cual a segundo-cerebro, que ordena y limita el tamaño de la respuesta; las lecturas y búsquedas de `mcp-obsidian` caen a `vault_*` si la API REST no responde.
 
 ### 3.10. Datos del reloj (`src/alfred/health/`, ADR-019)
 - `schema.py`: contrato v1 con la app «Alfred Salud» del móvil (pydantic estricto). Solo números, fechas y códigos enteros de Health Connect; cualquier otro campo se rechaza.
