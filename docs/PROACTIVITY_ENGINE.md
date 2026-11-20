@@ -132,6 +132,7 @@ El termo lo gobierna un demonio aparte (`INTEGRATIONS.md` §4.8) que solo genera
 - El último id se guarda en `kv_state` (`termo_last_alert_id`) solo si el mensaje se ha enviado. La primera vez no reenvía alertas de más de 24 h.
 - Si el demonio no responde, avisa **una vez** (`termo_down_since`). Cuando vuelve a responder no escribe nada.
 - En horario de silencio no consulta nada: las alertas llegan al terminar, porque el id no avanza.
+- Las alertas que abren una incidencia (`TERMO_INCIDENT_CODES`: el enchufe no responde o no confirma, el relé protegido y el error interno) se cierran solas cuando el problema pasa. Si al reenviarlas ya no están en `incidencias_abiertas`, el aviso añade «✅ Ya resuelto». Las alertas puntuales, como el horario de respaldo o el choque con la lavadora, no se marcan. Tampoco se marca nada si el demonio no envía esa lista.
 - Se entrega también en hibernación (`/sleep`), como los recordatorios: son errores que el usuario quiere saber.
 - Sin el servidor `wiz-termo-pvpc` conectado no hace nada.
 

@@ -166,7 +166,7 @@ alfred.db                # Base de datos en uso (gitignored)
 - El texto final se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
 - El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: `broker_sync` y un cálculo en código desde el extracto Flex (`finance/ibkr_report.py`).
-- El vigilante del termo (`run_termo_watch`, cada 15 min) tampoco: reenvía las alertas nuevas de `termo_estado` y avisa una vez si el demonio no responde.
+- El vigilante del termo (`run_termo_watch`, cada 15 min) tampoco: reenvía las alertas nuevas de `termo_estado`, marcando «✅ Ya resuelto» las incidencias que ya se cerraron, y avisa una vez si el demonio no responde.
 - El vigilante de Tradeando (`run_tradeando_watch`, cada 5 min) tampoco: en horario de sesión, avisa una vez si `tradeando_status` marca `health.alert` dos revisiones seguidas, y otra vez cuando se recupera.
 - Los vencimientos (`run_due_dates_check`, cada hora) tampoco: leen `VENCIMIENTOS.md` del vault y avisan con antelación, con el botón `due_done`.
 - El vigilante del PC (`run_pc_watch`, cada 15 min) tampoco: comprueba lo declarado en `config/pc_watch.yaml` y avisa de una incidencia vista en dos revisiones seguidas, una vez, y otra al resolverse.

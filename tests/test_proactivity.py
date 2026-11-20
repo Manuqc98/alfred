@@ -828,6 +828,38 @@ async def test_termo_watch_forwards_only_new_alerts_without_llm(mock_app, settin
 
 
 @pytest.mark.asyncio
+async def test_termo_watch_marks_incidents_already_resolved(mock_app, settings):
+    """Tras el horario de silencio, una incidencia que ya se cerró sola se avisa como resuelta."""
+    now = datetime.now(TZ).isoformat()
+    alerts = [
+        (1, "enchufe_sin_respuesta", "El enchufe no responde desde las 01:47."),
+        (2, "enchufe_no_confirma", "El enchufe no confirma el encendido."),
+        (3, "respaldo", "No hay precios del PVPC: horario de respaldo."),
+    ]
+    status = {
+        "alertas": [
+            {"id": i, "ts": now, "gravedad": "error", "codigo": code, "mensaje": msg}
+            for i, code, msg in alerts
+        ],
+        "ultima_alerta_id": 3,
+    }
+    old_daemon = json.dumps(status)
+    status["incidencias_abiertas"] = ["enchufe_no_confirma"]
+    mock_app.bot_data["mcp_manager"] = _termo_manager(json.dumps(status))
+    engine = ProactivityEngine(mock_app, settings)
+
+    lines = (await engine.run_termo_watch() or "").splitlines()
+    assert lines[1].endswith("desde las 01:47. ✅ Ya resuelto.")
+    assert "resuelto" not in lines[2]  # sigue abierta
+    assert "resuelto" not in lines[3]  # alerta puntual, no es una incidencia
+
+    # Un demonio sin la lista de incidencias abiertas: no se marca nada
+    await set_state(settings.database_path, "termo_last_alert_id", "")
+    mock_app.bot_data["mcp_manager"] = _termo_manager(old_daemon)
+    assert "resuelto" not in (await engine.run_termo_watch() or "")
+
+
+@pytest.mark.asyncio
 async def test_termo_watch_first_run_skips_old_alerts(mock_app, settings):
     old = (datetime.now(TZ) - timedelta(days=3)).isoformat()
     mock_app.bot_data["mcp_manager"] = _termo_manager(_termo_status((7, old, "Antigua")))
