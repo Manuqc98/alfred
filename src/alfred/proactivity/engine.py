@@ -148,6 +148,12 @@ MAX_JOB_RETRIES = 3
 TERMO_STATUS_TOOL = "termo_estado"
 # En la primera revisión (sin último id guardado) no se reenvían alertas más antiguas
 TERMO_FIRST_RUN_MAX_AGE = timedelta(hours=24)
+# Alertas del demonio que abren una incidencia y se cierran solas cuando el problema pasa. Si al
+# reenviarla (por ejemplo, tras el horario de silencio) ya no está en `incidencias_abiertas`, el
+# aviso lo dice. El resto de alertas son puntuales y no se marcan
+TERMO_INCIDENT_CODES: FrozenSet[str] = frozenset(
+    {"enchufe_sin_respuesta", "enchufe_no_confirma", "rele_protegido", "error_interno"}
+)
 
 # Duchas tras un vóley o gimnasio del calendario (ADR-020): se revisa antes del briefing y otra
 # vez antes del mediodía, cuando empieza a calentar para la ducha de la noche. Solo se omite una
@@ -857,11 +863,22 @@ class ProactivityEngine:
             if latest != last_id:
                 await set_state(self.db_path, "termo_last_alert_id", str(latest))
             return None
-        lines = [
-            f"• {datetime.fromisoformat(a['ts']).astimezone(self.tz):%d/%m %H:%M} — "
-            f"{escape_html(str(a.get('mensaje', '')))}"
-            for a in alerts
-        ]
+        # Sin la lista (un demonio antiguo) no se sabe qué sigue abierto: no se marca nada
+        open_incidents = status.get("incidencias_abiertas")
+        lines = []
+        for a in alerts:
+            line = (
+                f"• {datetime.fromisoformat(a['ts']).astimezone(self.tz):%d/%m %H:%M} — "
+                f"{escape_html(str(a.get('mensaje', '')))}"
+            )
+            code = a.get("codigo")
+            if (
+                isinstance(open_incidents, list)
+                and code in TERMO_INCIDENT_CODES
+                and code not in open_incidents
+            ):
+                line += " ✅ Ya resuelto."
+            lines.append(line)
         text = "🚿 <b>Termo</b>\n" + "\n".join(lines)
         return await self._send_watch_alert(
             user_id, orchestrator, text, "Vigilante del termo", "termo_last_alert_id", str(latest)
