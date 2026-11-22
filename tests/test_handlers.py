@@ -294,6 +294,7 @@ def test_default_commands_include_tone():
 
     command_names = [cmd.command for cmd in DEFAULT_COMMANDS]
     assert "tone" in command_names
+    assert "termo" in command_names
     assert "start" in command_names
     assert "status" in command_names
     assert "shutdown" in command_names
@@ -687,3 +688,240 @@ async def test_gym_redo_button_replans_that_week():
     await callback_query_handler(update, context)
     planner.run_and_deliver.assert_not_called()
     assert "Ya estoy planificando" in update.callback_query.edit_message_text.call_args.args[0]
+
+
+def test_termo_status_formatting_and_arg_parsing():
+    from alfred.gateway.termo import (
+        build_termo_keyboard,
+        format_termo_status,
+        parse_termo_args,
+    )
+
+    tz = ZoneInfo("Europe/Madrid")
+    now = datetime(2026, 11, 22, 18, 0, tzinfo=tz)
+
+    status = {
+        "ahora": "2026-11-22T18:00:00+01:00",
+        "modo": "auto",
+        "modo_hasta": None,
+        "enchufe": {"responde": True, "encendido": False},
+        "motivo": "Fuera de ventana",
+        "ventanas": [
+            {
+                "tramo": "ducha 08:30",
+                "inicio": "2026-11-23T04:00:00+01:00",
+                "fin": "2026-11-23T06:00:00+01:00",
+            }
+        ],
+        "incidencias_abiertas": [],
+    }
+    plan = {
+        "dias": [
+            {
+                "fecha": "2026-11-22",
+                "duchas": [
+                    {"hora": "08:30", "omitida": False},
+                    {"hora": "21:00", "omitida": True},
+                ],
+            }
+        ]
+    }
+    card = format_termo_status(status, plan, tz, now=now)
+    assert "🔄 <b>auto</b>" in card
+    assert "⚪ Apagado" in card
+    assert "04:00–06:00" in card and "mañana" in card
+    assert "<code>08:30</code>" in card and "<s>21:00</s> (omitida)" in card
+
+    # Argumentos
+    assert parse_termo_args([], now, tz) == (None, None, False)
+    assert parse_termo_args(["auto"], now, tz) == ({"modo": "auto"}, None, False)
+    assert parse_termo_args(["boost"], now, tz) == ({"modo": "boost", "minutos": 120}, None, False)
+    assert parse_termo_args(["boost", "1h"], now, tz) == (
+        {"modo": "boost", "minutos": 60},
+        None,
+        False,
+    )
+    assert parse_termo_args(["boost", "5"], now, tz)[1] is not None
+    # off exige fecha de fin
+    assert parse_termo_args(["off"], now, tz)[1] is not None
+    off_args, off_err, needs_confirm = parse_termo_args(["off", "hoy"], now, tz)
+    assert off_err is None and needs_confirm is True
+    assert off_args == {"modo": "off", "hasta": "2026-11-23T00:00+01:00"}
+
+    # Teclado: <22h incluye Off hoy; >=22h lo oculta
+    kb_day = build_termo_keyboard(now, tz)
+    labels_day = [btn.text for row in kb_day.inline_keyboard for btn in row]
+    assert "⛔ Off hoy" in labels_day and "⛔ Off 24h" in labels_day
+
+    kb_late = build_termo_keyboard(datetime(2026, 11, 22, 22, 30, tzinfo=tz), tz)
+    labels_late = [btn.text for row in kb_late.inline_keyboard for btn in row]
+    assert "⛔ Off hoy" not in labels_late and "⛔ Off 24h" in labels_late
+
+
+@pytest.mark.asyncio
+async def test_termo_command_and_callbacks_work_without_llm():
+    import json
+
+    from alfred.gateway.handlers import callback_query_handler, termo_command
+    from alfred.gateway.termo import TERMO_ASK_PREFIX, TERMO_CMD_PREFIX, TERMO_OFF_OK_PREFIX
+
+    status_json = json.dumps(
+        {
+            "ahora": "2026-11-22T18:00:00+01:00",
+            "modo": "auto",
+            "modo_hasta": None,
+            "enchufe": {"responde": True, "encendido": False},
+            "motivo": "Fuera de ventana",
+            "ventanas": [],
+            "incidencias_abiertas": [],
+        }
+    )
+    plan_json = json.dumps({"dias": []})
+
+    async def fake_call_tool(name, args):
+        if name == "termo_estado":
+            return status_json
+        if name == "termo_plan":
+            return plan_json
+        if name == "termo_modo":
+            return json.dumps(
+                {
+                    "modo": args["modo"],
+                    "hasta": args.get("hasta"),
+                    "enchufe_encendido": args["modo"] == "boost",
+                }
+            )
+        raise AssertionError(f"Tool inesperada: {name}")
+
+    mcp = MagicMock()
+    mcp.call_tool = AsyncMock(side_effect=fake_call_tool)
+    orchestrator = MagicMock()
+    orchestrator.record_exchange = AsyncMock()
+    orchestrator.process_user_message = AsyncMock()
+
+    context = MagicMock()
+    context.bot_data = {
+        "mcp_manager": mcp,
+        "orchestrator": orchestrator,
+        "timezone": "Europe/Madrid",
+    }
+
+    # 1) /termo sin argumentos → tarjeta de estado + teclado
+    context.args = []
+    update = _text_update("/termo")
+    await termo_command(update, context)
+    sent = update.message.reply_text.await_args
+    assert "🚿 <b>Termo</b>" in sent.args[0]
+    assert sent.kwargs["reply_markup"] is not None
+    orchestrator.process_user_message.assert_not_awaited()
+
+    # 2) /termo boost 1h → ejecuta termo_modo directo y graba en historial
+    context.args = ["boost", "1h"]
+    update = _text_update("/termo boost 1h")
+    await termo_command(update, context)
+    mcp.call_tool.assert_any_await("termo_modo", {"modo": "boost", "minutos": 60})
+    orchestrator.record_exchange.assert_awaited()
+    assert "boost" in update.message.reply_text.await_args.args[0].lower()
+
+    # 3) /termo off 24h → pide confirmación 1-toque sin llamar todavía a termo_modo(off)
+    mcp.call_tool.reset_mock()
+    context.args = ["off", "24h"]
+    update = _text_update("/termo off 24h")
+    await termo_command(update, context)
+    mcp.call_tool.assert_not_awaited()
+    off_reply = update.message.reply_text.await_args
+    assert "Confirmación de apagado" in off_reply.args[0]
+    confirm_btn = off_reply.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert confirm_btn.callback_data.startswith(TERMO_OFF_OK_PREFIX)
+
+    # 4) Callback termo_ask:off_24h → pide confirmación, y termo_off_ok:... ejecuta OFF
+    cb_update = MagicMock()
+    cb_update.callback_query.answer = AsyncMock()
+    cb_update.callback_query.edit_message_text = AsyncMock()
+    cb_update.callback_query.from_user.id = 7
+    cb_update.callback_query.data = f"{TERMO_ASK_PREFIX}off_24h"
+    await callback_query_handler(cb_update, context)
+    cb_kb = cb_update.callback_query.edit_message_text.await_args.kwargs["reply_markup"]
+    ok_data = cb_kb.inline_keyboard[0][0].callback_data
+    assert ok_data.startswith(TERMO_OFF_OK_PREFIX)
+
+    cb_update.callback_query.data = ok_data
+    await callback_query_handler(cb_update, context)
+    called_off = [c for c in mcp.call_tool.await_args_list if c.args[0] == "termo_modo"]
+    assert len(called_off) == 1 and called_off[0].args[1]["modo"] == "off"
+    assert called_off[0].args[1]["hasta"]
+
+    # 5) Callback termo_cmd:auto → cambia a auto en vivo
+    cb_update.callback_query.data = f"{TERMO_CMD_PREFIX}auto"
+    await callback_query_handler(cb_update, context)
+    mcp.call_tool.assert_any_await("termo_modo", {"modo": "auto"})
+
+
+@pytest.mark.asyncio
+async def test_memory_undo_button_delivered_and_restores_previous_content(tmp_path):
+    from alfred.agent.loop import ProcessResult
+    from alfred.gateway.handlers import (
+        MEM_UNDO_PREFIX,
+        _deliver_result,
+        callback_query_handler,
+    )
+    from alfred.llm.types import ToolCall
+    from alfred.memory.longterm import LongTermMemory
+    from alfred.security.approval import MemoryUndoRegistry
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    ltm = LongTermMemory(vault, "02_Areas/Alfred")
+    ltm.ensure_files()
+    before = ltm.read("memory")
+    ltm.add("memory", "Dato que quiero deshacer")
+    assert "Dato que quiero deshacer" in ltm.read("memory")
+
+    undo_reg = MemoryUndoRegistry()
+    snap = undo_reg.register("7", {"memory": before})
+
+    # _deliver_result adjunta el botón «↩️ Deshacer cambio en memoria»
+    update = _text_update("anota esto")
+    result = ProcessResult(
+        text="Anotado.",
+        executed_calls=[
+            ToolCall(
+                id="1",
+                name="memory_add",
+                arguments={"file": "memory", "text": "Dato que quiero deshacer"},
+            )
+        ],
+        memory_undo_id=snap.id,
+    )
+    await _deliver_result(update, result)
+    sent = update.message.reply_text.await_args
+    btn = sent.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert "Deshacer" in btn.text
+    assert btn.callback_data == f"{MEM_UNDO_PREFIX}{snap.id}"
+
+    # Pulsar el botón restaura MEMORY.md y elimina el teclado
+    orchestrator = MagicMock()
+    orchestrator.long_term_memory = ltm
+    orchestrator.memory_undo_registry = undo_reg
+    orchestrator.action_registry = MagicMock()
+
+    context = MagicMock()
+    context.bot_data = {"orchestrator": orchestrator, "timezone": "Europe/Madrid"}
+
+    cb_update = MagicMock()
+    cb_update.callback_query.answer = AsyncMock()
+    cb_update.callback_query.edit_message_text = AsyncMock()
+    cb_update.callback_query.data = btn.callback_data
+    cb_update.callback_query.message.text = "Anotado."
+    cb_update.callback_query.message.text_html = "Anotado."
+
+    await callback_query_handler(cb_update, context)
+    assert ltm.read("memory") == before
+    edit_call = cb_update.callback_query.edit_message_text.await_args
+    assert "MEMORY.md restaurado" in edit_call.args[0]
+    assert edit_call.kwargs["reply_markup"] is None
+
+    # Segundo toque: avisa de que ya fue deshecho
+    await callback_query_handler(cb_update, context)
+    second_edit = cb_update.callback_query.edit_message_text.await_args
+    assert "ya expiró o ya fue deshecho" in second_edit.args[0]

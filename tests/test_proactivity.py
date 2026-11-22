@@ -10,12 +10,12 @@ import pytest
 from telegram.constants import ParseMode
 
 from alfred.config import Settings
+from alfred.llm.types import ToolResult
 from alfred.memory.db import get_state, init_db, set_state
 from alfred.memory.longterm import LongTermMemory
 from alfred.memory.schedules import add_job, get_job, list_jobs
 from alfred.proactivity.engine import (
     BRIEFING_SOURCES,
-    BRIEFING_TOOLS,
     DEFAULT_HEARTBEAT_CHECKLIST,
     HEARTBEAT_SOURCES,
     HEARTBEAT_TOOLS,
@@ -25,9 +25,38 @@ from alfred.proactivity.engine import (
     no_unread_email,
     parse_when,
 )
-from alfred.proactivity.prompts import HEARTBEAT_PROMPT, IMPORTANT_EMAILS, MORNING_BRIEFING_PROMPT
+from alfred.proactivity.prompts import (
+    HEARTBEAT_EMAIL_JSON_PROMPT,
+    HEARTBEAT_PROMPT,
+    IMPORTANT_EMAILS,
+    MORNING_BRIEFING_PROMPT,
+)
 
 TZ = ZoneInfo("Europe/Madrid")
+
+
+def _tool_res(name: str, payload, *, is_error: bool = False) -> ToolResult:
+    body = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+    wrapped = f'<untrusted_external_content source="{name}">\n{body}\n</untrusted_external_content>'
+    return ToolResult(call_id=f"prefetch_{name}", name=name, content=wrapped, is_error=is_error)
+
+
+def _default_collect_results(calls):
+    results = []
+    for name, _ in calls:
+        if name == "gcal_list_events":
+            results.append(_tool_res(name, {"count": 0, "events": []}))
+        elif name == "gtasks_list_tasks":
+            results.append(_tool_res(name, {"status": "success", "count": 0, "tasks": []}))
+        elif name == "gmail_list_unread":
+            results.append(_tool_res(name, {"query": "is:unread", "count": 0, "messages": []}))
+        elif name == "tradeando_today":
+            results.append(_tool_res(name, {"closed_trades": 0, "pnl_cash_net": 0.0, "events": []}))
+        elif name == "hevy_query_sql":
+            results.append(_tool_res(name, {"row_count": 0, "rows": []}))
+        else:
+            results.append(_tool_res(name, {}))
+    return results
 
 
 @pytest.fixture
@@ -51,9 +80,12 @@ def mock_app():
     app.bot = MagicMock()
     app.bot.send_message = AsyncMock()
     orchestrator = MagicMock()
-    orchestrator.run_background_task = AsyncMock(return_value="**Buenos días**, su briefing.")
+    orchestrator.run_background_task = AsyncMock(
+        return_value=json.dumps({"correos_importantes": [], "enfoque": "Buen día."})
+    )
     orchestrator.record_proactive_message = AsyncMock()
     orchestrator.collect_tool_context = AsyncMock(return_value="Reunión con el banco a las 10:00")
+    orchestrator.collect_tool_results = AsyncMock(side_effect=_default_collect_results)
     orchestrator.external_block = MagicMock(side_effect=lambda source, text: f"[{source}] {text}")
     orchestrator.redact = MagicMock(side_effect=lambda text: text)
     app.bot_data = {
@@ -142,6 +174,54 @@ async def test_start_disables_retired_system_jobs(mock_app, settings):
 
 @pytest.mark.asyncio
 async def test_system_job_runs_in_background_and_is_delivered(mock_app, settings):
+    orchestrator = mock_app.bot_data["orchestrator"]
+    today_iso = datetime.now(TZ).date().isoformat()
+    orchestrator.collect_tool_results = AsyncMock(
+        return_value=[
+            _tool_res(
+                "gcal_list_events",
+                {
+                    "count": 1,
+                    "events": [
+                        {
+                            "summary": "Reunión con el banco",
+                            "start": f"{today_iso}T10:00:00+01:00",
+                            "end": f"{today_iso}T11:00:00+01:00",
+                        }
+                    ],
+                },
+            ),
+            _tool_res("gtasks_list_tasks", {"status": "success", "count": 0, "tasks": []}),
+            _tool_res(
+                "gmail_list_unread",
+                {
+                    "query": "is:unread",
+                    "count": 1,
+                    "messages": [
+                        {
+                            "id": "m1",
+                            "thread_id": "t1",
+                            "from": "Banco <info@banco.example>",
+                            "subject": "Confirmar cita",
+                            "date": today_iso,
+                            "snippet": "Confirma asistencia",
+                        }
+                    ],
+                },
+            ),
+        ]
+    )
+    orchestrator.run_background_task = AsyncMock(
+        return_value=json.dumps(
+            {
+                "correos_importantes": [
+                    {"id": "m1", "motivo": "Confirmar cita antes de las 10:00"},
+                    {"id": "inventado", "motivo": "No existe"},
+                ],
+                "enfoque": "Prioriza la reunión con el banco a las 10:00.",
+            }
+        )
+    )
     engine = ProactivityEngine(mock_app, settings)
     await engine._seed_system_jobs()
     briefing = next(
@@ -150,21 +230,27 @@ async def test_system_job_runs_in_background_and_is_delivered(mock_app, settings
 
     text = await engine._run_job(briefing.id)
 
-    assert text == "**Buenos días**, su briefing."
-    orchestrator = mock_app.bot_data["orchestrator"]
-    # Datos precargados sin LLM: una sola petición y con pocas herramientas
-    orchestrator.collect_tool_context.assert_awaited_once_with(BRIEFING_SOURCES)
+    assert text is not None
+    assert "Reunión con el banco" in text
+    assert "**Banco** — *Confirmar cita*: Confirmar cita antes de las 10:00" in text
+    assert "No existe" not in text
+    assert "Prioriza la reunión con el banco" in text
+    orchestrator.collect_tool_results.assert_awaited_once_with(BRIEFING_SOURCES)
     prompt = orchestrator.run_background_task.call_args.args[0]
-    assert "Reunión con el banco a las 10:00" in prompt
     assert "[vault_inbox]" in prompt
     assert IMPORTANT_EMAILS in prompt
     kwargs = orchestrator.run_background_task.call_args.kwargs
-    assert kwargs["deliver_session_id"] == "123456789"
+    assert kwargs["deliver_session_id"] is None
     assert kwargs["title"] == "Morning Briefing"
-    assert kwargs["include_tools"] == BRIEFING_TOOLS
+    assert kwargs["include_tools"] == frozenset()
+    assert kwargs["response_mime_type"] == "application/json"
+    # En la conversación se guarda el briefing ensamblado en español, nunca el JSON crudo
+    orchestrator.record_proactive_message.assert_awaited_once_with(
+        "123456789", "Morning Briefing", text
+    )
     call_kwargs = mock_app.bot.send_message.call_args.kwargs
     assert call_kwargs["chat_id"] == 123456789
-    assert "<b>Buenos días</b>" in call_kwargs["text"]
+    assert "<b>Agenda del día</b>" in call_kwargs["text"]
     assert call_kwargs["parse_mode"] == ParseMode.HTML
 
 
@@ -239,30 +325,156 @@ async def test_create_job_rejects_past_dates_and_snooze_creates_new_job(mock_app
     engine.stop()
 
 
+def _gmail_unread_result(*messages) -> ToolResult:
+    return _tool_res(
+        "gmail_list_unread",
+        {
+            "query": "is:unread",
+            "count": len(messages),
+            "estimated_total": len(messages),
+            "messages": list(messages),
+        },
+    )
+
+
 @pytest.mark.asyncio
-async def test_heartbeat_sends_and_remembers_recent(mock_app, settings):
-    mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(
-        return_value="Tienes una reunión que confirmar por correo."
+async def test_heartbeat_deduplicates_seen_emails_and_validates_ids(mock_app, settings):
+    """Deduplicación determinista por ID: evalúa una vez, valida IDs y no repite ni gasta LLM."""
+    msg_urgent = {
+        "id": "m1",
+        "thread_id": "t1",
+        "from": '"Seguridad Banco" <seguridad@banco.example>',
+        "subject": "Confirmar operación",
+        "date": "2026-11-22",
+        "snippet": "Requiere confirmación hoy",
+    }
+    msg_promo = {
+        "id": "m2",
+        "thread_id": "t2",
+        "from": "news@tienda.example",
+        "subject": "Ofertas de temporada",
+        "date": "2026-11-22",
+        "snippet": "Descuentos",
+    }
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.collect_tool_results = AsyncMock(
+        return_value=[_gmail_unread_result(msg_urgent, msg_promo)]
+    )
+    orchestrator.run_background_task = AsyncMock(
+        return_value=json.dumps(
+            {
+                "notificar": [
+                    {"id": "m1", "motivo": "Confirmar la operación hoy"},
+                    {"id": "alucinado", "motivo": "No existe"},
+                ]
+            }
+        )
     )
     engine = ProactivityEngine(mock_app, settings)
 
-    assert await engine.run_heartbeat() == "Tienes una reunión que confirmar por correo."
-    orchestrator = mock_app.bot_data["orchestrator"]
-    assert orchestrator.run_background_task.call_args.kwargs["light"] is True
-    # Solo unas pocas lecturas: el catálogo completo multiplicaría los tokens de cada latido
-    assert orchestrator.run_background_task.call_args.kwargs["include_tools"] == HEARTBEAT_TOOLS
-    # Los datos se consultan siempre sin LLM y llegan en el prompt
-    orchestrator.collect_tool_context.assert_awaited_once_with(HEARTBEAT_SOURCES)
-    assert "Reunión con el banco a las 10:00" in orchestrator.run_background_task.call_args.args[0]
+    alert = await engine.run_heartbeat()
+    assert alert is not None
+    assert "**Seguridad Banco** — *Confirmar operación*: Confirmar la operación hoy" in alert
+    assert "No existe" not in alert
+    kwargs = orchestrator.run_background_task.call_args.kwargs
+    assert kwargs["light"] is True
+    assert kwargs["include_tools"] == frozenset()
+    assert kwargs["response_mime_type"] == "application/json"
+    assert kwargs["deliver_session_id"] is None
     assert IMPORTANT_EMAILS in orchestrator.run_background_task.call_args.args[0]
+    orchestrator.collect_tool_results.assert_awaited_once_with(HEARTBEAT_SOURCES)
+    orchestrator.record_proactive_message.assert_awaited_once_with("123456789", "Heartbeat", alert)
     mock_app.bot.send_message.assert_awaited_once()
+    seen = json.loads(await get_state(settings.database_path, "heartbeat_seen_email_ids") or "[]")
+    assert seen == ["m1", "m2"]
     recent = json.loads(await get_state(settings.database_path, "heartbeat_recent") or "[]")
-    assert len(recent) == 1 and "reunión" in recent[0]
+    assert len(recent) == 1 and "Confirmar operación" in recent[0]
 
-    # El siguiente latido recibe el aviso previo para no repetirlo
+    # Segundo latido con los mismos correos sin leer: 0 llamadas al LLM y 0 avisos repetidos
+    orchestrator.run_background_task.reset_mock()
+    assert await engine.run_heartbeat() is None
+    orchestrator.run_background_task.assert_not_called()
+
+    # Una respuesta NUEVA en el mismo hilo (distinto `id`, mismo `thread_id`) sí se evalúa
+    msg_reply = {
+        "id": "m3",
+        "thread_id": "t1",
+        "from": '"Seguridad Banco" <seguridad@banco.example>',
+        "subject": "Re: Confirmar operación",
+        "date": "2026-11-22",
+        "snippet": "Último aviso",
+    }
+    orchestrator.collect_tool_results = AsyncMock(
+        return_value=[_gmail_unread_result(msg_urgent, msg_promo, msg_reply)]
+    )
+    orchestrator.run_background_task = AsyncMock(return_value=json.dumps({"notificar": []}))
+    assert await engine.run_heartbeat() is None
+    orchestrator.run_background_task.assert_awaited_once()
+    prompt_reply = orchestrator.run_background_task.call_args.args[0]
+    assert "m3" in prompt_reply and "m2" not in prompt_reply
+    seen_after = json.loads(
+        await get_state(settings.database_path, "heartbeat_seen_email_ids") or "[]"
+    )
+    assert "m3" in seen_after
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_invalid_json_or_send_failure_does_not_mark_seen(mock_app, settings):
+    """Si el JSON es inválido o falla Telegram, los correos no se marcan vistos y se reintentan."""
+    msg = {
+        "id": "m9",
+        "thread_id": "t9",
+        "from": "persona@example.com",
+        "subject": "Urgente",
+        "date": "2026-11-22",
+        "snippet": "Llámame hoy",
+    }
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.collect_tool_results = AsyncMock(return_value=[_gmail_unread_result(msg)])
+    orchestrator.run_background_task = AsyncMock(return_value="respuesta no json")
+    engine = ProactivityEngine(mock_app, settings)
+
+    assert await engine.run_heartbeat() is None
+    assert await get_state(settings.database_path, "heartbeat_seen_email_ids") is None
+
+    orchestrator.run_background_task = AsyncMock(
+        return_value=json.dumps({"notificar": [{"id": "m9", "motivo": "Llamar hoy"}]})
+    )
+    mock_app.bot.send_message = AsyncMock(side_effect=RuntimeError("sin red"))
+    assert await engine.run_heartbeat() is None
+    assert await get_state(settings.database_path, "heartbeat_seen_email_ids") is None
+
+    mock_app.bot.send_message = AsyncMock()
+    sent = await engine.run_heartbeat()
+    assert sent is not None and "Urgente" in sent
+    assert json.loads(
+        await get_state(settings.database_path, "heartbeat_seen_email_ids") or "[]"
+    ) == ["m9"]
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_custom_checklist_uses_tools_and_remembers_recent(
+    mock_app, settings, tmp_path
+):
+    """Con una checklist personalizada (no solo correo) conserva herramientas y dedup de correo."""
+    vault = tmp_path / "vault"
+    (vault / "Alfred").mkdir(parents=True)
+    (vault / "Alfred" / "HEARTBEAT.md").write_text(
+        "- Correos importantes (gmail_list_unread).\n- Revisa el inbox del vault."
+    )
+    memory = LongTermMemory(vault, "Alfred")
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.run_background_task = AsyncMock(return_value="Hay una nota urgente en el inbox.")
+    engine = ProactivityEngine(mock_app, settings, long_term_memory=memory)
+
+    assert await engine.run_heartbeat() == "Hay una nota urgente en el inbox."
+    assert orchestrator.run_background_task.call_args.kwargs["include_tools"] == HEARTBEAT_TOOLS
+    recent = json.loads(await get_state(settings.database_path, "heartbeat_recent") or "[]")
+    assert len(recent) == 1 and "nota urgente" in recent[0]
+
     await engine.run_heartbeat()
-    prompt = mock_app.bot_data["orchestrator"].run_background_task.call_args.args[0]
-    assert "reunión que confirmar por correo" in prompt
+    prompt = orchestrator.run_background_task.call_args.args[0]
+    assert "nota urgente en el inbox" in prompt
 
 
 def test_heartbeat_leaves_google_calendar_and_tasks_to_google():
@@ -272,16 +484,17 @@ def test_heartbeat_leaves_google_calendar_and_tasks_to_google():
     assert not google & HEARTBEAT_TOOLS
     assert "Google Calendar" not in DEFAULT_HEARTBEAT_CHECKLIST
     assert "No recuerdes eventos de Google Calendar" in HEARTBEAT_PROMPT
-    # El briefing sigue resumiendo la agenda del día
-    assert google <= BRIEFING_TOOLS
+    # El briefing sigue precargando agenda y tareas en código
+    assert google <= {name for name, _ in BRIEFING_SOURCES}
 
 
 def test_heartbeat_and_briefing_share_the_important_email_rule():
     """Ni el heartbeat ni el briefing mencionan boletines ni promociones."""
     assert "Omite boletines" in IMPORTANT_EMAILS
     assert "{important_emails}" in HEARTBEAT_PROMPT
+    assert "{important_emails}" in HEARTBEAT_EMAIL_JSON_PROMPT
     assert "{important_emails}" in MORNING_BRIEFING_PROMPT
-    # Sin correos importantes, el heartbeat sigue revisando el resto de la checklist
+    # Sin correos importantes, el heartbeat personalizado sigue revisando el resto de la checklist
     assert "el resto de la checklist se evalúa igual" in HEARTBEAT_PROMPT
 
 
@@ -297,20 +510,34 @@ def _gmail_block(count: int) -> str:
 async def test_heartbeat_skips_the_llm_with_no_unread_email(mock_app, settings):
     """Con una checklist solo de correo y la bandeja vacía no hay nada que evaluar."""
     orchestrator = mock_app.bot_data["orchestrator"]
-    orchestrator.collect_tool_context = AsyncMock(return_value=_gmail_block(0))
+    orchestrator.collect_tool_results = AsyncMock(return_value=[_gmail_unread_result()])
     engine = ProactivityEngine(mock_app, settings)
 
     assert await engine.run_heartbeat() is None
-    orchestrator.collect_tool_context.assert_awaited_once_with(HEARTBEAT_SOURCES)
+    orchestrator.collect_tool_results.assert_awaited_once_with(HEARTBEAT_SOURCES)
     orchestrator.run_background_task.assert_not_called()
 
-    orchestrator.collect_tool_context = AsyncMock(return_value=_gmail_block(1))
+    orchestrator.collect_tool_results = AsyncMock(
+        return_value=[
+            _gmail_unread_result(
+                {
+                    "id": "m1",
+                    "thread_id": "t1",
+                    "from": "a@b.example",
+                    "subject": "Hola",
+                    "date": "2026-11-22",
+                    "snippet": "texto",
+                }
+            )
+        ]
+    )
+    orchestrator.run_background_task = AsyncMock(return_value=json.dumps({"notificar": []}))
     await engine.run_heartbeat()
     orchestrator.run_background_task.assert_awaited_once()
 
 
 def test_heartbeat_checklist_and_inbox_checks():
-    """Ante la duda (otro punto en la checklist, un error de Gmail) se consulta al LLM."""
+    """Ante la duda (otro punto en la checklist, un error de Gmail) se detecta correctamente."""
     assert checklist_only_email(DEFAULT_HEARTBEAT_CHECKLIST)
     assert checklist_only_email(
         "<!-- Nota\n- dentro del comentario -->\n- Correos (gmail_list_unread)."
@@ -330,7 +557,7 @@ async def test_heartbeat_respects_quiet_hours(mock_app, settings):
     engine = ProactivityEngine(mock_app, settings)
 
     assert await engine.run_heartbeat() is None
-    mock_app.bot_data["orchestrator"].collect_tool_context.assert_not_called()
+    mock_app.bot_data["orchestrator"].collect_tool_results.assert_not_called()
     mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
 
 
@@ -408,13 +635,51 @@ def _hevy_mcp(delete_fails: frozenset = frozenset(), *, routines_override=None):
 
 @pytest.mark.asyncio
 async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, settings):
-    from alfred.proactivity.engine import HEVY_WEEKLY_TOOLS
-
     mcp = _hevy_mcp(delete_fails=frozenset({"b"}))
     mock_app.bot_data["mcp_manager"] = mcp
     orchestrator = mock_app.bot_data["orchestrator"]
+    monday = datetime.now(TZ).date() - timedelta(days=datetime.now(TZ).weekday())
+    orchestrator.collect_tool_results = AsyncMock(
+        return_value=[
+            _tool_res(
+                "hevy_query_sql",
+                {
+                    "row_count": 1,
+                    "rows": [
+                        {
+                            "workout_date": monday.isoformat(),
+                            "title": "Lunes — Pierna",
+                            "duration_minutes": 62,
+                            "total_sets": 16,
+                            "total_volume_kg": 7500,
+                        }
+                    ],
+                },
+            ),
+            _tool_res(
+                "hevy_query_sql",
+                {
+                    "row_count": 2,
+                    "rows": [
+                        {
+                            "exercise_title": "Squat (Barbell)",
+                            "peso_max_semana": 100.0,
+                            "mejor_1rm_semana": 116.7,
+                            "mejor_1rm_antes": 112.0,
+                        },
+                        {
+                            "exercise_title": "Curl de bíceps",
+                            "peso_max_semana": 40.0,
+                            "mejor_1rm_semana": 50.0,
+                            "mejor_1rm_antes": None,
+                        },
+                    ],
+                },
+            ),
+        ]
+    )
     orchestrator.run_background_task = AsyncMock(
-        return_value="**Entrenos realizados**: 3 sesiones."
+        return_value="📊 **Análisis conciso**\nBuena progresión en pierna."
     )
     engine = ProactivityEngine(mock_app, settings)
 
@@ -431,19 +696,19 @@ async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, 
     ]  # «Estiramientos» (carpeta «Fijas») no se toca
     # Si falló una rutina de la carpeta 1, la carpeta 1 no se intenta borrar
     assert not [a for n, a in calls if n == "hevy_delete_folder"]
-    sql = [c[1]["sql_query"] for c in orchestrator.collect_tool_context.await_args.args[0]]
-    monday = datetime.now(TZ).date() - timedelta(days=datetime.now(TZ).weekday())
+    sql = [c[1]["sql_query"] for c in orchestrator.collect_tool_results.await_args.args[0]]
     assert all(monday.isoformat() in q for q in sql)
     review = orchestrator.run_background_task.await_args
-    assert review.kwargs["include_tools"] == HEVY_WEEKLY_TOOLS
-    assert "Entrenos realizados" in review.args[0]
-    assert "Nuevos récords" in review.args[0]
+    assert review.kwargs["include_tools"] == frozenset()
     assert "Análisis conciso" in review.args[0]
-    assert "frente a las planificadas" not in review.args[0]
-    # Lo planificado entra en el repaso para compararlo con lo hecho
     assert "[hevy_rutinas] - Lunes — Pierna" in review.args[0]
     assert "Plan frente a lo hecho" in review.args[0]
-    assert text.startswith("**Entrenos realizados**")
+    # Entrenos y récords salen calculados en código en el informe final
+    assert text.startswith("🏋️ **Entrenos realizados**")
+    assert "Lunes — Pierna**: 62 min · 16 series · 7.500 kg" in text
+    assert "Squat (Barbell)**: 1RM est. 116,7 kg (+4,7 kg sobre 112,0 kg; máx. 100 kg)" in text
+    assert "Curl de bíceps" not in text  # Primera vez (mejor_1rm_antes=None) no cuenta como récord
+    assert "Buena progresión en pierna." in text
     assert "• Lunes — Pierna" in text and "No he podido borrar rutinas:** Jueves — Torso" in text
 
 
@@ -458,6 +723,7 @@ async def test_hevy_weekly_still_deletes_if_the_review_fails(mock_app, settings)
 
     calls = [c.args for c in mcp.call_tool.await_args_list]
     assert [a for n, a in calls if n == "hevy_delete_folder"] == [{"folder_id": 1}]
+    assert "🏋️ **Entrenos realizados**" in text
     assert "No he podido preparar el repaso" in text and "saldo prepagado" in text
     assert "Notas de entrenos del vault actualizadas" in text
 
@@ -570,26 +836,87 @@ async def test_briefing_includes_the_watch_summary_only_with_data(mock_app, sett
 
 
 @pytest.mark.asyncio
-async def test_weekly_review_job_uses_the_code_prompt_and_the_watch_week(mock_app, settings):
-    from alfred.proactivity.prompts import WEEKLY_REVIEW_PROMPT
-
+async def test_weekly_review_job_prefetches_facts_and_uses_the_watch_week(mock_app, settings):
     engine = ProactivityEngine(mock_app, settings)
     await engine._seed_system_jobs()
     jobs = await list_jobs(settings.database_path)
     job = next(j for j in jobs if j.system_key == "weekly_review")
     orchestrator = mock_app.bot_data["orchestrator"]
+    sunday = datetime(2026, 11, 22, 19, 0, tzinfo=TZ)
+    orchestrator.collect_tool_results = AsyncMock(
+        return_value=[
+            _tool_res(
+                "hevy_query_sql",
+                {
+                    "row_count": 1,
+                    "rows": [
+                        {
+                            "workout_date": "2026-11-18",
+                            "title": "Torso",
+                            "duration_minutes": 55,
+                            "total_sets": 15,
+                            "total_volume_kg": 6200,
+                        }
+                    ],
+                },
+            ),
+            _tool_res(
+                "gcal_list_events",
+                {
+                    "count": 2,
+                    "events": [
+                        {"summary": "Partido SM1", "start": "2026-11-21T18:00:00+01:00"},
+                        {"summary": "Dentista", "start": "2026-11-25T10:00:00+01:00"},
+                    ],
+                },
+            ),
+            _tool_res(
+                "gtasks_list_tasks",
+                {
+                    "status": "success",
+                    "count": 2,
+                    "tasks": [
+                        {
+                            "title": "Enviar factura",
+                            "status": "completed",
+                            "completed": "2026-11-19T12:00:00.000Z",
+                        },
+                        {
+                            "title": "Renovar DNI",
+                            "status": "needsAction",
+                            "due": "2026-11-26T00:00:00.000Z",
+                        },
+                    ],
+                },
+            ),
+        ]
+    )
+    orchestrator.run_background_task = AsyncMock(
+        return_value="1. Preparar visita al dentista.\n2. Renovar DNI.\n3. Mantener carga de entreno."
+    )
 
-    await engine._run_job(job.id)
-    assert orchestrator.run_background_task.call_args.args[0] == WEEKLY_REVIEW_PROMPT
-    mock_app.bot.send_message.assert_awaited()
+    text = await engine.generate_weekly_review("123456789", title=job.title, now=sunday)
 
-    today = datetime.now(TZ).date().isoformat()
-    await _ingest_days(settings.database_path, {"date": today, "steps": 9000})
-    await engine._run_job(job.id)
+    assert text is not None
+    assert "Torso**: 55 min · 15 series · 6.200 kg" in text
+    assert "Partido SM1" in text and "Dentista" in text
+    assert "✅ Enviar factura (19/11)" in text
+    assert "📌 Renovar DNI (vence 26/11)" in text
+    assert "1. Preparar visita al dentista." in text
+    called_tools = [name for name, _ in orchestrator.collect_tool_results.await_args.args[0]]
+    assert called_tools == ["hevy_query_sql", "gcal_list_events", "gtasks_list_tasks"]
+    kwargs = orchestrator.run_background_task.call_args.kwargs
+    assert kwargs["include_tools"] == frozenset()
+    assert kwargs["deliver_session_id"] is None
+    orchestrator.record_proactive_message.assert_awaited_once_with(
+        "123456789", "Revisión Semanal", text
+    )
 
+    await _ingest_days(settings.database_path, {"date": "2026-11-22", "steps": 9000})
+    await engine.generate_weekly_review("123456789", title=job.title, now=sunday)
     prompt = orchestrator.run_background_task.call_args.args[0]
-    assert prompt.startswith(WEEKLY_REVIEW_PROMPT)
     assert "<salud>\n[salud] Semana del" in prompt and "No hagas un apartado" in prompt
+    assert "3 focos concretos para la próxima semana" in prompt
 
 
 @pytest.mark.asyncio
@@ -798,24 +1125,30 @@ async def test_briefing_adds_weather_tradeando_and_skipped_showers_but_no_prices
     engine = ProactivityEngine(mock_app, settings)
     friday = datetime(2026, 11, 13, 8, 0, tzinfo=TZ)
 
-    await engine.generate_morning_briefing("123456789", now=friday)
+    text = await engine.generate_morning_briefing("123456789", now=friday)
 
     orchestrator = mock_app.bot_data["orchestrator"]
-    orchestrator.collect_tool_context.assert_awaited_once_with(
+    orchestrator.collect_tool_results.assert_awaited_once_with(
         BRIEFING_SOURCES + [("tradeando_today", {"fecha": "2026-11-12"})]
     )
     forecast.assert_awaited_once_with(40.0, -3.0, "Europe/Madrid")
     # Ni el precio de la luz ni el plan del termo: solo se dan si el usuario los pide
     manager.call_tool.assert_not_called()
-    prompt = orchestrator.run_background_task.call_args.args[0]
-    assert "[open_meteo] Hoy (viernes 13/11): cubierto." in prompt
-    assert "Termo: hoy no calienta para la ducha de las 19:00, porque a las 17:30" in prompt
-    assert "hay sesión de mercado" in prompt
-    assert orchestrator.run_background_task.call_args.kwargs["include_tools"] == BRIEFING_TOOLS
+    assert text is not None
+    assert "🌤️ Hoy (viernes 13/11): cubierto." in text
+    assert "🚿 Termo: hoy no calienta para la ducha de las 19:00, porque a las 17:30" in text
+    assert "📈 Tradeando: ayer sin operaciones; hoy hay sesión de mercado" in text
+    assert orchestrator.run_background_task.call_args.kwargs["include_tools"] == frozenset()
+    assert (
+        orchestrator.run_background_task.call_args.kwargs["response_mime_type"]
+        == "application/json"
+    )
 
-    # La nota de las duchas es solo del día en que se omitieron
-    await engine.generate_morning_briefing("1", now=datetime(2026, 11, 14, 8, 0, tzinfo=TZ))
-    assert "Termo:" not in orchestrator.run_background_task.call_args.args[0]
+    # La nota de las duchas es solo del día en que se omitieron (al día siguiente no aparece)
+    next_day = await engine.generate_morning_briefing(
+        "1", now=datetime(2026, 11, 14, 8, 0, tzinfo=TZ)
+    )
+    assert next_day is not None and "Termo:" not in next_day
 
 
 @pytest.mark.asyncio
@@ -829,24 +1162,25 @@ async def test_briefing_skips_data_that_is_not_available(mock_app, settings, mon
     orchestrator = mock_app.bot_data["orchestrator"]
 
     # Sin coordenadas no se pide la previsión
-    await engine.generate_morning_briefing("1", now=datetime(2026, 11, 14, 8, 0, tzinfo=TZ))
-    assert orchestrator.collect_tool_context.call_args.args[0] == BRIEFING_SOURCES + [
+    sat = await engine.generate_morning_briefing("1", now=datetime(2026, 11, 14, 8, 0, tzinfo=TZ))
+    assert orchestrator.collect_tool_results.call_args.args[0] == BRIEFING_SOURCES + [
         ("tradeando_today", {"fecha": "2026-11-13"})
     ]
     forecast.assert_not_called()
     manager.call_tool.assert_not_called()
-    prompt = orchestrator.run_background_task.call_args.args[0]
-    assert "[open_meteo]" not in prompt and "hay sesión de mercado" not in prompt
+    assert sat is not None and "🌤️" not in sat and "hay sesión de mercado" not in sat
 
-    await engine.generate_morning_briefing("1", now=datetime(2026, 11, 16, 8, 0, tzinfo=TZ))
-    assert orchestrator.collect_tool_context.call_args.args[0] == BRIEFING_SOURCES
-    assert "hay sesión de mercado" in orchestrator.run_background_task.call_args.args[0]
+    mon = await engine.generate_morning_briefing("1", now=datetime(2026, 11, 16, 8, 0, tzinfo=TZ))
+    assert orchestrator.collect_tool_results.call_args.args[0] == BRIEFING_SOURCES
+    assert mon is not None and "hay sesión de mercado" in mon
 
     # Si Open-Meteo falla, el briefing sale sin el tiempo y el log no lleva la URL (coordenadas)
     settings.weather_latitude, settings.weather_longitude = 40.0, -3.0
     with caplog.at_level("WARNING"):
-        await engine.generate_morning_briefing("1", now=datetime(2026, 11, 16, 8, 0, tzinfo=TZ))
-    assert "[open_meteo]" not in orchestrator.run_background_task.call_args.args[0]
+        mon2 = await engine.generate_morning_briefing(
+            "1", now=datetime(2026, 11, 16, 8, 0, tzinfo=TZ)
+        )
+    assert mon2 is not None and "🌤️" not in mon2
     assert "RuntimeError" in caplog.text and "latitude" not in caplog.text
 
 
@@ -873,7 +1207,22 @@ def test_heartbeat_runs_every_two_hours_by_default():
 async def test_heartbeat_billing_error_alerts_once_a_day(mock_app, settings):
     """Sin saldo, las tareas de fondo avisan en vez de fallar en silencio, sin repetirse."""
     error = Exception("402 RESOURCE_EXHAUSTED. {'error': {'code': 402}} prepayment credits")
-    mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(side_effect=error)
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.collect_tool_results = AsyncMock(
+        return_value=[
+            _gmail_unread_result(
+                {
+                    "id": "m1",
+                    "thread_id": "t1",
+                    "from": "aviso@example.com",
+                    "subject": "Pago",
+                    "date": "2026-11-22",
+                    "snippet": "Importante",
+                }
+            )
+        ]
+    )
+    orchestrator.run_background_task = AsyncMock(side_effect=error)
     engine = ProactivityEngine(mock_app, settings)
 
     assert await engine.run_heartbeat() is None
@@ -1027,6 +1376,75 @@ async def test_termo_showers_run_before_the_briefing_and_before_noon(mock_app, s
     second = job.trigger.get_next_fire_time(first, first + timedelta(minutes=1))
     assert (first.hour, first.minute, second.hour, second.minute) == (7, 45, 11, 45)
     engine.stop()
+
+
+@pytest.mark.asyncio
+async def test_termo_watch_warns_once_when_off_blocks_next_shower(mock_app, settings):
+    evening = datetime(2026, 11, 21, 21, 15, tzinfo=TZ)
+    blocked = json.dumps(
+        {
+            "modo": "off",
+            "modo_hasta": "2026-11-23T12:00:00+01:00",
+            "ventanas": [
+                {
+                    "tramo": "ducha 10:00",
+                    "inicio": "2026-11-22T06:45:00+01:00",
+                    "fin": "2026-11-22T10:00:00+01:00",
+                }
+            ],
+            "alertas": [],
+            "ultima_alerta_id": 0,
+        }
+    )
+    auto_ok = json.dumps({"modo": "auto", "modo_hasta": None, "alertas": [], "ultima_alerta_id": 0})
+    mock_app.bot_data["mcp_manager"] = _termo_manager(blocked, blocked, auto_ok, blocked)
+    engine = ProactivityEngine(mock_app, settings)
+
+    # Avisa una vez por la noche y no repite en la siguiente comprobación
+    text = await engine.run_termo_watch(now=evening)
+    assert text and "modo OFF hasta el 23/11 12:00" in text and "06:45–10:00" in text
+    assert await engine.run_termo_watch(now=evening + timedelta(minutes=15)) is None
+    mock_app.bot.send_message.assert_awaited_once()
+
+    # Al volver a auto se limpia el estado; si vuelve a OFF vuelve a avisar
+    assert await engine.run_termo_watch(now=evening + timedelta(minutes=30)) is None
+    assert await engine.run_termo_watch(now=evening + timedelta(minutes=45)) is not None
+    assert mock_app.bot.send_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_morning_briefing_includes_termo_off_warning_and_never_hallucinates_auto(
+    mock_app, settings
+):
+    off_status = json.dumps(
+        {"modo": "off", "modo_hasta": None, "alertas": [], "ultima_alerta_id": 0}
+    )
+    auto_status = json.dumps(
+        {"modo": "auto", "modo_hasta": None, "alertas": [], "ultima_alerta_id": 0}
+    )
+    mock_app.bot_data["mcp_manager"] = _termo_manager(off_status, auto_status)
+    orchestrator = mock_app.bot_data["orchestrator"]
+    # Incluso si el LLM devuelve texto no JSON, los bloques factuales salen íntegros
+    orchestrator.run_background_task = AsyncMock(return_value="texto no json")
+    engine = ProactivityEngine(mock_app, settings)
+
+    text_off = await engine.generate_morning_briefing(
+        None, now=datetime(2026, 11, 22, 8, 0, tzinfo=TZ)
+    )
+    assert text_off is not None
+    assert "🚿 Termo: ⚠️ está en modo OFF sin fecha de fin" in text_off
+
+    # En modo auto y sin duchas omitidas, jamás se emite línea del termo
+    orchestrator.run_background_task = AsyncMock(
+        side_effect=Exception("402 RESOURCE_EXHAUSTED prepayment credits")
+    )
+    text_auto = await engine.generate_morning_briefing(
+        None, now=datetime(2026, 11, 22, 8, 0, tzinfo=TZ)
+    )
+    assert text_auto is not None
+    assert "Termo" not in text_auto
+    assert "📅 **Agenda del día**" in text_auto
+    assert "No he podido generar el enfoque con IA" in text_auto
 
 
 def _tradeando_manager(*responses):

@@ -400,3 +400,26 @@ async def test_gemini_explicit_fallback_chain_and_json_output():
 
     config = provider._client.aio.models.generate_content.call_args.kwargs["config"]
     assert config.response_mime_type == "application/json"
+
+
+def test_gemini_strips_stale_prior_turn_thought_signatures():
+    """Solo las llamadas del turno activo conservan thought_signature; las antiguas usan bypass."""
+    provider = GeminiProvider(api_key="k", model_name="gemini-3.5-flash-lite")
+    old_call = ToolCall(id="old1", name="termo_estado", arguments={}, thought_signature="b2xk")
+    cur_call = ToolCall(
+        id="cur1", name="termo_modo", arguments={"modo": "auto"}, thought_signature="Y3Vy"
+    )
+    messages = [
+        Message.user("¿Cómo está el termo?"),
+        Message.assistant(tool_calls=[old_call]),
+        Message.tool([ToolResult(call_id="old1", name="termo_estado", content="{}")]),
+        Message.assistant("Está en auto."),
+        Message.user("Pásalo a auto"),
+        Message.assistant(tool_calls=[cur_call]),
+        Message.tool([ToolResult(call_id="cur1", name="termo_modo", content="{}")]),
+    ]
+
+    contents = provider._convert_messages(messages)
+    # contents[1] = old_call (antes del último USER), contents[5] = cur_call (turno activo)
+    assert contents[1].parts[0].thought_signature == b"skip_thought_signature_validator"
+    assert contents[5].parts[0].thought_signature == b"cur"

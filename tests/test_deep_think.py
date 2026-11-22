@@ -72,6 +72,7 @@ async def test_think_gathers_data_and_answers_with_antigravity(orchestrator):
     gather = orchestrator.run_research.await_args
     assert gather.kwargs["include_tools"] == DEEP_GATHER_TOOLS
     assert gather.kwargs["title"] == GATHER_TASK
+    assert gather.kwargs["temperature"] == 0.0
     assert "¿Subo el volumen?" in gather.args[0] and "Vas bien" in gather.args[0]
 
     prompt = client.ask.await_args.args[0]
@@ -92,7 +93,12 @@ async def test_think_gathers_data_and_answers_with_antigravity(orchestrator):
 
 @pytest.mark.parametrize("client", [None, _client(error=AntigravityError("caído"))])
 async def test_think_falls_back_to_api(orchestrator, client):
-    orchestrator.run_research.return_value = _research()
+    orchestrator.run_research = AsyncMock(
+        side_effect=[
+            _research(),
+            ProcessResult(text="Respuesta de la API", model_name="gemini-3.5-flash-lite"),
+        ]
+    )
 
     result = await DeepThinker(orchestrator, client).think("¿Qué hago?", "1")
 
@@ -101,10 +107,38 @@ async def test_think_falls_back_to_api(orchestrator, client):
         "api",
         "gemini-3.5-flash-lite",
     )
-    fallback = orchestrator.run_background_task.await_args
+    assert orchestrator.run_research.await_count == 2
+    fallback = orchestrator.run_research.await_args_list[1]
     assert fallback.kwargs["include_tools"] == frozenset()
     assert fallback.kwargs["title"] == FALLBACK_TASK
+    assert fallback.kwargs["provider"] is orchestrator.provider
+    assert fallback.kwargs["thinking_level"] == "high"
     assert "no ha hecho falta consultar nada más" in fallback.args[0]
+
+
+async def test_think_fallback_uses_capable_provider_and_reports_actual_model(orchestrator):
+    """ADR-025: el respaldo API usa su proveedor capaz (nunca Flash-Lite) y reporta el modelo real."""
+    capable = MagicMock()
+    capable.model_name = "gemini-3.8-flash"
+    orchestrator.run_research = AsyncMock(
+        side_effect=[
+            _research("Estado del termo"),
+            ProcessResult(text="Análisis sólido", model_name="gemini-4-argon"),
+        ]
+    )
+    thinker = DeepThinker(orchestrator, client=None, fallback_provider=capable)
+    assert thinker.model_label == "gemini-3.8-flash"
+
+    result = await thinker.think("¿Por qué falló el termo?", "1")
+
+    assert (result.text, result.source, result.model) == (
+        "Análisis sólido",
+        "api",
+        "gemini-4-argon",
+    )
+    fallback = orchestrator.run_research.await_args_list[1]
+    assert fallback.kwargs["provider"] is capable
+    assert fallback.kwargs["thinking_level"] == "high"
 
 
 async def test_dossier_keeps_tool_results_even_if_the_gatherer_says_nothing(orchestrator):
@@ -204,6 +238,15 @@ def test_gather_tools_are_read_only_auto_tools():
     assert not DEEP_GATHER_TOOLS & AUTO_DELETE_TOOLS
     writes = ("create", "update", "delete", "sync", "append", "write", "memory_", "schedule_")
     assert not [n for n in DEEP_GATHER_TOOLS if any(w in n for w in writes)]
+    expected_extra = {
+        "termo_estado",
+        "termo_plan",
+        "pvpc_precios",
+        "health_summary",
+        "tradeando_status",
+        "tradeando_today",
+    }
+    assert expected_extra <= DEEP_GATHER_TOOLS
 
 
 def _update_and_context(args, thinker):

@@ -43,19 +43,20 @@ El agente las invoca de forma autónoma:
 - **Termo y lavadora (`wiz-termo-pvpc`):** `termo_plan`, `termo_estado`, `pvpc_precios`, `lavadora_mejor_inicio`, `lavadora_reservar`, `lavadora_cancelar`. Consultan el demonio local o guardan reservas de la lavadora; ninguna enciende ni apaga nada.
 - **Bot de Tradeando (`tradeando`):** `tradeando_status`, `tradeando_today`, `tradeando_why_no_entry`. Solo leen el estado que publica el bot; ninguna opera, envía alertas ni lanza backtests.
 - **Gmail (solo lectura, scope `gmail.readonly`):** `gmail_list_unread`, `gmail_search`, `gmail_read_thread`. El correo es la vía más probable de inyección de prompts (cualquiera puede escribirte): su contenido llega siempre como `<untrusted_external_content>` y Alfred no tiene herramientas para enviar, modificar ni borrar correo.
-- **Herramientas internas de Alfred:** `vault_append` (append-only, solo inbox y notas de captura), `memory_add`, `memory_replace`, `memory_remove` (ficheros de memoria del vault), `conversation_search`, `schedule_create`, `schedule_list`, `schedule_cancel`, `health_summary` (resúmenes del reloj calculados en código, sin texto libre del móvil).
+- **Herramientas internas de Alfred:** `vault_append` (append-only, solo inbox y notas de captura), `memory_add`, `memory_replace`, `memory_remove` (ficheros de memoria del vault; con guardia dinámica de confirmación y botón «Deshacer», ver más abajo), `conversation_search`, `schedule_create`, `schedule_list`, `schedule_cancel`, `health_summary` (resúmenes del reloj calculados en código, sin texto libre del móvil).
 - **Borrados sin confirmación (decisión del usuario, ADR-012):** `gcal_delete_event`, `hevy_delete_routine`, `hevy_delete_folder`.
   - Solo en la conversación: están en `AUTO_DELETE_TOOLS` (`agent/loop.py`), que las tareas de fondo no reciben y la precarga del heartbeat no ejecuta.
   - El system prompt ordena borrar solo lo que el usuario pida expresamente.
   - Riesgo aceptado: si el usuario pide leer un correo o una web con instrucciones maliciosas, el modelo podría borrar un evento o una rutina sin botón de por medio.
 
-### 🟡 Nivel 2: `confirm` (Sobrescritura de notas)
+### 🟡 Nivel 2: `confirm` (Sobrescritura de notas, termo y falsos automatismos en memoria)
 - **Obsidian / Vault:** `vault_write_note` (sobrescribe la nota completa), `vault_convert_to_markdown`, `obsidian_append_content`, `obsidian_patch_content`, `obsidian_put_content`, `obsidian_open_in_ui`.
 - **Conversión:** `convert_to_markdown` (cuando la invoca el LLM; los documentos que envías tú se convierten directamente).
-- **Termo:** `termo_modo` (enciende o apaga un aparato de la casa) y `termo_ducha` (omite o recupera una ducha: cambia cuándo calienta).
+- **Termo:** `termo_modo` (enciende o apaga un aparato de la casa) y `termo_ducha` (omite o recupera una ducha: cambia cuándo calienta). Desde el comando directo `/termo` (sin LLM, ADR-025), `auto` y `boost` se ejecutan al instante a petición explícita del usuario y `off` exige siempre fecha de fin y confirmación explícita de 1 toque.
+- **Guardia dinámica de memoria (`memory_add` / `memory_replace`, ADR-025):** aunque las herramientas de memoria siguen en `auto` para hechos personales normales y `/clear`, `requires_memory_confirmation` escala automáticamente a `confirm` cualquier texto que parezca configurar un automatismo o regla periódica (avisando en la tarjeta de que `MEMORY.md` solo guarda contexto de texto), y lo rechaza también en tareas de fondo (`consolidate_session`). Además, toda escritura automática en `USER.md`/`MEMORY.md` guarda una instantánea en `MemoryUndoRegistry` (30 min, un solo uso) para deshacerla en 1 toque.
 - Cualquier herramienta **no listada** en `permissions.yaml`.
 
-> **Flujo:** Alfred muestra los argumentos exactos (escapados en HTML) con `[✅ Aprobar]` `[❌ Rechazar]`. El texto con el que el modelo anuncia la acción va en el mismo mensaje que la tarjeta.
+> **Flujo:** Alfred muestra la línea `Efecto:` y los argumentos exactos (escapados en HTML) con `[✅ Aprobar]` `[❌ Rechazar]`. El texto con el que el modelo anuncia la acción va en el mismo mensaje que la tarjeta.
 
 ### 🟠 Nivel 3: `confirm_destructive` (Borrados)
 - `gtasks_delete_task`.
@@ -69,9 +70,9 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 - `hevy_delete_account`.
 - `broker_live_login`, `broker_configure` (credenciales y 2FA fuera de prompts).
 
-### Caducidad de las confirmaciones
-- Las acciones pendientes viven en memoria (`ActionRegistry`) 10 minutos.
-- Si el usuario ignora un botón y envía otro mensaje, la llamada se cierra como cancelada en el historial y **el botón queda invalidado**: pulsarlo después responde "acción expirada" sin ejecutar nada.
+### Caducidad de las confirmaciones y deshacer memoria
+- Las acciones pendientes viven en memoria (`ActionRegistry`) 10 minutos; las instantáneas de deshacer memoria (`MemoryUndoRegistry`), 30 minutos (y se consumen al primer toque).
+- Si el usuario ignora un botón de confirmación y envía otro mensaje, la llamada se cierra como cancelada en el historial y **el botón queda invalidado**: pulsarlo después responde "acción expirada" sin ejecutar nada.
 
 ---
 

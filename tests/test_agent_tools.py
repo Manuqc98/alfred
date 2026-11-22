@@ -440,3 +440,63 @@ async def test_execute_approved_action_continues_multistep_loop(tmp_path):
     assert "Acción aprobada y nota leída con éxito" in final_text
     assert mcp_mock.call_tool.call_count == 2
     assert provider.generate.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_execute_approved_termo_modo_skips_llm_on_success_and_falls_back_on_error(tmp_path):
+    """Tras aprobar termo_modo exitoso, responde en código sin llamar al LLM; si falla, usa LLM."""
+    db_file = tmp_path / "agent_termo_direct.db"
+    await init_db(db_file)
+
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+    gate = MagicMock(spec=PermissionGate)
+    gate.filter_tools_for_llm.side_effect = lambda tools: tools
+    gate.get_level.return_value = PermissionLevel.CONFIRM
+
+    mcp_mock = MagicMock()
+    mcp_mock.get_tools.return_value = [
+        ToolSpec(name="termo_modo", description="Cambia modo", parameters={})
+    ]
+    mcp_mock.call_tool = AsyncMock(
+        side_effect=[
+            '{"modo": "auto", "hasta": null, "enchufe_encendido": false}',
+            '{"error": "El modo off exige indicar hasta"}',
+        ]
+    )
+
+    provider = MagicMock(spec=LLMProvider)
+    provider.provider_name = "mock"
+    provider.model_name = "mock"
+    provider.generate = AsyncMock(return_value=LLMResponse(content="Hace falta fecha 'hasta'."))
+
+    orchestrator = AgentOrchestrator(
+        settings=settings,
+        provider=provider,
+        mcp_manager=mcp_mock,
+        permission_gate=gate,
+        db_path=db_file,
+    )
+
+    # Caso 1: éxito → respuesta determinista sin invocar al LLM
+    action_ok = orchestrator.action_registry.register(
+        tool_call=ToolCall(id="c_ok", name="termo_modo", arguments={"modo": "auto"}),
+        permission=PermissionLevel.CONFIRM,
+        session_id="u_termo",
+    )
+    reply_ok = await orchestrator.execute_approved_action(action_ok)
+    assert "Termo en modo **auto** (enchufe apagado)" in reply_ok
+    assert provider.generate.call_count == 0
+
+    # Caso 2: error HTTP 400 en JSON → delega al LLM para corregir o explicar
+    action_err = orchestrator.action_registry.register(
+        tool_call=ToolCall(id="c_err", name="termo_modo", arguments={"modo": "off"}),
+        permission=PermissionLevel.CONFIRM,
+        session_id="u_termo",
+    )
+    reply_err = await orchestrator.execute_approved_action(action_err)
+    assert reply_err == "Hace falta fecha 'hasta'."
+    assert provider.generate.call_count == 1

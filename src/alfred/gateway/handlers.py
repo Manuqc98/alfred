@@ -10,9 +10,9 @@ import signal
 import tempfile
 import time
 from contextlib import asynccontextmanager, suppress
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, AsyncIterator, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import psutil
@@ -30,12 +30,25 @@ from alfred.gateway.formatting import (
     split_long_message,
     strip_html_tags,
 )
+from alfred.gateway.termo import (
+    TERMO_ASK_PREFIX,
+    TERMO_CMD_PREFIX,
+    TERMO_OFF_OK_PREFIX,
+    build_termo_keyboard,
+    build_termo_off_confirm_keyboard,
+    end_of_today,
+    format_termo_status,
+    parse_termo_args,
+    parse_termo_json,
+)
 from alfred.gym.planner import REDO_PREFIX
 from alfred.health.store import HEALTH_STATE_KEY
 from alfred.llm.errors import describe_llm_error
-from alfred.llm.types import Attachment
+from alfred.llm.types import Attachment, ToolCall
 from alfred.mcp.client import OBSIDIAN_SERVER
 from alfred.memory.db import clear_history, get_state, set_state
+from alfred.memory.longterm import MEMORY_FILES
+from alfred.security.actions import describe_supervised_action, format_approved_result
 from alfred.security.permissions import PermissionLevel
 from alfred.system.obsidian import is_obsidian_running, start_obsidian
 from alfred.tools.gym import start_planning
@@ -48,6 +61,7 @@ PLAIN_TEXT_SUFFIXES = {".txt", ".md", ".csv", ".json", ".log", ".yaml", ".yml"}
 # Documentos con esta etiqueta en el pie van a la carpeta de extractos, sin LLM
 EXTRACT_TAG = "#extracto"
 FIN_UPDATE_CALLBACK = "fin_update"
+MEM_UNDO_PREFIX = "mem_undo:"
 # Más largo que esto, el texto previo a una confirmación se envía aparte (límite de 4096)
 MAX_APPROVAL_INTRO_CHARS = 2000
 _URL_ONLY = re.compile(r"^\s*(https?://\S+)\s*$")
@@ -91,6 +105,8 @@ _PROGRESS_LABELS = [
     ("openbanking", "📈 Consultando finanzas…"),
     ("books_", "📚 Consultando la biblioteca…"),
     ("letterboxd_", "🎬 Consultando Letterboxd…"),
+    ("termo_", "🚿 Consultando el termo…"),
+    ("pvpc_", "⚡ Consultando tarifas PVPC…"),
     ("web_search", "🌐 Buscando en internet…"),
     ("web_browse", "🌐 Leyendo la página web…"),
     ("convert_to_markdown", "📄 Convirtiendo documento…"),
@@ -140,7 +156,11 @@ def progress_label(tool_name: str) -> str:
     return f"⚙️ Ejecutando {tool_name}…"
 
 
-async def send_safe_reply(update: Update, text: Optional[str]) -> None:
+async def send_safe_reply(
+    update: Update,
+    text: Optional[str],
+    reply_markup: Optional[InlineKeyboardMarkup] = None,
+) -> None:
     """Envía un texto dividiéndolo en fragmentos si excede 4000 caracteres con formateo HTML nativo y fallback seguro."""
     msg = update.effective_message
     if not msg or not hasattr(msg, "reply_text") or not text:
@@ -151,15 +171,19 @@ async def send_safe_reply(update: Update, text: Optional[str]) -> None:
     if not raw_chunks:
         return
 
-    for raw_chunk in raw_chunks:
+    last_idx = len(raw_chunks) - 1
+    for idx, raw_chunk in enumerate(raw_chunks):
         chunk = markdown_to_telegram_html(raw_chunk)
+        extra: Dict[str, Any] = (
+            {"reply_markup": reply_markup} if (reply_markup is not None and idx == last_idx) else {}
+        )
         try:
-            await msg.reply_text(chunk, parse_mode=ParseMode.HTML)
+            await msg.reply_text(chunk, parse_mode=ParseMode.HTML, **extra)
         except BadRequest as e:
             logger.warning("Error al enviar con ParseMode.HTML (%s). Fallback a texto limpio.", e)
             try:
                 clean_text = strip_html_tags(chunk)
-                await msg.reply_text(clean_text, parse_mode=None)
+                await msg.reply_text(clean_text, parse_mode=None, **extra)
             except Exception as ex:
                 logger.error("Error crítico enviando mensaje: %s", ex)
 
@@ -231,26 +255,46 @@ def _wake_if_sleeping(context: ContextTypes.DEFAULT_TYPE, source: str) -> None:
 
 
 def _memory_footer(result: ProcessResult) -> str:
-    notes = [
-        str(c.arguments.get("text") or c.arguments.get("new_text") or "").strip()
-        for c in result.executed_calls
-        if c.name in ("memory_add", "memory_replace")
-    ]
-    notes = [n for n in notes if n]
-    if not notes:
+    lines: List[str] = []
+    for call in result.executed_calls:
+        if call.name in ("memory_add", "memory_replace"):
+            note = str(call.arguments.get("text") or call.arguments.get("new_text") or "").strip()
+            if note:
+                lines.append(f"📌 _Anotado: {note[:120]}_")
+        elif call.name == "memory_remove":
+            removed = str(call.arguments.get("text") or "").strip()
+            if removed:
+                lines.append(f"📌 _Eliminado de memoria: {removed[:120]}_")
+    if not lines:
         return ""
-    return "\n\n" + "\n".join(f"📌 _Anotado: {n[:120]}_" for n in notes)
+    return "\n\n" + "\n".join(lines)
 
 
-async def _deliver_result(update: Update, result: ProcessResult) -> None:
-    """Envía la respuesta del orquestador y, si procede, el teclado de confirmación."""
+async def _deliver_result(
+    update: Update, result: ProcessResult, tz: Optional[ZoneInfo] = None
+) -> None:
+    """Envía la respuesta del orquestador y, si procede, confirmación o botón «Deshacer memoria»."""
     footer = _memory_footer(result)
     if result.requires_approval:
         await dispatch_approval_request(
-            update, result.pending_action, intro=(result.text or "") + footer
+            update, result.pending_action, intro=(result.text or "") + footer, tz=tz
         )
     else:
-        await send_safe_reply(update, (result.text or "Entendido.") + footer)
+        markup = (
+            InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton(
+                            "↩️ Deshacer cambio en memoria",
+                            callback_data=f"{MEM_UNDO_PREFIX}{result.memory_undo_id}",
+                        )
+                    ]
+                ]
+            )
+            if result.memory_undo_id
+            else None
+        )
+        await send_safe_reply(update, (result.text or "Entendido.") + footer, reply_markup=markup)
 
 
 def _user_tz(context: ContextTypes.DEFAULT_TYPE) -> ZoneInfo:
@@ -287,7 +331,7 @@ async def _run_agent_turn(
                 progress=progress,
             )
         await progress.clear()
-        await _deliver_result(update, result)
+        await _deliver_result(update, result, tz=_user_tz(context))
     except Exception as e:
         await progress.clear()
         friendly = describe_llm_error(e, _user_tz(context))
@@ -318,6 +362,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "• /briefing — Morning Briefing bajo demanda\n"
         "• /pensar — Pensarlo a fondo con Gemini 4 Argon (tarda un par de minutos)\n"
         "• /rutinas — Planificar la semana de gimnasio en Hevy y Calendar\n"
+        "• /termo — Estado y control directo del termo (sin IA)\n"
         "• /consumo — Gasto estimado de Gemini este mes\n"
         "• /reminders — Recordatorios y tareas programadas\n"
         "• /nota — Captura rápida en el vault\n"
@@ -565,6 +610,249 @@ async def _handle_gym_redo(query, context: ContextTypes.DEFAULT_TYPE, data: str)
     context.application.create_task(planner.run_and_deliver(context.bot, int(chat_id), monday))
 
 
+async def _fetch_termo_card(
+    mcp_manager: Any, tz: ZoneInfo, now: Optional[datetime] = None
+) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    """Consulta `termo_estado` + `termo_plan` por MCP y devuelve tarjeta HTML + teclado rápido."""
+    try:
+        raw_status = await mcp_manager.call_tool("termo_estado", {})
+    except Exception as exc:
+        logger.warning("Error leyendo termo_estado en /termo: %s", exc)
+        return f"❌ No pude consultar el termo: <code>{escape_html(str(exc)[:200])}</code>", None
+
+    status = parse_termo_json(raw_status)
+    if not status or "error" in status:
+        detail = (
+            str(status.get("error"))
+            if isinstance(status, dict) and status.get("error")
+            else (raw_status or "sin respuesta")[:200]
+        )
+        return f"❌ No pude leer el estado del termo: <code>{escape_html(detail)}</code>", None
+
+    plan: Optional[Dict[str, Any]] = None
+    try:
+        plan = parse_termo_json(await mcp_manager.call_tool("termo_plan", {"dias": 1}))
+    except Exception as exc:
+        logger.debug("No se pudo leer termo_plan en /termo: %s", exc)
+
+    local_now = (now or datetime.now(tz)).astimezone(tz)
+    return (
+        format_termo_status(status, plan, tz, now=local_now),
+        build_termo_keyboard(local_now, tz),
+    )
+
+
+async def _apply_termo_mode(
+    mcp_manager: Any,
+    orchestrator: Any,
+    session_id: Optional[str],
+    tool_args: Dict[str, Any],
+    args_summary: str,
+    tz: ZoneInfo,
+) -> Tuple[bool, str]:
+    """Ejecuta `termo_modo` directamente sin pasar por el LLM y devuelve `(ok, html)`."""
+    try:
+        raw = await mcp_manager.call_tool("termo_modo", tool_args)
+    except Exception as exc:
+        logger.warning("Error ejecutando termo_modo en /termo: %s", exc)
+        return (
+            False,
+            f"❌ No pude cambiar el modo del termo: <code>{escape_html(str(exc)[:200])}</code>",
+        )
+
+    data = parse_termo_json(raw)
+    if isinstance(data, dict) and "error" in data:
+        return (
+            False,
+            f"❌ El termo rechazó el cambio: <code>{escape_html(str(data['error'])[:240])}</code>",
+        )
+
+    call = ToolCall(id="termo_cmd", name="termo_modo", arguments=dict(tool_args))
+    direct = format_approved_result(call, raw, False, tz)
+    if direct is None:
+        return (
+            False,
+            f"⚠️ Respuesta inesperada del termo: <code>{escape_html((raw or '')[:200])}</code>",
+        )
+
+    if orchestrator and session_id:
+        with suppress(Exception):
+            await orchestrator.record_exchange(session_id, f"/termo {args_summary}".strip(), direct)
+    return True, markdown_to_telegram_html(direct)
+
+
+async def termo_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Comando /termo [estado|auto|boost [min|Xh]|off <hoy|Xh|Xd|ISO>] sin pasar por el LLM."""
+    msg = update.effective_message
+    if not msg:
+        return
+    mcp_manager = context.bot_data.get("mcp_manager")
+    if not mcp_manager:
+        await msg.reply_text("❌ Las herramientas del termo (wiz-termo-pvpc) no están disponibles.")
+        return
+
+    tz = _user_tz(context)
+    now = datetime.now(tz)
+    args = list(context.args or [])
+    tool_args, err_html, needs_confirm = parse_termo_args(args, now, tz)
+
+    if err_html is not None:
+        await msg.reply_text(err_html, parse_mode=ParseMode.HTML)
+        return
+
+    if tool_args is None:
+        card_html, kb = await _fetch_termo_card(mcp_manager, tz, now)
+        await msg.reply_text(card_html, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if needs_confirm:
+        hasta_iso = str(tool_args["hasta"])
+        effect = (
+            describe_supervised_action(
+                ToolCall(id="termo_cmd", name="termo_modo", arguments=tool_args), tz
+            )
+            or f"⛔ Desactiva el termo hasta <code>{escape_html(hasta_iso)}</code>."
+        )
+        await msg.reply_text(
+            "⚠️ <b>Confirmación de apagado del termo</b>\n\n"
+            f"{escape_html(effect)}\n\n"
+            "¿Confirmas desactivar el termo hasta entonces?",
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_termo_off_confirm_keyboard(hasta_iso),
+        )
+        return
+
+    orchestrator = context.bot_data.get("orchestrator")
+    session_id = str(update.effective_user.id) if update.effective_user else None
+    ok, confirm_html = await _apply_termo_mode(
+        mcp_manager, orchestrator, session_id, tool_args, " ".join(args), tz
+    )
+    if not ok:
+        await msg.reply_text(confirm_html, parse_mode=ParseMode.HTML)
+        return
+    card_html, kb = await _fetch_termo_card(mcp_manager, tz, datetime.now(tz))
+    body = f"{confirm_html}\n\n{card_html}" if kb is not None else confirm_html
+    await msg.reply_text(body, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def _safe_edit_html(
+    query: Any, text: str, reply_markup: Optional[InlineKeyboardMarkup] = None
+) -> None:
+    """Edita un mensaje HTML ignorando 'Message is not modified' (p. ej. al pulsar Actualizar)."""
+    try:
+        await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    except BadRequest as exc:
+        if "not modified" not in str(exc).lower():
+            raise
+
+
+async def _handle_termo_callback(query: Any, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
+    """Botones inline de `/termo`: auto, boost, off con confirmación explícita y actualizar."""
+    mcp_manager = context.bot_data.get("mcp_manager")
+    if not mcp_manager:
+        await _safe_edit_html(
+            query, "❌ Las herramientas del termo (wiz-termo-pvpc) no están disponibles."
+        )
+        return
+
+    tz = _user_tz(context)
+    now = datetime.now(tz)
+    orchestrator = context.bot_data.get("orchestrator")
+    session_id = str(query.from_user.id) if getattr(query, "from_user", None) else None
+
+    if data == f"{TERMO_CMD_PREFIX}refresh":
+        card_html, kb = await _fetch_termo_card(mcp_manager, tz, now)
+        await _safe_edit_html(query, card_html, reply_markup=kb)
+        return
+
+    if data.startswith(TERMO_ASK_PREFIX):
+        choice = data[len(TERMO_ASK_PREFIX) :]
+        if choice == "off_today":
+            hasta = end_of_today(now, tz)
+        elif choice == "off_24h":
+            hasta = now + timedelta(hours=24)
+        else:
+            return
+        hasta_iso = hasta.isoformat(timespec="minutes")
+        effect = (
+            describe_supervised_action(
+                ToolCall(
+                    id="termo_cb",
+                    name="termo_modo",
+                    arguments={"modo": "off", "hasta": hasta_iso},
+                ),
+                tz,
+            )
+            or f"⛔ Desactiva el termo hasta el {hasta:%d/%m %H:%M}."
+        )
+        await _safe_edit_html(
+            query,
+            "⚠️ <b>Confirmación de apagado del termo</b>\n\n"
+            f"{escape_html(effect)}\n\n"
+            "¿Confirmas desactivar el termo hasta entonces?",
+            reply_markup=build_termo_off_confirm_keyboard(hasta_iso),
+        )
+        return
+
+    tool_args: Optional[Dict[str, Any]] = None
+    summary = ""
+    if data == f"{TERMO_CMD_PREFIX}auto":
+        tool_args = {"modo": "auto"}
+        summary = "auto"
+    elif data.startswith(f"{TERMO_CMD_PREFIX}boost:"):
+        try:
+            minutes = int(data.split(":", 2)[2])
+        except ValueError:
+            return
+        if not 15 <= minutes <= 360:
+            return
+        tool_args = {"modo": "boost", "minutos": minutes}
+        summary = f"boost {minutes}m"
+    elif data.startswith(TERMO_OFF_OK_PREFIX):
+        hasta_iso = data[len(TERMO_OFF_OK_PREFIX) :].strip()
+        try:
+            datetime.fromisoformat(hasta_iso)
+        except ValueError:
+            return
+        tool_args = {"modo": "off", "hasta": hasta_iso}
+        summary = f"off {hasta_iso}"
+
+    if tool_args is None:
+        return
+
+    _, confirm_html = await _apply_termo_mode(
+        mcp_manager, orchestrator, session_id, tool_args, summary, tz
+    )
+    card_html, kb = await _fetch_termo_card(mcp_manager, tz, datetime.now(tz))
+    body = f"{confirm_html}\n\n{card_html}" if kb is not None else confirm_html
+    await _safe_edit_html(query, body, reply_markup=kb)
+
+
+async def _handle_memory_undo(query: Any, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
+    """Botón «↩️ Deshacer cambio en memoria»: restaura el estado previo de USER/MEMORY.md."""
+    snap_id = data[len(MEM_UNDO_PREFIX) :]
+    orchestrator = context.bot_data.get("orchestrator")
+    original = query.message.text_html if query.message and query.message.text else ""
+    ltm = getattr(orchestrator, "long_term_memory", None)
+    undo_registry = getattr(orchestrator, "memory_undo_registry", None)
+    snap = undo_registry.pop(snap_id) if undo_registry else None
+
+    if not snap or not ltm:
+        note = "⚠️ <i>Este cambio en memoria ya expiró o ya fue deshecho.</i>"
+        body = f"{original}\n\n{note}" if original else note
+        await _safe_edit_html(query, body, reply_markup=None)
+        return
+
+    for file_key, prev_content in snap.files.items():
+        ltm.restore(file_key, prev_content)
+
+    names = ", ".join(MEMORY_FILES.get(k, f"{k}.md") for k in snap.files)
+    logger.info("Cambio en memoria deshecho por el usuario (%s).", names)
+    note = f"↩️ <i>Cambio en memoria deshecho ({escape_html(names)} restaurado).</i>"
+    body = f"{original}\n\n{note}" if original else note
+    await _safe_edit_html(query, body, reply_markup=None)
+
+
 async def usage_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Comando /consumo: gasto estimado de la API del LLM en el mes en curso."""
     msg = update.effective_message
@@ -802,7 +1090,9 @@ async def leer_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await send_safe_reply(update, f"📚 **Pendientes de leer** ({len(items)})\n\n{listing}")
 
 
-async def dispatch_approval_request(update: Update, action, intro: str = "") -> None:
+async def dispatch_approval_request(
+    update: Update, action, intro: str = "", tz: Optional[ZoneInfo] = None
+) -> None:
     """Genera el mensaje interactivo con inline keyboard para solicitar confirmación.
 
     `intro` es el texto con el que el modelo anuncia la acción ("Eliminaré estos eventos:").
@@ -818,6 +1108,8 @@ async def dispatch_approval_request(update: Update, action, intro: str = "") -> 
         intro = ""
 
     call = action.tool_call
+    effect = describe_supervised_action(call, tz or ZoneInfo("Europe/Madrid"))
+    effect_line = f"• <b>Efecto:</b> {escape_html(effect)}\n" if effect else ""
     args_str = json.dumps(call.arguments, indent=2, ensure_ascii=False)
     if len(args_str) > 1200:
         args_str = args_str[:1200] + "\n  ... (truncado)"
@@ -826,6 +1118,7 @@ async def dispatch_approval_request(update: Update, action, intro: str = "") -> 
     if action.permission == PermissionLevel.CONFIRM_DESTRUCTIVE:
         prompt_text = (
             "🚨 <b>ATENCIÓN: SOLICITUD DE ACCIÓN DESTRUCTIVA</b>\n\n"
+            f"{effect_line}"
             f"• <b>Herramienta:</b> <code>{call.name}</code>\n"
             f"• <b>Parámetros:</b>\n<pre>{args_str}</pre>\n\n"
             "⚠️ <i>Esta acción eliminará datos de forma permanente e irreversible.</i>\n"
@@ -842,6 +1135,7 @@ async def dispatch_approval_request(update: Update, action, intro: str = "") -> 
     else:
         prompt_text = (
             "📝 <b>Propuesta de acción supervisada:</b>\n\n"
+            f"{effect_line}"
             f"• <b>Herramienta:</b> <code>{call.name}</code>\n"
             f"• <b>Parámetros:</b>\n<pre>{args_str}</pre>\n\n"
             "¿Autoriza la ejecución de esta operación?"
@@ -1103,7 +1397,7 @@ async def _execute_approved(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     await send_safe_reply(update, final_response)
     new_pending = orchestrator.action_registry.get_by_session(action.session_id)
     if new_pending:
-        await dispatch_approval_request(update, new_pending)
+        await dispatch_approval_request(update, new_pending, tz=_user_tz(context))
 
 
 async def _handle_reminder_callback(query, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
@@ -1241,6 +1535,16 @@ async def callback_query_handler(
     # 3b. Recordatorios y tareas programadas
     if data.startswith(("rem_done:", "rem_snooze:", "job_cancel:", "due_done:")):
         await _handle_reminder_callback(query, context, data)
+        return
+
+    # 3c. Control directo del termo (/termo)
+    if data.startswith((TERMO_CMD_PREFIX, TERMO_ASK_PREFIX, TERMO_OFF_OK_PREFIX)):
+        await _handle_termo_callback(query, context, data)
+        return
+
+    # 3d. Deshacer cambio en memoria a largo plazo (USER.md / MEMORY.md)
+    if data.startswith(MEM_UNDO_PREFIX):
+        await _handle_memory_undo(query, context, data)
         return
 
     # 4. Acciones del Permission Gate

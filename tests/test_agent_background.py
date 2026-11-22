@@ -465,3 +465,81 @@ async def test_clarification_question_is_not_nudged(settings):
 
     assert "¿Quieres que proceda a limpiar" in res.text
     assert len(provider.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_unverified_past_mutation_triggers_single_nudge(settings):
+    """Afirmar 'he apagado el termo' con 0 herramientas ejecutadas dispara un reintento interno."""
+    mcp = MagicMock()
+    mcp.get_tools.return_value = [
+        ToolSpec(name="termo_modo", description="Cambia modo", parameters={})
+    ]
+    mcp.call_tool = AsyncMock(return_value='{"modo": "auto", "enchufe_encendido": false}')
+    provider = ScriptedProvider(
+        [
+            LLMResponse(content="Listo, he apagado el termo."),
+            LLMResponse(
+                tool_calls=[ToolCall(id="c1", name="termo_modo", arguments={"modo": "auto"})]
+            ),
+            LLMResponse(content="Confirmado: termo en auto."),
+        ]
+    )
+    orchestrator = AgentOrchestrator(
+        settings,
+        provider,
+        mcp_manager=mcp,
+        permission_gate=_gate({"termo_modo": PermissionLevel.AUTO}),
+    )
+
+    res = await orchestrator.process_user_message("Apaga el termo", session_id="u")
+
+    assert res.text == "Confirmado: termo en auto."
+    mcp.call_tool.assert_awaited_once_with("termo_modo", {"modo": "auto"})
+
+
+@pytest.mark.asyncio
+async def test_load_history_prunes_stale_proactive_pairs(settings):
+    """Solo se conservan los últimos 2 intercambios proactivos en el contexto del LLM."""
+    orchestrator = AgentOrchestrator(settings, ScriptedProvider([]), permission_gate=_gate({}))
+    for idx in range(4):
+        await orchestrator.record_proactive_message("u", f"Cuotas SM1 #{idx}", f"Aviso {idx}")
+    await orchestrator.record_exchange("u", "Hola", "Buenas")
+
+    history = await orchestrator._load_history("u")
+    texts = [m.content for m in history]
+    assert "[Mensaje automático de Alfred — Cuotas SM1 #0]" not in texts
+    assert "[Mensaje automático de Alfred — Cuotas SM1 #1]" not in texts
+    assert "[Mensaje automático de Alfred — Cuotas SM1 #2]" in texts
+    assert "[Mensaje automático de Alfred — Cuotas SM1 #3]" in texts
+    assert "Hola" in texts and "Buenas" in texts
+
+
+@pytest.mark.asyncio
+async def test_background_task_forwards_response_mime_type_and_collects_results(settings):
+    """Las tareas híbridas pueden pedir JSON estricto sin tools y leer ToolResult estructurados."""
+    mcp = MagicMock()
+    mcp.get_tools.return_value = [ToolSpec(name="gmail_list_unread", description="", parameters={})]
+    mcp.call_tool = AsyncMock(return_value='{"count": 0, "messages": []}')
+    provider = ScriptedProvider([LLMResponse(content='{"notificar": []}')])
+    orchestrator = AgentOrchestrator(
+        settings,
+        provider,
+        mcp_manager=mcp,
+        permission_gate=_gate({"gmail_list_unread": PermissionLevel.AUTO}),
+    )
+
+    results = await orchestrator.collect_tool_results([("gmail_list_unread", {"max_results": 5})])
+    assert len(results) == 1
+    assert results[0].name == "gmail_list_unread"
+    assert results[0].is_error is False
+    assert '"count": 0' in results[0].content
+
+    reply = await orchestrator.run_background_task(
+        "Clasifica",
+        title="Heartbeat",
+        include_tools=frozenset(),
+        response_mime_type="application/json",
+    )
+    assert reply == '{"notificar": []}'
+    assert provider.calls[0]["tools"] is None
+    assert provider.calls[0]["options"].response_mime_type == "application/json"

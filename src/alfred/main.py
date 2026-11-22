@@ -117,7 +117,7 @@ def main() -> None:
             e,
         )
 
-    # 3b. Modo /pensar: Argon vía Antigravity con respaldo de la API
+    # 3b. Modo /pensar: Argon vía Antigravity con respaldo capaz de la API (nunca Flash-Lite)
     deep_thinker = None
     if orchestrator and settings.deep_think_enabled:
         agy = find_agy(settings.agy_path)
@@ -126,10 +126,26 @@ def main() -> None:
             if agy
             else None
         )
-        deep_thinker = DeepThinker(orchestrator, client)
+        dt_fallback_provider = None
+        if settings.deep_think_fallback_model.strip():
+            try:
+                dt_fallbacks = [
+                    m.strip() for m in settings.deep_think_fallback_models.split(",") if m.strip()
+                ]
+                dt_fallback_provider = get_llm_provider(
+                    settings,
+                    settings.deep_think_fallback_model.strip(),
+                    fallback_chain=dt_fallbacks,
+                )
+            except Exception as e:
+                logger.warning(
+                    "No se pudo crear el respaldo capaz de /pensar (%s).", type(e).__name__
+                )
+        deep_thinker = DeepThinker(orchestrator, client, fallback_provider=dt_fallback_provider)
         logger.info(
-            "Modo /pensar listo: %s",
-            f"agy ({settings.deep_think_model})" if client else "agy no encontrado, solo API",
+            "Modo /pensar listo: %s (respaldo API: %s)",
+            f"agy ({settings.deep_think_model})" if client else "sin agy",
+            dt_fallback_provider.model_name if dt_fallback_provider else provider.model_name,
         )
 
     # 3c. Planificador semanal de gimnasio (ADR-022): un modelo capaz por la API, nunca Flash-Lite

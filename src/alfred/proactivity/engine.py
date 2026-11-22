@@ -45,7 +45,24 @@ from alfred.memory.schedules import (
     set_job_enabled,
     system_job_exists,
 )
-from alfred.proactivity.briefing_data import fetch_forecast, format_forecast
+from alfred.proactivity.briefing_data import (
+    assemble_morning_briefing,
+    assemble_weekly_review,
+    fetch_forecast,
+    format_casa_y_dia,
+    format_day_events,
+    format_forecast,
+    format_range_events,
+    format_today_tasks,
+    format_tradeando_line,
+    format_weekly_tasks,
+    parse_calendar_events,
+    parse_llm_json,
+    parse_tasks,
+    parse_unread_emails,
+    serialize_emails_for_llm,
+    validate_email_picks,
+)
 from alfred.proactivity.due_dates import (
     DONE,
     describe_due,
@@ -54,14 +71,27 @@ from alfred.proactivity.due_dates import (
     pending_threshold,
     prune_state,
 )
+from alfred.proactivity.heartbeat import (
+    HEARTBEAT_SEEN_IDS_KEY,
+    filter_unseen_emails,
+    format_heartbeat_email_alert,
+    load_seen_ids,
+    parse_heartbeat_email_response,
+    update_seen_ids,
+)
 from alfred.proactivity.hevy_week import (
     exercises_sql,
+    format_hevy_weekly_report,
+    format_new_records,
+    format_week_workouts,
+    parse_sql_rows,
     plan_summary,
     week_folders,
     week_routines,
     workouts_sql,
 )
 from alfred.proactivity.prompts import (
+    HEARTBEAT_EMAIL_JSON_PROMPT,
     HEARTBEAT_PROMPT,
     HEVY_WEEKLY_PROMPT,
     IMPORTANT_EMAILS,
@@ -78,6 +108,8 @@ from alfred.proactivity.termo_showers import (
     briefing_note,
     first_matching_event,
     handled_today,
+    off_briefing_note,
+    off_night_warning,
     parse_keywords,
     showers_to_skip,
 )
@@ -92,11 +124,9 @@ IBKR_WEEKLY_DESCRIPTION = (
 )
 
 HEVY_WEEKLY_DESCRIPTION = (
-    "Importa los entrenos de Hevy, repasa la semana con IA frente a lo planificado, borra las "
-    "rutinas de las carpetas «Semana …» y planifica la semana siguiente (ADR-022)."
+    "Importa los entrenos de Hevy, construye sesiones y récords en código con análisis breve de "
+    "IA, borra las rutinas de las carpetas «Semana …» y planifica la semana siguiente (ADR-022)."
 )
-# Lecturas extra para el repaso de Hevy, por si los datos precargados no bastan
-HEVY_WEEKLY_TOOLS: FrozenSet[str] = frozenset({"hevy_query_sql", "hevy_exercise_progression"})
 
 # Tareas de sistema sembradas como filas editables/cancelables la primera vez que arranca Alfred.
 # Quitar una de aquí la desactiva en el siguiente arranque (ver _seed_system_jobs)
@@ -117,25 +147,20 @@ DEFAULT_HEARTBEAT_CHECKLIST = (
 HEARTBEAT_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
     ("gmail_list_unread", {"max_results": 10}),
 ]
-# Con los datos precargados basta un puñado de lecturas: el catálogo completo (~70
-# herramientas) multiplicaría los tokens de cada latido
+# Solo para checklists personalizadas (no de correo): el caso de correo usa JSON estricto sin tools
 HEARTBEAT_TOOLS: FrozenSet[str] = frozenset(
     {"gmail_read_thread", "vault_search", "vault_read_note"}
 )
 
-# El briefing recibe sus datos en el prompt: una sola petición en vez de una por fuente
+# El briefing precarga sus datos en código y solo pide al LLM JSON de correos + enfoque (ADR-024)
 BRIEFING_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
     ("gcal_list_events", {"days_ahead": 1, "days_behind": 0}),
     ("gtasks_list_tasks", {}),
     ("gmail_list_unread", {"max_results": 15}),
 ]
-BRIEFING_TOOLS: FrozenSet[str] = HEARTBEAT_TOOLS | {"gcal_list_events", "gtasks_list_tasks"}
 BRIEFING_INBOX_NOTES = 20
 # Datos de Tradeando para el briefing: se añaden solo si su servidor MCP está conectado
 TRADEANDO_TODAY_TOOL = "tradeando_today"
-TRADEANDO_SESSION_NOTE = (
-    "Tradeando: hoy es día laborable, así que hay sesión de mercado salvo festivo en EE. UU."
-)
 
 MAX_JOB_RETRIES = 3
 
@@ -144,6 +169,7 @@ MAX_JOB_RETRIES = 3
 TERMO_STATUS_TOOL = "termo_estado"
 # En la primera revisión (sin último id guardado) no se reenvían alertas más antiguas
 TERMO_FIRST_RUN_MAX_AGE = timedelta(hours=24)
+TERMO_OFF_WARNED_STATE = "termo_off_warned_date"
 
 # Duchas tras un vóley o gimnasio del calendario (ADR-020): se revisa antes del briefing y otra
 # vez antes del mediodía, cuando empieza a calentar para la ducha de la noche. Solo se omite una
@@ -554,9 +580,10 @@ class ProactivityEngine:
                 str(user_id), job.title, f"⏰ Recordatorio enviado: {job.message or job.title}"
             )
 
-    async def _send_proactive_message(self, chat_id: int, text: str) -> None:
+    async def _send_proactive_message(self, chat_id: int, text: str) -> bool:
         """Envía un mensaje proactivo al usuario formateado en HTML nativo con fallback seguro."""
         raw_chunks = split_long_message(text, max_length=3500)
+        ok = True
         for raw_chunk in raw_chunks:
             chunk = markdown_to_telegram_html(raw_chunk)
             try:
@@ -576,6 +603,8 @@ class ProactivityEngine:
                     )
                 except Exception as critical_err:
                     logger.error("Error crítico enviando mensaje proactivo: %s", critical_err)
+                    ok = False
+        return ok
 
     async def _notify_billing_error(self, error: Exception) -> None:
         """Avisa, como mucho una vez al día, de que la API se ha quedado sin saldo.
@@ -622,17 +651,35 @@ class ProactivityEngine:
         if chunk:
             await self.app.bot.send_message(chat_id=chat_id, text=chunk, parse_mode=ParseMode.HTML)
 
-    def _inbox_listing(self) -> str:
+    def _inbox_listing(
+        self, *, since_days: Optional[int] = None, now: Optional[datetime] = None
+    ) -> str:
         """Notas más recientes del inbox del vault (nombre y fecha), leídas del disco."""
         inbox = self.settings.vault_path / Path(self.settings.capture_note_template).parent
         if not inbox.is_dir():
             return "(no se encuentra la carpeta de inbox)"
         notes = sorted(inbox.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if since_days is not None:
+            ref = now or datetime.now(self.tz)
+            cutoff = (ref - timedelta(days=since_days)).timestamp()
+            notes = [note for note in notes if note.stat().st_mtime >= cutoff]
         lines = [
             f"- {note.stem} (modificada {datetime.fromtimestamp(note.stat().st_mtime, self.tz):%d/%m %H:%M})"
             for note in notes[:BRIEFING_INBOX_NOTES]
         ]
+        if since_days is not None:
+            return "\n".join(lines) or "- Sin notas nuevas esta semana."
         return "\n".join(lines) or "(inbox vacío)"
+
+    @staticmethod
+    def _result_text(results: List[Any], name: str) -> Optional[str]:
+        """Devuelve el contenido del primer ToolResult no erróneo con ese nombre, o None."""
+        for item in results:
+            if getattr(item, "name", None) == name:
+                return (
+                    None if getattr(item, "is_error", False) else str(getattr(item, "content", ""))
+                )
+        return None
 
     async def generate_morning_briefing(
         self,
@@ -640,36 +687,104 @@ class ProactivityEngine:
         title: str = "Morning Briefing",
         now: Optional[datetime] = None,
     ) -> Optional[str]:
-        """Briefing con los datos precargados: una sola petición al LLM en el caso normal."""
+        """Briefing híbrido (ADR-024): bloques factuales en código + JSON estricto para correos y enfoque."""
         orchestrator, _, tone = self._context()
         if not orchestrator:
             return None
         now = now or datetime.now(self.tz)
+        today = now.date()
         available = self._mcp_tool_names()
-        blocks = [
-            await orchestrator.collect_tool_context(self._briefing_sources(now, available)),
+        sources = self._briefing_sources(now, available)
+        results = await orchestrator.collect_tool_results(sources)
+
+        events = parse_calendar_events(self._result_text(results, "gcal_list_events"))
+        tasks = parse_tasks(self._result_text(results, "gtasks_list_tasks"))
+        emails = parse_unread_emails(self._result_text(results, "gmail_list_unread"))
+        gmail_error = emails is None
+
+        asked_tradeando = any(name == TRADEANDO_TODAY_TOOL for name, _ in sources)
+        tradeando_raw: Optional[str] = None
+        if asked_tradeando:
+            tradeando_raw = self._result_text(results, TRADEANDO_TODAY_TOOL) or ""
+
+        events_section = format_day_events(events, today, self.tz)
+        tomorrow_section = format_day_events(
+            events, today + timedelta(days=1), self.tz, empty_text="Sin eventos mañana."
+        )
+        task_lines = format_today_tasks(tasks, today)
+        forecast = await self._forecast_text(now)
+        termo_off = await self._termo_off_note(available)
+        termo_line = termo_off or briefing_note(
+            await get_state(self.db_path, TERMO_SKIP_STATE), today
+        )
+        has_tradeando_today = TRADEANDO_TODAY_TOOL in available and now.weekday() < 5
+        tradeando_line = format_tradeando_line(tradeando_raw, has_session_today=has_tradeando_today)
+        casa_section = format_casa_y_dia(forecast, termo_line, tradeando_line)
+
+        agenda_context = f"Hoy:\n{events_section}"
+        if task_lines:
+            agenda_context += "\nTareas hoy/vencidas:\n" + "\n".join(task_lines)
+        agenda_context += f"\nMañana:\n{tomorrow_section}"
+
+        llm_blocks = [
+            orchestrator.external_block("agenda_y_tareas", agenda_context),
+            orchestrator.external_block(
+                "gmail_list_unread",
+                serialize_emails_for_llm(emails) if emails else "(sin correos sin leer)",
+            ),
             orchestrator.external_block("vault_inbox", self._inbox_listing()),
         ]
-        forecast = await self._forecast_text(now)
         if forecast:
-            blocks.append(orchestrator.external_block("open_meteo", forecast))
-        shower_note = briefing_note(await get_state(self.db_path, TERMO_SKIP_STATE), now.date())
-        if shower_note:
-            blocks.append(shower_note)
-        health = await self._health_block(night_summary, now.date())
+            llm_blocks.append(orchestrator.external_block("open_meteo", forecast))
+        health = await self._health_block(night_summary, today)
         if health:
-            blocks.append(health)
-        if TRADEANDO_TODAY_TOOL in available and now.weekday() < 5:
-            blocks.append(TRADEANDO_SESSION_NOTE)
-        return await orchestrator.run_background_task(
-            MORNING_BRIEFING_PROMPT.format(
-                data="\n\n".join(b for b in blocks if b), important_emails=IMPORTANT_EMAILS
-            ),
-            tone=tone,
-            deliver_session_id=deliver_session_id,
-            title=title,
-            include_tools=BRIEFING_TOOLS,
+            llm_blocks.append(health)
+
+        email_picks = []
+        focus_text: Optional[str] = None
+        try:
+            raw_json = await orchestrator.run_background_task(
+                MORNING_BRIEFING_PROMPT.format(
+                    data="\n\n".join(b for b in llm_blocks if b),
+                    important_emails=IMPORTANT_EMAILS,
+                ),
+                tone=tone,
+                deliver_session_id=None,
+                title=title,
+                include_tools=frozenset(),
+                response_mime_type="application/json",
+            )
+            parsed = parse_llm_json(raw_json)
+            if parsed is not None:
+                if emails:
+                    email_picks = validate_email_picks(parsed.get("correos_importantes"), emails)
+                raw_focus = parsed.get("enfoque")
+                if isinstance(raw_focus, str) and raw_focus.strip():
+                    focus_text = raw_focus.strip()
+            else:
+                logger.warning(
+                    "Morning Briefing: respuesta JSON no válida; se entregan los bloques factuales."
+                )
+        except Exception as err:
+            logger.warning("Morning Briefing: enfoque con IA fallido (%s).", type(err).__name__)
+            await self._notify_billing_error(err)
+            focus_text = (
+                f"⚠️ No he podido generar el enfoque con IA "
+                f"({describe_llm_error(err, self.tz) or type(err).__name__})."
+            )
+
+        text = assemble_morning_briefing(
+            today,
+            events_section=events_section,
+            task_lines=task_lines,
+            email_picks=email_picks,
+            gmail_error=gmail_error,
+            focus_text=focus_text,
+            casa_section=casa_section,
         )
+        if deliver_session_id:
+            await orchestrator.record_proactive_message(deliver_session_id, title, text)
+        return text
 
     def _mcp_tool_names(self) -> FrozenSet[str]:
         mcp_manager = self.app.bot_data.get("mcp_manager")
@@ -687,20 +802,97 @@ class ProactivityEngine:
             return BRIEFING_SOURCES + [(TRADEANDO_TODAY_TOOL, {"fecha": yesterday.isoformat()})]
         return list(BRIEFING_SOURCES)
 
+    @staticmethod
+    def _weekly_review_sources(week_start: date) -> List[Tuple[str, Dict[str, Any]]]:
+        """Fuentes precargadas de la Revisión Semanal del domingo (sin dejarlo al LLM)."""
+        return [
+            ("hevy_query_sql", {"sql_query": workouts_sql(week_start)}),
+            ("gcal_list_events", {"days_behind": 7, "days_ahead": 7}),
+            ("gtasks_list_tasks", {"show_completed": True, "max_results": 50}),
+        ]
+
     async def generate_weekly_review(
-        self, deliver_session_id: Optional[str], title: str = "Revisión Semanal"
+        self,
+        deliver_session_id: Optional[str],
+        title: str = "Revisión Semanal",
+        now: Optional[datetime] = None,
     ) -> Optional[str]:
-        """Revisión del domingo con los datos del reloj de la semana ya resumidos."""
+        """Revisión del domingo híbrida (ADR-024): hechos precargados en código + 3 focos de IA."""
         orchestrator, _, tone = self._context()
         if not orchestrator:
             return None
-        prompt = WEEKLY_REVIEW_PROMPT
-        health = await self._health_block(week_summary, datetime.now(self.tz).date())
+        now = now or datetime.now(self.tz)
+        today = now.date()
+        week_start = today - timedelta(days=6)
+        results = await orchestrator.collect_tool_results(self._weekly_review_sources(week_start))
+
+        workouts_rows = parse_sql_rows(self._result_text(results, "hevy_query_sql"))
+        workouts_section = format_week_workouts(
+            workouts_rows, empty_text="Sin entrenamientos registrados en los últimos 7 días."
+        )
+        events = parse_calendar_events(self._result_text(results, "gcal_list_events"))
+        past_events = format_range_events(
+            events, week_start, today, self.tz, empty_text="Sin eventos registrados esta semana."
+        )
+        next_events = format_range_events(
+            events,
+            today + timedelta(days=1),
+            today + timedelta(days=7),
+            self.tz,
+            empty_text="Sin eventos programados la próxima semana.",
+        )
+        tasks_section = format_weekly_tasks(
+            parse_tasks(self._result_text(results, "gtasks_list_tasks")),
+            week_start,
+            today,
+            self.tz,
+        )
+        inbox_section = self._inbox_listing(since_days=7, now=now)
+
+        summary_for_llm = (
+            f"Entrenos (últimos 7 días):\n{workouts_section}\n\n"
+            f"Agenda esta semana:\n{past_events}\n\n"
+            f"Agenda próxima semana:\n{next_events}\n\n"
+            f"Tareas:\n{tasks_section}\n\n"
+            f"Inbox de la semana:\n{inbox_section}"
+        )
+        prompt = WEEKLY_REVIEW_PROMPT.format(
+            data=orchestrator.external_block("resumen_semanal", summary_for_llm)
+        )
+        health = await self._health_block(week_summary, today)
         if health:
             prompt += WEEKLY_REVIEW_HEALTH.format(data=health)
-        return await orchestrator.run_background_task(
-            prompt, tone=tone, deliver_session_id=deliver_session_id, title=title
+
+        focuses: Optional[str] = None
+        try:
+            focuses = await orchestrator.run_background_task(
+                prompt,
+                tone=tone,
+                deliver_session_id=None,
+                title=title,
+                include_tools=frozenset(),
+            )
+        except Exception as err:
+            logger.warning("Revisión Semanal: focos con IA fallidos (%s).", type(err).__name__)
+            await self._notify_billing_error(err)
+            focuses = (
+                f"⚠️ No he podido generar los focos con IA "
+                f"({describe_llm_error(err, self.tz) or type(err).__name__})."
+            )
+
+        text = assemble_weekly_review(
+            week_start,
+            today,
+            workouts_section=workouts_section,
+            past_events_section=past_events,
+            next_events_section=next_events,
+            tasks_section=tasks_section,
+            inbox_section=inbox_section,
+            focuses_text=focuses,
         )
+        if deliver_session_id:
+            await orchestrator.record_proactive_message(deliver_session_id, title, text)
+        return text
 
     async def _health_block(
         self, summary: Callable[[Path, date, ZoneInfo], Awaitable[Optional[str]]], day: date
@@ -733,12 +925,12 @@ class ProactivityEngine:
             now, self.settings.quiet_hours_start, self.settings.quiet_hours_end
         )
 
-    async def run_heartbeat(self) -> Optional[str]:
-        """Revisa la checklist del usuario y solo escribe si hay algo accionable."""
+    async def run_heartbeat(self, now: Optional[datetime] = None) -> Optional[str]:
+        """Revisa la checklist del usuario con deduplicación determinista por ID de correo (ADR-024)."""
         orchestrator, user_id, tone = self._context()
         if self._is_sleeping() or not orchestrator or not user_id:
             return None
-        now = datetime.now(self.tz)
+        now = now or datetime.now(self.tz)
         in_hours = self.settings.heartbeat_start_hour <= now.hour < self.settings.heartbeat_end_hour
         if not in_hours or not self._in_unsolicited_window(now):
             return None
@@ -747,15 +939,93 @@ class ProactivityEngine:
             self.long_term_memory.read_heartbeat() if self.long_term_memory else ""
         ).strip() or DEFAULT_HEARTBEAT_CHECKLIST
         recent: List[str] = json.loads(await get_state(self.db_path, "heartbeat_recent") or "[]")
+        seen_ids = load_seen_ids(await get_state(self.db_path, HEARTBEAT_SEEN_IDS_KEY))
+
         try:
-            data = await orchestrator.collect_tool_context(HEARTBEAT_SOURCES)
-            # Si la checklist solo pide correos y no hay ninguno sin leer, no hay nada que evaluar
-            if checklist_only_email(checklist) and no_unread_email(data):
-                logger.info("Heartbeat: no hay correos sin leer, no se consulta al LLM.")
-                return None
+            results = await orchestrator.collect_tool_results(HEARTBEAT_SOURCES)
+            gmail_raw = self._result_text(results, "gmail_list_unread")
+            emails = parse_unread_emails(gmail_raw)
+            unseen = filter_unseen_emails(emails, seen_ids) if emails is not None else None
+
+            if checklist_only_email(checklist):
+                if emails is None:
+                    logger.warning(
+                        "Heartbeat: Gmail no devolvió una lista válida de correos; se omite el latido."
+                    )
+                    return None
+                if not emails:
+                    logger.info("Heartbeat: no hay correos sin leer, no se consulta al LLM.")
+                    return None
+                if not unseen:
+                    logger.info(
+                        "Heartbeat: %d correo(s) sin leer ya evaluado(s), no se consulta al LLM.",
+                        len(emails),
+                    )
+                    refreshed = update_seen_ids(seen_ids, [e.uid for e in emails])
+                    if refreshed != seen_ids:
+                        await set_state(
+                            self.db_path,
+                            HEARTBEAT_SEEN_IDS_KEY,
+                            json.dumps(refreshed, ensure_ascii=False),
+                        )
+                    return None
+
+                prompt = HEARTBEAT_EMAIL_JSON_PROMPT.format(
+                    now=f"{now:%d/%m/%Y %H:%M}",
+                    data=orchestrator.external_block(
+                        "gmail_list_unread", serialize_emails_for_llm(unseen)
+                    ),
+                    important_emails=IMPORTANT_EMAILS,
+                )
+                raw_json = await orchestrator.run_background_task(
+                    prompt,
+                    tone=tone,
+                    deliver_session_id=None,
+                    title="Heartbeat",
+                    light=True,
+                    include_tools=frozenset(),
+                    response_mime_type="application/json",
+                )
+                picked = parse_heartbeat_email_response(raw_json, unseen)
+                if picked is None:
+                    logger.warning(
+                        "Heartbeat: respuesta JSON no válida; se reevaluarán los correos en el siguiente latido."
+                    )
+                    return None
+                updated_seen = update_seen_ids(seen_ids, [e.uid for e in emails])
+                alert_text = format_heartbeat_email_alert(picked)
+                if not alert_text:
+                    await set_state(
+                        self.db_path,
+                        HEARTBEAT_SEEN_IDS_KEY,
+                        json.dumps(updated_seen, ensure_ascii=False),
+                    )
+                    return None
+                if not await self._send_proactive_message(chat_id=user_id, text=alert_text):
+                    return None
+                await orchestrator.record_proactive_message(str(user_id), "Heartbeat", alert_text)
+                await set_state(
+                    self.db_path,
+                    HEARTBEAT_SEEN_IDS_KEY,
+                    json.dumps(updated_seen, ensure_ascii=False),
+                )
+                recent = (recent + [f"{now:%d/%m %H:%M} {alert_text[:200]}"])[-3:]
+                await set_state(
+                    self.db_path, "heartbeat_recent", json.dumps(recent, ensure_ascii=False)
+                )
+                return alert_text
+
+            # Checklist personalizada con puntos distintos al correo: se filtra lo ya visto
+            if unseen is not None:
+                email_block = orchestrator.external_block(
+                    "gmail_list_unread",
+                    serialize_emails_for_llm(unseen) if unseen else "(sin correos sin leer nuevos)",
+                )
+            else:
+                email_block = gmail_raw or "(sin datos)"
             prompt = HEARTBEAT_PROMPT.format(
                 now=f"{now:%d/%m/%Y %H:%M}",
-                data=data or "(sin datos)",
+                data=email_block,
                 checklist=checklist,
                 recent="\n".join(f"- {r}" for r in recent) or "(ninguno)",
                 important_emails=IMPORTANT_EMAILS,
@@ -772,6 +1042,12 @@ class ProactivityEngine:
             logger.warning("Error silencioso en heartbeat: %s", e)
             await self._notify_billing_error(e)
             return None
+
+        if emails:
+            updated_seen = update_seen_ids(seen_ids, [e.uid for e in emails])
+            await set_state(
+                self.db_path, HEARTBEAT_SEEN_IDS_KEY, json.dumps(updated_seen, ensure_ascii=False)
+            )
         if not text:
             return None
 
@@ -839,9 +1115,39 @@ class ProactivityEngine:
             )
         return skipped
 
-    async def run_termo_watch(self) -> Optional[str]:
+    async def _termo_off_note(self, available: FrozenSet[str]) -> Optional[str]:
+        if TERMO_STATUS_TOOL not in available:
+            return None
+        mcp_manager = self.app.bot_data.get("mcp_manager")
+        if not mcp_manager:
+            return None
+        try:
+            raw = await mcp_manager.call_tool(TERMO_STATUS_TOOL, {})
+            status = json.loads(raw)
+        except Exception:
+            return None
+        return off_briefing_note(status, self.tz) if isinstance(status, dict) else None
+
+    async def _check_termo_off_warning(
+        self, status: Dict[str, Any], now: datetime, user_id: int, orchestrator: Any
+    ) -> Optional[str]:
+        if status.get("modo") != "off":
+            if await get_state(self.db_path, TERMO_OFF_WARNED_STATE):
+                await set_state(self.db_path, TERMO_OFF_WARNED_STATE, "")
+            return None
+        warning = off_night_warning(status, now, self.tz)
+        today = now.astimezone(self.tz).date().isoformat()
+        if not warning or await get_state(self.db_path, TERMO_OFF_WARNED_STATE) == today:
+            return None
+        text = f"🚿 <b>Termo</b>\n{escape_html(warning)}"
+        return await self._send_watch_alert(
+            user_id, orchestrator, text, "Vigilante del termo", TERMO_OFF_WARNED_STATE, today
+        )
+
+    async def run_termo_watch(self, now: Optional[datetime] = None) -> Optional[str]:
         """Reenvía sin LLM las alertas nuevas del termo y avisa si su demonio no responde.
 
+        También avisa una vez si el termo sigue en modo OFF bloqueando la próxima ducha.
         Se entrega también en hibernación (son errores que el usuario quiere saber), pero no en
         horario de silencio: entonces ni se consulta, y como el último id no avanza, las alertas
         llegan al terminar.
@@ -852,7 +1158,7 @@ class ProactivityEngine:
             return None
         if TERMO_STATUS_TOOL not in {tool.name for tool in mcp_manager.get_tools()}:
             return None
-        now = datetime.now(self.tz)
+        now = now or datetime.now(self.tz)
         if not self._in_unsolicited_window(now):
             return None
 
@@ -882,6 +1188,8 @@ class ProactivityEngine:
             await set_state(self.db_path, "termo_down_since", "")
             logger.info("Vigilante del termo: el demonio vuelve a responder.")
 
+        sent_off = await self._check_termo_off_warning(status, now, user_id, orchestrator)
+
         latest = int(status.get("ultima_alerta_id") or 0)
         alerts = [a for a in status.get("alertas", []) if int(a.get("id", 0)) > last_id]
         if not last_id:
@@ -891,7 +1199,7 @@ class ProactivityEngine:
             # Si el demonio estrenó base de datos, sus ids vuelven a empezar
             if latest != last_id:
                 await set_state(self.db_path, "termo_last_alert_id", str(latest))
-            return None
+            return sent_off
         # El demonio marca con `resuelta` las alertas de una incidencia que ya se cerró (por
         # ejemplo, las de la noche que llegan al acabar el horario de silencio). Las puntuales
         # llevan None y las de un demonio antiguo no lo traen: no se marcan
@@ -1207,17 +1515,31 @@ class ProactivityEngine:
         except Exception as err:
             logger.warning("Revisión de Hevy: rutinas no disponibles (%s).", err)
 
+        workouts_rows: Optional[List[Dict[str, Any]]] = None
+        exercises_rows: Optional[List[Dict[str, Any]]] = None
         try:
-            data = await orchestrator.collect_tool_context(
+            sql_results = await orchestrator.collect_tool_results(
                 [
                     ("hevy_query_sql", {"sql_query": workouts_sql(monday)}),
                     ("hevy_query_sql", {"sql_query": exercises_sql(monday)}),
                 ]
             )
-            review = await orchestrator.run_background_task(
+            if len(sql_results) > 0 and not getattr(sql_results[0], "is_error", False):
+                workouts_rows = parse_sql_rows(str(sql_results[0].content))
+            if len(sql_results) > 1 and not getattr(sql_results[1], "is_error", False):
+                exercises_rows = parse_sql_rows(str(sql_results[1].content))
+        except Exception as err:
+            logger.warning("Revisión de Hevy: consultas SQL fallidas (%s).", type(err).__name__)
+
+        workouts_md = format_week_workouts(workouts_rows)
+        records_md = format_new_records(exercises_rows)
+        analysis: Optional[str] = None
+        try:
+            analysis = await orchestrator.run_background_task(
                 HEVY_WEEKLY_PROMPT.format(
                     monday=f"{monday:%d/%m/%Y}",
-                    data=data or "(sin datos)",
+                    workouts=orchestrator.external_block("hevy_entrenos", workouts_md),
+                    records=orchestrator.external_block("hevy_records", records_md),
                     health=await self._health_block(week_summary, today) or "(sin datos del reloj)",
                     plan=orchestrator.external_block(
                         "hevy_rutinas",
@@ -1226,14 +1548,19 @@ class ProactivityEngine:
                 ),
                 tone=tone,
                 title="Revisión semanal de Hevy",
-                include_tools=HEVY_WEEKLY_TOOLS,
+                include_tools=frozenset(),
             )
         except Exception as err:
             logger.warning("Revisión de Hevy: repaso con IA fallido (%s).", err)
-            review = f"⚠️ No he podido preparar el repaso: {describe_llm_error(err, self.tz) or err}"
+            await self._notify_billing_error(err)
+            analysis = (
+                f"⚠️ No he podido preparar el repaso: {describe_llm_error(err, self.tz) or err}"
+            )
 
         cleanup = await self._delete_week_routines(mcp_manager, planned, folders)
-        return f"{review or '🏋️ Semana sin datos que repasar.'}\n\n{cleanup}\n\n{vault_notes}"
+        return format_hevy_weekly_report(
+            workouts_rows, exercises_rows, analysis, cleanup, vault_notes
+        )
 
     async def _regenerate_gym_notes(self, mcp_manager: Any) -> str:
         """Regenera las notas de entrenos del vault (historial, marcas y Gym.md).

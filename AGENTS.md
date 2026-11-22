@@ -58,6 +58,7 @@ src/alfred/
 │   ├── bot.py           # Construye la Application, registra handlers y DEFAULT_COMMANDS, post_init
 │   ├── auth.py          # auth_guard (group=-100): whitelist de usuario y filtro de antigüedad
 │   ├── handlers.py      # Comandos, texto, +captura, enlaces, voz, fotos, documentos, callbacks
+│   ├── termo.py         # Control directo del termo (/termo) sin LLM y teclados inline (ADR-025)
 │   └── formatting.py    # split_long_message → markdown_to_telegram_html → send_safe_reply
 ├── llm/
 │   ├── types.py         # Tipos neutros: Message, Attachment, ToolSpec, ToolCall, ToolResult, LLMResponse
@@ -82,15 +83,17 @@ src/alfred/
 │   └── longterm.py      # USER.md, MEMORY.md, HEARTBEAT.md y VENCIMIENTOS.md del vault
 ├── proactivity/
 │   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, heartbeat, vigilantes, vencimientos
-│   ├── briefing_data.py # «Casa y día» del briefing: previsión de Open-Meteo
+│   ├── briefing_data.py # Bloques factuales del briefing y revisión semanal (Open-Meteo, agenda, tareas, Tradeando, JSON)
+│   ├── heartbeat.py     # Deduplicación determinista por ID de correo y avisos JSON validados del heartbeat (ADR-024)
 │   ├── termo_showers.py # Duchas del termo que sobran tras un entreno del calendario (ADR-020)
 │   ├── due_dates.py     # VENCIMIENTOS.md: formato de línea y umbral de aviso de cada fecha
-│   ├── hevy_week.py     # Revisión del viernes: carpetas «Semana …», SQL de la semana, resumen del plan
+│   ├── hevy_week.py     # Revisión del viernes: carpetas «Semana …», SQL, sesiones/récords en código y resumen del plan
 │   ├── sm1_odds.py      # Cuotas de la SM1: calendario de la RFEVB, cuotas de OddsPapi y aviso (ADR-021)
 │   └── prompts.py       # Prompts autocontenidos de las tareas proactivas
 ├── security/
 │   ├── permissions.py   # PermissionGate (lee config/permissions.yaml, fail-closed)
-│   ├── approval.py      # ActionRegistry: acciones pendientes de confirmar (RAM, 10 min)
+│   ├── approval.py      # ActionRegistry (10 min) y MemoryUndoRegistry (30 min, un solo uso)
+│   ├── actions.py       # Descripciones de confirmación, respuestas directas y filtro de memoria (ADR-023/025)
 │   └── redaction.py     # redact_sensitive_data (IBAN, tarjetas, CCC, DNI/NIE)
 ├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
 ├── finance/             # Sin LLM: informe de IBKR desde el extracto Flex y actualización de patrimonio
@@ -126,6 +129,7 @@ alfred.db                # Base de datos en uso (gitignored)
 1. `auth_guard` descarta lo que no venga de `TELEGRAM_ALLOWED_USER_ID` y los mensajes de más de 10 minutos tras un reinicio. Los callbacks de botones no se filtran por antigüedad.
 2. El handler decide el tipo de entrada:
    - Captura directa (`+texto`, `/nota`) → `VaultWriter`, sin pasar por el LLM.
+   - Control directo del termo (`/termo [estado|auto|boost [min|Xh]|off <hoy|Xh|Xd|ISO>]`, ADR-025) → `gateway/termo.py` + `MCPManager`, sin pasar por el LLM (0 tokens), con botones inline y confirmación explícita de 1 toque + `hasta` obligatorio para `off`.
    - Cualquier otra cosa → `_run_agent_turn`: reacción 👀, "escribiendo…" mantenido y mensaje de progreso editable.
 3. `AgentOrchestrator.process_user_message`:
    - Carga la ventana de historial (`MEMORY_WINDOW_SIZE`) y la recorta para que empiece en un mensaje de usuario.
@@ -135,23 +139,23 @@ alfred.db                # Base de datos en uso (gitignored)
 4. En `_run_tool_loop`, cada iteración hace **una llamada a Gemini**:
    - Antes, la fecha y hora se anteponen al último mensaje del usuario (`current_time_note`), sin persistirlas. El system prompt no lleva hora para que Gemini lo sirva desde su caché.
    - Tras cada llamada, `BudgetMonitor.track` registra tokens y coste con el nombre de la tarea.
-   - Por cada `ToolCall` se consulta el `PermissionGate`:
-   - `auto` → `_execute_call`: primero herramienta interna y si no MCP, luego `redact_sensitive_data`, truncado y `<untrusted_external_content>`.
+   - Por cada `ToolCall` se consulta el `PermissionGate` (y `requires_memory_confirmation` escala dinámicamente a `confirm` cualquier `memory_add`/`memory_replace` que parezca un automatismo periódico, rechazándolo también en tareas de fondo; ADR-025):
+   - `auto` → `_execute_call`: primero herramienta interna y si no MCP, luego `redact_sensitive_data`, truncado y `<untrusted_external_content>`. Antes de editar `USER.md`/`MEMORY.md` en conversación se guarda una instantánea en `MemoryUndoRegistry`.
    - `confirm` / `confirm_destructive` → se guarda en `ActionRegistry` y se devuelve `ProcessResult.pending_action`, que el handler muestra con botones.
    - `deny` → error de seguridad, sin ejecutar.
-5. La respuesta pasa por `split_long_message` → `markdown_to_telegram_html` → `send_safe_reply`. Si se tocó la memoria, se añade el pie "📌 Anotado".
+5. La respuesta pasa por `split_long_message` → `markdown_to_telegram_html` → `send_safe_reply`. Si se tocó la memoria en automático, se añade el pie "📌 Anotado" y el botón inline `↩️ Deshacer cambio en memoria` (30 min, un solo uso).
 
 ### Datos del reloj (ADR-019)
 - La app «Alfred Salud» del móvil envía por HTTPS (`POST /health/v1`) los días con sus agregados y registros. `HealthReceiver` valida el contrato v1 (`HealthPayload`), guarda en `health_records` (cada día sustituye al anterior) y apunta la hora en `kv_state`.
 - El briefing añade `night_summary` y las revisiones del domingo y de Hevy añaden `week_summary`, ya resumidos en código, como bloque externo. Sirven para recomendar, no para listar cifras.
 - En la conversación, el modelo los consulta con `health_summary` antes de recomendar sobre nutrición, sueño, descanso o entreno.
 
-### `/pensar` (modo «piensa a fondo», ADR-015)
+### `/pensar` (modo «piensa a fondo», ADR-015 / ADR-025)
 - El handler responde al momento y lanza `DeepThinker.think` como tarea de la `Application`, así el chat no se bloquea. Solo se procesa una pregunta a la vez.
 - `DeepThinker.think` trabaja en tres pasos:
-  1. Busca con `run_research` y las lecturas de `DEEP_GATHER_TOOLS`. El dossier son los resultados de las herramientas tal cual, no un resumen del modelo pequeño.
+  1. Busca con `run_research` a `temperature=0.0` y las lecturas de `DEEP_GATHER_TOOLS` (incluye termo, PVPC, reloj y Tradeando). El dossier son los resultados de las herramientas tal cual, no un resumen del modelo pequeño.
   2. Construye `DEEP_THINK_PROMPT` con el perfil, los 12 últimos mensajes y el dossier, todo enmascarado.
-  3. Lo envía a `AntigravityClient.ask`. Ante cualquier fallo responde la API sin herramientas.
+  3. Lo envía a `AntigravityClient.ask`. Ante cualquier fallo responde por API con su propio proveedor capaz (`DEEP_THINK_FALLBACK_MODEL` / `DEEP_THINK_FALLBACK_MODELS`, `thinking_level="high"`, nunca Flash-Lite) sin herramientas, indicando en el pie el modelo real que respondió.
 - La pregunta y la respuesta se guardan en la conversación con `record_exchange`.
 
 ### Planificador de gimnasio (`/rutinas`, `gym_plan_week`, viernes; ADR-022)
@@ -160,27 +164,26 @@ alfred.db                # Base de datos en uso (gitignored)
 - El código crea la carpeta «Semana …», las rutinas, los eventos (color 1) y añade la nota `Planificacion_Semana_…` en `GYM_PLAN_DIR`. Guarda los ids en `kv_state` (`gym_plan:<lunes>`) para que «Rehacer» (`gym_redo`) borre solo lo de esa semana.
 - `/rutinas` y `gym_plan_week` lo lanzan como tarea de la `Application`, como `/pensar`; el viernes lo llama `_run_job` después de la revisión de Hevy. El modelo de la conversación no crea la semana por su cuenta.
 
-### Tareas de fondo (briefings, heartbeat, recordatorios con prompt, Hevy)
-- `ProactivityEngine` las dispara y llama a `AgentOrchestrator.run_background_task`, que trabaja así:
+### Tareas de fondo (briefings, heartbeat, recordatorios con prompt, Hevy; ADR-024)
+- `ProactivityEngine` las dispara y llama a `AgentOrchestrator.run_background_task` (que admite `response_mime_type="application/json"` y `include_tools=frozenset()`):
   - Usa un contexto efímero, sin historial.
   - Solo tiene herramientas `auto`, sin `schedule_*`, `memory_*` ni borrados (`AUTO_DELETE_TOOLS`).
   - Si el LLM responde `[SILENT]`, no se envía nada.
-- Cuando una tarea necesita datos concretos, el motor los precarga con `AgentOrchestrator.collect_tool_context`:
-  - Solo ejecuta herramientas `auto`, sin pasar por el LLM, con la misma redacción y encapsulado.
-  - El resultado va en el prompt.
-  - El heartbeat lo usa con `HEARTBEAT_SOURCES` (solo el correo: de los eventos y tareas de Google ya avisa Google) y el briefing con `BRIEFING_SOURCES` más el listado del inbox. Los dos reciben solo unas pocas lecturas (`HEARTBEAT_TOOLS` / `BRIEFING_TOOLS`), no el catálogo entero.
-  - La revisión de Hevy de los viernes regenera las notas de entrenos del vault (`hevy_regenerate_dashboards`), precarga con `hevy_query_sql` los entrenos y las marcas de la semana, y compara con lo planificado (`plan_summary`). Después llama al planificador para la semana siguiente.
-  - No confíes en que el modelo, sobre todo el ligero, decida consultar algo por su cuenta.
-- El texto final se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
+- Las tareas periódicas precargan sus fuentes en código con `AgentOrchestrator.collect_tool_results` (herramientas `auto`, enmascaradas y encapsuladas) y siguen un enfoque **híbrido determinista** (ADR-024):
+  - **Heartbeat** (`proactivity/heartbeat.py`): deduplica correos sin leer en código por su identificador en `kv_state` (`heartbeat_seen_email_ids`). Si la checklist solo mira correos y no hay correos nuevos, termina con **0 llamadas al LLM**. Si los hay, pide al LLM JSON estricto sin tools (`{"notificar": [{"id", "motivo"}]}`), valida cada `id` contra Gmail y formatea la alerta en Python. Las checklists personalizadas conservan `HEARTBEAT_TOOLS` y la deduplicación de correos.
+  - **Morning Briefing** (`proactivity/briefing_data.py`): renderiza en código «Agenda del día» (eventos de hoy + tareas de hoy o vencidas) y «Casa y día» (Open-Meteo, aviso del termo solo si está en `off` o se omitió ducha, y Tradeando). Invoca al LLM una sola vez en JSON estricto sin tools para elegir correos importantes por `id` (validados y formateados en código) y redactar el «Enfoque del día». Si el LLM falla, entrega los bloques factuales igualmente.
+  - **Revisión semanal de Hevy** (`proactivity/hevy_week.py`): regenera notas del vault (`hevy_regenerate_dashboards`), calcula en código los **Entrenos realizados** y los **Nuevos récords** (`mejor_1rm_semana > mejor_1rm_antes` con `mejor_1rm_antes > 0`), pide al LLM sin tools solo el análisis conciso y el «Plan frente a lo hecho», borra rutinas/carpetas «Semana …» y lanza el planificador.
+  - **Revisión Semanal del domingo** (`proactivity/briefing_data.py`): precarga en código entrenos de 7 días, calendario (-7/+7 días), tareas completadas/pendientes e inbox de 7 días, renderiza los hechos en Python y pide al LLM sin tools solo los 3 focos para la próxima semana (con las recomendaciones del reloj integradas).
+- El texto final ensamblado (nunca JSON crudo) se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
 - El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: `broker_sync` y un cálculo en código desde el extracto Flex (`finance/ibkr_report.py`).
-- El vigilante del termo (`run_termo_watch`, cada 15 min) tampoco: reenvía las alertas nuevas de `termo_estado`, marcando «✅ Ya resuelto» las incidencias que ya se cerraron, y avisa una vez si el demonio no responde.
+- El vigilante del termo (`run_termo_watch`, cada 15 min) tampoco: reenvía las alertas nuevas de `termo_estado`, marcando «✅ Ya resuelto» las incidencias que ya se cerraron, avisa si el modo `off` bloquea la próxima ducha y avisa una vez si el demonio no responde.
 - El vigilante de Tradeando (`run_tradeando_watch`, cada 5 min) tampoco: en horario de sesión, avisa una vez si `tradeando_status` marca `health.alert` dos revisiones seguidas, y otra vez cuando se recupera.
 - Los vencimientos (`run_due_dates_check`, cada hora) tampoco: leen `VENCIMIENTOS.md` del vault y avisan con antelación, con el botón `due_done`.
 - El vigilante del PC (`run_pc_watch`, cada 15 min) tampoco: comprueba lo declarado en `config/pc_watch.yaml` y avisa de una incidencia vista en dos revisiones seguidas, una vez, y otra al resolverse.
 - Las cuotas de la SM1 (`run_sm1_odds_watch`, despierta cada 5 min) tampoco: desde 18 h antes del primer partido de la jornada (calendario de la RFEVB) consulta en OddsPapi, cada hora y en las últimas 6 h cada 15 min, si Winamax y 1xBet tienen ya la cuota de ganador, y avisa una vez por casa y jornada (ADR-021).
 - Las duchas tras un entreno (`run_termo_showers`, 07:45 y 11:45) tampoco: si hoy hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, omiten en el termo con `termo_ducha` todas las duchas del día menos la de la mañana, una vez al día (ADR-020).
-- El briefing cierra con un bloque «Casa y día» preparado en código: tiempo de Open-Meteo (`proactivity/briefing_data.py`, solo con `WEATHER_LATITUDE` / `WEATHER_LONGITUDE`), la ducha que hoy no calienta el termo y la sesión de Tradeando. El precio de la luz y el horario del termo no van en el briefing: solo se dan si el usuario los pide.
+- El precio de la luz y el horario del termo no van en el briefing: solo se dan si el usuario los pide.
 
 ---
 

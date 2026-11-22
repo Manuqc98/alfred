@@ -378,3 +378,80 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Nueva excepción al invariante de tareas de fondo (como el ADR-017): crear y borrar en Hevy y Calendar desde el código, solo lo de la semana que se planifica.
   - Nueva excepción a la escritura en el vault: `VaultWriter.append_plan_note`, solo en `GYM_PLAN_DIR` y solo esa nota por semana, append-only.
   - El catálogo de ejercicios lo sirve segundo-cerebro (fuera del repo); la base de datos de Hevy no guarda `template_id`.
+
+
+---
+
+## ADR-023: Determinismo en el Bucle Conversacional y Acciones Supervisadas (Fase A)
+
+- **Estado**: Aceptado (2026-11-22).
+- **Contexto**:
+  - En los logs de noviembre de 2026, `gemini-3.5-flash-lite` registraba `pensamiento 0` en todos los turnos de conversación pese a tener `LLM_THINKING_LEVEL="medium"`: reenviar `thought_signature` de turnos pasados desde SQLite bloqueaba su razonamiento en 0 tokens e inducía a imitar errores previos del historial (p. ej. `termo_modo(off)` sin `hasta`).
+  - Además, tras pulsar «✅ Aprobar» en `termo_modo`, Alfred re-invocaba al LLM (`~29k` tokens) para redactar la confirmación y este llegó a contradecir el JSON devuelto por la herramienta (*«volverá a encenderse solo»* con `"hasta": null`).
+  - La ventana de 50 mensajes acumulaba avisos proactivos antiguos (`Cuotas de la SM1`, `Heartbeat`, `Briefing`) que distraían la conversación activa.
+- **Decisión**:
+  1. **Firmas de pensamiento solo en el turno activo**: `GeminiProvider._convert_messages` conserva `thought_signature` únicamente en los mensajes de asistente posteriores al último `Role.USER` (turno activo y aprobaciones en curso) y usa `skip_thought_signature_validator` en turnos pasados ya cerrados.
+  2. **Temperatura baja (`0.1`)**: `llm_temperature` pasa de `0.4` a `0.1` para llamadas a herramientas más estables.
+  3. **Acciones supervisadas deterministas (`src/alfred/security/actions.py`)**:
+     - `dispatch_approval_request` antepone una línea `Efecto:` en español claro antes del JSON de parámetros.
+     - `execute_approved_action` responde directamente en Python con `format_approved_result` (0 llamadas al LLM) cuando `termo_modo` o `termo_ducha` terminan con éxito sin llamadas restantes; si devuelven error, sigue el bucle LLM para corregirlo.
+  4. **Poda de ruido proactivo y guardia anti-mutación fantasma**: `_load_history` conserva solo los últimos 2 intercambios `[Mensaje automático de Alfred — …]` en la ventana del LLM (siguen en SQLite/FTS5 para `conversation_search`), y `_run_tool_loop` reintenta una vez en memoria si el modelo afirma en pasado haber aplicado cambios sin haber ejecutado herramientas en ese turno.
+- **Consecuencias**:
+  - `gemini-3.5-flash-lite` vuelve a razonar de verdad en conversación (`thoughts > 0`), con un coste marginal muy bajo.
+  - Aprobar cambios del termo responde al instante, con 0 tokens extra y fidelidad exacta al JSON real del demonio.
+
+
+---
+
+## ADR-024: Tareas Proactivas Híbridas y Deterministas (Fase B)
+
+- **Estado**: Aceptado (2026-11-22).
+- **Contexto**:
+  - En producción, el Heartbeat llegó a repetir exactamente el mismo aviso de correo dos horas después (`heartbeat_recent` dependía de que `gemini-3.1-flash-lite` interpretara 3 líneas de texto libre) y gastaba ~6.500 tokens por latido reevaluando los mismos correos sin leer.
+  - El Morning Briefing llegó a alucinar líneas sobre el termo (*«No hay avisos de desactivación para hoy»*) mientras el termo estaba bloqueado en `modo="off"`, y dejaba al LLM filtrar tareas futuras, formatear eventos y copiar cifras de Tradeando.
+  - La Revisión Semanal del domingo no precargaba ningún dato y ofrecía al LLM todo el catálogo de herramientas `auto` (~17.000 tokens por iteración), mientras que la revisión semanal de Hevy delegaba en el LLM el cálculo de récords (`mejor_1rm_semana > mejor_1rm_antes > 0`).
+- **Decisión**:
+  - Adoptar un **modelo híbrido (código para hechos, deduplicación y formato + LLM acotado para juicio)** apoyado en `AgentOrchestrator.collect_tool_results` y `response_mime_type="application/json"` sin herramientas (`include_tools=frozenset()`):
+    1. **Heartbeat (`src/alfred/proactivity/heartbeat.py`)**: deduplicación determinista por identificador de mensaje (`id`, con respaldo `thread_id`) persistido en `kv_state` (`heartbeat_seen_email_ids`, tope 200 con refresco de los activos). Si la checklist solo mira correos y no hay correos nuevos, termina con **0 llamadas al LLM**. Si hay correos nuevos, pide JSON estricto (`{"notificar": [{"id", "motivo"}]}`), valida cada `id` contra los metadatos reales de Gmail, formatea el aviso en código y solo marca los correos como vistos tras JSON válido y envío correcto a Telegram. Las checklists personalizadas conservan `HEARTBEAT_TOOLS` y la deduplicación de correo.
+    2. **Morning Briefing (`src/alfred/proactivity/briefing_data.py`)**: renderiza en Python «Agenda del día» (eventos de hoy ordenados + tareas vencidas o de hoy, excluyendo días futuros) y «Casa y día» (Open-Meteo, aviso del termo solo si está en `off` o se omitió ducha, y Tradeando sin recalcular cifras). Una única llamada al LLM en JSON estricto sin tools devuelve `correos_importantes` (validados por `id` contra Gmail y renderizados en código; bloque omitido si queda vacío) y `enfoque`. Ante fallo del LLM o JSON inválido, se entregan igualmente los bloques factuales.
+    3. **Revisión semanal de Hevy (`src/alfred/proactivity/hevy_week.py`)**: parsea en código `workouts_sql` y `exercises_sql` para generar **Entrenos realizados** y **Nuevos récords** (`round(mejor_1rm_semana, 1) > round(mejor_1rm_antes, 1)` con `mejor_1rm_antes > 0`), invocando al LLM sin herramientas únicamente para «Análisis conciso» y «Plan frente a lo hecho».
+    4. **Revisión Semanal (`src/alfred/proactivity/briefing_data.py`)**: precarga en código Hevy (7 días), Calendar (-7/+7 días), Tasks (completadas y pendientes) e inbox (7 días), renderiza los bloques factuales en Python e invoca al LLM una sola vez sin herramientas para proponer los 3 focos de la próxima semana (con las recomendaciones del reloj integradas).
+- **Alternativas descartadas**:
+  - Eliminar el LLM de todas las tareas proactivas: clasificar qué correos son importantes, sintetizar el enfoque diario y proponer focos o análisis de carga sigue beneficiándose de un modelo ligero bien acotado.
+  - Confiar en más reglas dentro de los prompts en prosa: ya existían y los modelos Flash-Lite las incumplían bajo ruido o falta de herramientas.
+- **Consecuencias**:
+  - Cero alertas duplicadas en el heartbeat y **0 tokens** cuando los correos sin leer ya fueron evaluados.
+  - Imposible alucinar líneas del termo, tareas de días futuros, correos inexistentes o récords falsos de Hevy.
+  - Reducción drástica de tokens en Morning Briefing, Hevy Weekly y Weekly Review (1 sola llamada sin esquemas de herramientas), con degradación elegante si Gemini falla.
+  - En el historial de la conversación siempre se guarda el mensaje final ensamblado en español, nunca el JSON intermedio.
+
+
+---
+
+## ADR-025: Refuerzo de `/pensar`, Control Directo `/termo` y Guardia de Memoria (Fase C)
+
+- **Estado**: Aceptado (2026-11-22).
+- **Contexto**:
+  - Cuando el CLI `agy` de Antigravity no estaba disponible, `/pensar` caía silenciosamente al proveedor de conversación (`gemini-3.5-flash-lite`) y además su dossier (`DEEP_GATHER_TOOLS`) no incluía las lecturas del termo, PVPC, salud del reloj ni Tradeando, por lo que preguntas profundas sobre la casa o el descanso salían sin datos.
+  - Consultar o conmutar el termo por chat pasaba siempre por el LLM (riesgo de ambigüedad en fechas/modos y consumo innecesario de tokens en acciones mecánicas).
+  - `memory_add` / `memory_replace` eran siempre `auto`: si el modelo intentaba «configurar un automatismo» anotando una regla en `MEMORY.md` (o apuntaba algo inexacto), el usuario solo veía un pie «📌 Anotado» y tenía que editar Obsidian a mano para revertirlo.
+- **Decisión**:
+  1. **Respaldo capaz y dossier completo en `/pensar` (`src/alfred/agent/deep_think.py`)**:
+     - Ampliar `DEEP_GATHER_TOOLS` con `termo_estado`, `termo_plan`, `pvpc_precios`, `health_summary`, `tradeando_status` y `tradeando_today` (todas 🟢 `auto` de solo lectura).
+     - Ejecutar el paso de recopilación `_gather` a `temperature=0.0`.
+     - Dotar a `DeepThinker` de su propio proveedor API capaz (`DEEP_THINK_FALLBACK_MODEL="gemini-3.8-flash"`, cadena `DEEP_THINK_FALLBACK_MODELS="gemini-4-argon,gemini-3.1-pro-preview"`, nunca Flash-Lite) con `thinking_level="high"` y sin herramientas, informando en el pie del modelo real (`ProcessResult.model_name`) que contestó.
+  2. **Comando directo `/termo` sin LLM (`src/alfred/gateway/termo.py`, `handlers.py`, `bot.py`)**:
+     - `/termo` (o `/termo estado`) consulta `termo_estado` + `termo_plan` por MCP y muestra una tarjeta HTML determinista con botones rápidos (`🔄 Auto`, `🔥 Boost 1h`, `🔥 Boost 2h`, `⛔ Off hoy` antes de las 22:00, `⛔ Off 24h`, `↻ Actualizar`).
+     - `/termo auto` y `/termo boost [min|Xh]` invocan `termo_modo` directamente (0 tokens LLM) y confirman desde el JSON real (`format_approved_result`), registrando el intercambio en la sesión.
+     - `/termo off <hoy|Xh|Xd|ISO>` y los botones `Off hoy`/`Off 24h` exigen siempre fecha de fin (`hasta`) y una confirmación explícita de 1 toque (`✅ Confirmar OFF` / `❌ Cancelar`).
+  3. **Guardia híbrida de memoria: filtro preventivo + «Deshacer» correctivo (`security/actions.py`, `security/approval.py`, `memory/longterm.py`)**:
+     - **Preventivo**: `requires_memory_confirmation` escala dinámicamente a `PermissionLevel.CONFIRM` cualquier `memory_add`/`memory_replace` cuyo texto parezca un automatismo periódico o instrucción de ejecución, mostrando un aviso explícito de que `MEMORY.md` solo guarda texto de contexto y respondiendo de forma determinista al aprobarlo. En tareas de fondo (`consolidate_session` en `/clear`) estas escrituras se rechazan automáticamente.
+     - **Correctivo**: los hechos personales normales siguen en `auto` para no añadir fricción ni romper `/clear`, pero `_run_tool_loop` captura antes una instantánea de `USER.md`/`MEMORY.md` en `MemoryUndoRegistry` (30 min, un solo uso) y Telegram adjunta el botón inline `↩️ Deshacer cambio en memoria`, que restaura el contenido exacto anterior mediante `LongTermMemory.restore`.
+- **Alternativas descartadas**:
+  - Pasar todas las herramientas `memory_*` a `confirm` en `permissions.yaml`: rompería la consolidación de `/clear` (que solo usa herramientas `auto`) y obligaría a aprobar cada pequeño detalle personal.
+  - Hacer que `/termo off` se ejecute en un toque sin confirmar: un toque accidental en móvil podría desactivar la ducha del día siguiente.
+- **Consecuencias**:
+  - `/pensar` mantiene calidad alta incluso si falla Antigravity y llega con datos completos de termo, tarifas, salud y Tradeando.
+  - Controlar el termo por `/termo` cuesta 0 tokens, responde al instante y mantiene intactas las salvaguardas contra apagados indefinidos.
+  - `USER.md` y `MEMORY.md` quedan protegidos en dos capas: freno previo contra falsos automatismos y reversión exacta en 1 toque para cualquier edición automática.
+

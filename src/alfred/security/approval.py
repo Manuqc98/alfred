@@ -90,3 +90,49 @@ class ActionRegistry:
             if act.session_id == session_id:
                 return act
         return None
+
+
+@dataclass
+class MemorySnapshot:
+    """Instantánea previa de USER.md / MEMORY.md para poder deshacer cambios con un toque."""
+
+    id: str
+    session_id: str
+    files: Dict[str, str]
+    created_at: float = field(default_factory=time.time)
+
+
+class MemoryUndoRegistry:
+    """Almacén en memoria de instantáneas de memoria a largo plazo (30 min, un solo uso)."""
+
+    def __init__(self, expiration_seconds: float = 1800.0, max_entries: int = 50) -> None:
+        self.expiration_seconds = expiration_seconds
+        self.max_entries = max_entries
+        self._snapshots: Dict[str, MemorySnapshot] = {}
+
+    def _cleanup(self) -> None:
+        now = time.time()
+        expired = [
+            sid
+            for sid, snap in self._snapshots.items()
+            if (now - snap.created_at) > self.expiration_seconds
+        ]
+        for sid in expired:
+            self._snapshots.pop(sid, None)
+        while len(self._snapshots) > self.max_entries:
+            oldest = next(iter(self._snapshots))
+            self._snapshots.pop(oldest, None)
+
+    def register(self, session_id: str, files: Dict[str, str]) -> MemorySnapshot:
+        """Guarda las versiones anteriores de los ficheros modificados en un turno."""
+        self._cleanup()
+        snap_id = f"mem_{uuid.uuid4().hex[:8]}"
+        snap = MemorySnapshot(id=snap_id, session_id=session_id, files=dict(files))
+        self._snapshots[snap_id] = snap
+        self._cleanup()
+        return snap
+
+    def pop(self, snap_id: str) -> Optional[MemorySnapshot]:
+        """Extrae y consume una instantánea si sigue vigente."""
+        self._cleanup()
+        return self._snapshots.pop(snap_id, None)

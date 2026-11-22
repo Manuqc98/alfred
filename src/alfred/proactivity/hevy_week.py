@@ -5,9 +5,12 @@ gratuito admite pocas rutinas). El viernes, tras el repaso, se borran las de esa
 para planificar la siguiente; las rutinas fuera de ellas no se tocan.
 """
 
+import json
 import re
 from datetime import date
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+from alfred.gateway.formatting import WEEKDAYS_SHORT, spanish_number
 
 WEEK_FOLDER_WORD = "semana"
 _LEADING_SYMBOLS = re.compile(r"^\W+", re.UNICODE)
@@ -87,3 +90,158 @@ def plan_summary(routines: List[Dict[str, Any]]) -> str:
             sets = _planned_sets(exercise)
             lines.append(f"  - {name}" + (f" ({sets})" if sets else ""))
     return "\n".join(lines) or "(no había rutinas planificadas en carpetas «Semana …»)"
+
+
+def _unwrap_external(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("<untrusted_external_content") and stripped.endswith(
+        "</untrusted_external_content>"
+    ):
+        first_nl = stripped.find("\n")
+        last_close = stripped.rfind("\n</untrusted_external_content>")
+        if first_nl != -1 and last_close > first_nl:
+            return stripped[first_nl + 1 : last_close]
+    return stripped
+
+
+def _as_float(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _clean_inline(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def parse_sql_rows(raw: Optional[str]) -> Optional[List[Dict[str, Any]]]:
+    """Extrae las filas JSON de `hevy_query_sql`, o None si la consulta falló."""
+    if not raw:
+        return None
+    body = _unwrap_external(raw)
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("rows"), list):
+        return [row for row in data["rows"] if isinstance(row, dict)]
+    if isinstance(data, list):
+        return [row for row in data if isinstance(row, dict)]
+    return None
+
+
+def _format_day_label(raw_date: Any) -> str:
+    text = str(raw_date or "").strip()
+    try:
+        day = date.fromisoformat(text[:10])
+    except ValueError:
+        return text or "Fecha desconocida"
+    return f"{WEEKDAYS_SHORT[day.weekday()]} {day:%d/%m}"
+
+
+def format_week_workouts(
+    rows: Optional[List[Dict[str, Any]]],
+    *,
+    empty_text: str = "Sin entrenamientos registrados esta semana.",
+) -> str:
+    """Lista determinista de sesiones registradas en Hevy."""
+    if rows is None:
+        return "- ⚠️ No he podido consultar los entrenamientos de Hevy."
+    if not rows:
+        return f"- {empty_text}"
+
+    lines: List[str] = []
+    for row in rows:
+        day_label = _format_day_label(row.get("workout_date"))
+        title = _clean_inline(row.get("title") or "Entreno")
+        stats: List[str] = []
+        duration = _as_float(row.get("duration_minutes"))
+        if duration is not None and duration > 0:
+            stats.append(f"{int(round(duration))} min")
+        sets = _as_float(row.get("total_sets"))
+        if sets is not None and sets > 0:
+            stats.append(f"{int(round(sets))} series")
+        volume = _as_float(row.get("total_volume_kg"))
+        if volume is not None and volume > 0:
+            stats.append(f"{spanish_number(volume)} kg")
+        suffix = f": {' · '.join(stats)}" if stats else ""
+        lines.append(f"- **{day_label} — {title}**{suffix}")
+    return "\n".join(lines)
+
+
+def find_new_records(rows: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """Detecta récords estrictos: `mejor_1rm_semana > mejor_1rm_antes` con `mejor_1rm_antes > 0`.
+
+    Ignora ejercicios hechos por primera vez (`mejor_1rm_antes` nulo o 0) y empates a 1 decimal.
+    """
+    if not rows:
+        return []
+    records: List[Dict[str, Any]] = []
+    for row in rows:
+        week_1rm = _as_float(row.get("mejor_1rm_semana"))
+        prev_1rm = _as_float(row.get("mejor_1rm_antes"))
+        if week_1rm is None or prev_1rm is None or prev_1rm <= 0:
+            continue
+        week_rounded = round(week_1rm, 1)
+        prev_rounded = round(prev_1rm, 1)
+        if week_rounded > prev_rounded:
+            records.append(
+                {
+                    "exercise": _clean_inline(row.get("exercise_title") or "Ejercicio"),
+                    "week_1rm": week_rounded,
+                    "prev_1rm": prev_rounded,
+                    "delta": round(week_rounded - prev_rounded, 1),
+                    "top_weight": _as_float(row.get("peso_max_semana")),
+                }
+            )
+    return sorted(records, key=lambda r: (-float(r["delta"]), str(r["exercise"])))
+
+
+def format_new_records(
+    rows: Optional[List[Dict[str, Any]]],
+) -> str:
+    """Formatea los nuevos récords personales calculados en código."""
+    if rows is None:
+        return "- ⚠️ No he podido comprobar los récords de la semana."
+    records = find_new_records(rows)
+    if not records:
+        return "- Sin nuevos récords esta semana."
+    lines: List[str] = []
+    for rec in records:
+        week_txt = spanish_number(float(rec["week_1rm"]), 1)
+        prev_txt = spanish_number(float(rec["prev_1rm"]), 1)
+        delta_txt = spanish_number(float(rec["delta"]), 1)
+        extra = ""
+        top = rec.get("top_weight")
+        if isinstance(top, (int, float)) and top > 0:
+            decimals = 1 if round(float(top), 1) % 1 else 0
+            extra = f"; máx. {spanish_number(float(top), decimals)} kg"
+        lines.append(
+            f"- **{rec['exercise']}**: 1RM est. {week_txt} kg "
+            f"(+{delta_txt} kg sobre {prev_txt} kg{extra})"
+        )
+    return "\n".join(lines)
+
+
+def format_hevy_weekly_report(
+    workouts_rows: Optional[List[Dict[str, Any]]],
+    exercises_rows: Optional[List[Dict[str, Any]]],
+    analysis: Optional[str],
+    cleanup: str,
+    vault_notes: str,
+) -> str:
+    """Ensambla el informe semanal de Hevy: hechos exactos en código + análisis breve de IA."""
+    sections = [
+        f"🏋️ **Entrenos realizados**\n{format_week_workouts(workouts_rows)}",
+        f"🏆 **Nuevos récords**\n{format_new_records(exercises_rows)}",
+    ]
+    if analysis and analysis.strip():
+        sections.append(analysis.strip())
+    if cleanup:
+        sections.append(cleanup)
+    if vault_notes:
+        sections.append(vault_notes)
+    return "\n\n".join(sections)

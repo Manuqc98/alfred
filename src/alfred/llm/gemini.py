@@ -130,8 +130,11 @@ class GeminiProvider(LLMProvider):
     def _convert_messages(self, messages: List[Message]) -> List[types.Content]:
         """Convierte los mensajes neutros de Alfred a Content de Gemini."""
         contents: List[types.Content] = []
+        # Gemini 3.x exige conservar `thought_signature` dentro del turno activo, pero reenviar
+        # firmas de turnos pasados bloquea el razonamiento en 0 tokens en modelos Flash-Lite.
+        last_user_idx = max((i for i, m in enumerate(messages) if m.role == Role.USER), default=-1)
 
-        for msg in messages:
+        for idx, msg in enumerate(messages):
             if msg.role == Role.SYSTEM:
                 # Las instrucciones de sistema se envían en GenerateContentConfig
                 continue
@@ -149,12 +152,13 @@ class GeminiProvider(LLMProvider):
                 if msg.content:
                     parts.append(types.Part.from_text(text=msg.content))
                 if msg.tool_calls:
+                    keep_signature = idx > last_user_idx
                     for call in msg.tool_calls:
                         p = types.Part.from_function_call(
                             name=call.name,
                             args=call.arguments,
                         )
-                        if call.thought_signature:
+                        if keep_signature and call.thought_signature:
                             try:
                                 p.thought_signature = base64.b64decode(call.thought_signature)
                             except Exception:

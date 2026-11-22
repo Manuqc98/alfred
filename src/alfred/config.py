@@ -72,8 +72,8 @@ class Settings(BaseSettings):
         description="Modelo ligero opcional para tareas de fondo baratas (heartbeat)",
     )
     llm_temperature: float = Field(
-        default=0.4,
-        description="Temperatura de generación del LLM",
+        default=0.1,
+        description="Temperatura de generación del LLM (baja para llamadas a herramientas deterministas)",
     )
     llm_thinking_level: Optional[str] = Field(
         default="medium",
@@ -95,6 +95,14 @@ class Settings(BaseSettings):
         default=300,
         ge=30,
         description="Tiempo máximo de una respuesta de agy antes de pasar a la API",
+    )
+    deep_think_fallback_model: str = Field(
+        default="gemini-3.8-flash",
+        description="Modelo capaz de la API cuando agy falla en /pensar (nunca Flash-Lite)",
+    )
+    deep_think_fallback_models: str = Field(
+        default="gemini-4-argon,gemini-3.1-pro-preview",
+        description="Cadena de respaldo adicional de la API para /pensar, separada por comas",
     )
     # Planificador semanal de gimnasio (ADR-022): un modelo capaz por la API diseña la semana
     gym_planner_enabled: bool = Field(

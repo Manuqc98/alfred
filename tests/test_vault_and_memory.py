@@ -113,6 +113,26 @@ def test_ensure_files_without_vault_is_noop(tmp_path):
     assert not (tmp_path / "no_existe").exists()
 
 
+def test_long_term_memory_restore(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    memory = LongTermMemory(vault, "02_Areas/Alfred")
+    # Fichero inexistente antes del cambio → restaurar contenido vacío lo elimina
+    assert memory.read("memory") == ""
+    memory.add("memory", "Dato erróneo")
+    assert "Dato erróneo" in memory.read("memory")
+    memory.restore("memory", "")
+    assert not (vault / "02_Areas/Alfred" / "MEMORY.md").exists()
+
+    # Fichero existente → restaura exactamente el contenido anterior
+    memory.ensure_files()
+    before = memory.read("memory")
+    memory.add("memory", "Dato temporal")
+    assert "Dato temporal" in memory.read("memory")
+    memory.restore("memory", before)
+    assert memory.read("memory") == before
+
+
 @pytest.mark.asyncio
 async def test_kv_state_roundtrip(tmp_path):
     db = tmp_path / "kv.db"

@@ -35,6 +35,7 @@ from alfred.gateway.handlers import (
     sleep_command,
     start_command,
     status_command,
+    termo_command,
     text_message_handler,
     think_command,
     tone_command,
@@ -60,6 +61,7 @@ DEFAULT_COMMANDS = [
     BotCommand("briefing", "Generar el Morning Briefing bajo demanda"),
     BotCommand("pensar", "Pensarlo a fondo con Gemini 4 Argon"),
     BotCommand("rutinas", "Planificar la semana de gimnasio"),
+    BotCommand("termo", "Estado y control directo del termo"),
     BotCommand("consumo", "Gasto estimado de Gemini este mes"),
     BotCommand("reminders", "Ver y cancelar recordatorios y tareas programadas"),
     BotCommand("nota", "Captura rápida en el vault"),
@@ -185,6 +187,7 @@ def create_bot_application(
     application.add_handler(CommandHandler("briefing", briefing_command))
     application.add_handler(CommandHandler("pensar", think_command))
     application.add_handler(CommandHandler("rutinas", routines_command))
+    application.add_handler(CommandHandler("termo", termo_command))
     application.add_handler(CommandHandler("consumo", usage_command))
     application.add_handler(CommandHandler("reminders", reminders_command))
     application.add_handler(CommandHandler("nota", nota_command))

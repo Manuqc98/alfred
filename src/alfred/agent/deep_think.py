@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import FrozenSet, List, Optional
 
-from alfred.agent.loop import AgentOrchestrator, ProcessResult, _shorten_result
+from alfred.agent.loop import SILENT_TOKEN, AgentOrchestrator, ProcessResult, _shorten_result
 from alfred.agent.prompt import (
     DEEP_GATHER_PROMPT,
     DEEP_THINK_PROMPT,
@@ -24,6 +24,7 @@ from alfred.agent.prompt import (
     current_time_note,
 )
 from alfred.llm.antigravity import MAX_PROMPT_BYTES, AntigravityClient, AntigravityError
+from alfred.llm.base import LLMProvider
 from alfred.llm.types import Role, ToolResult
 from alfred.memory.db import get_recent_messages
 
@@ -50,6 +51,12 @@ DEEP_GATHER_TOOLS: FrozenSet[str] = frozenset(
         "books_get_summary",
         "letterboxd_search",
         "letterboxd_get_summary",
+        "termo_estado",
+        "termo_plan",
+        "pvpc_precios",
+        "health_summary",
+        "tradeando_status",
+        "tradeando_today",
         "web_search",
         "web_browse",
         "conversation_search",
@@ -118,13 +125,17 @@ def _tail(text: str, limit: int) -> str:
 
 
 class DeepThinker:
-    """Coordina dossier, Antigravity y respaldo por API para el comando /pensar."""
+    """Coordina dossier, Antigravity y respaldo capaz por API para el comando /pensar."""
 
     def __init__(
-        self, orchestrator: AgentOrchestrator, client: Optional[AntigravityClient]
+        self,
+        orchestrator: AgentOrchestrator,
+        client: Optional[AntigravityClient],
+        fallback_provider: Optional[LLMProvider] = None,
     ) -> None:
         self.orchestrator = orchestrator
         self.client = client
+        self.fallback_provider = fallback_provider
         self._lock = asyncio.Lock()
 
     @property
@@ -132,8 +143,12 @@ class DeepThinker:
         return self._lock.locked()
 
     @property
+    def _api_provider(self) -> LLMProvider:
+        return self.fallback_provider or self.orchestrator.provider
+
+    @property
     def model_label(self) -> str:
-        return self.client.model if self.client else self.orchestrator.provider.model_name
+        return self.client.model if self.client else self._api_provider.model_name
 
     async def _conversation(self, session_id: str) -> str:
         messages = await get_recent_messages(
@@ -155,7 +170,7 @@ class DeepThinker:
         return self.orchestrator.redact(text[:PROFILE_CHARS]) or "(sin perfil)"
 
     async def _gather(self, question: str, conversation: str, tone: str) -> List[ToolResult]:
-        """Resultados de las lecturas de Alfred (Flash-Lite), tal cual y ya enmascarados.
+        """Resultados de las lecturas de Alfred (temperature=0.0), tal cual y ya enmascarados.
 
         No se pide un resumen: el modelo pequeño pierde detalles y puede cerrar sin devolver
         nada aunque haya leído justo lo que hacía falta.
@@ -165,6 +180,7 @@ class DeepThinker:
             tone=tone,
             title=GATHER_TASK,
             include_tools=DEEP_GATHER_TOOLS,
+            temperature=0.0,
         )
         # Los correos se leen completos aquí: la herramienta corta a 8.000 caracteres y
         # Flash-Lite a menudo se queda en el listado de gmail_search
@@ -224,12 +240,20 @@ class DeepThinker:
                 except (AntigravityError, OSError) as err:
                     logger.warning("Antigravity no disponible (%s); respondo con la API.", err)
             if result is None:
-                text = await self.orchestrator.run_background_task(
-                    prompt, tone=tone, title=FALLBACK_TASK, include_tools=frozenset()
+                api_provider = self._api_provider
+                fallback_res = await self.orchestrator.run_research(
+                    prompt,
+                    tone=tone,
+                    title=FALLBACK_TASK,
+                    include_tools=frozenset(),
+                    provider=api_provider,
+                    thinking_level="high",
                 )
-                if not text:
+                text = (fallback_res.text or "").strip()
+                if not text or SILENT_TOKEN in text:
                     raise RuntimeError("El modelo de respaldo no devolvió respuesta.")
-                result = DeepThinkResult(text, "api", self.orchestrator.provider.model_name, 0.0)
+                actual_model = fallback_res.model_name or api_provider.model_name
+                result = DeepThinkResult(text, "api", actual_model, 0.0)
             result.seconds = time.monotonic() - started
 
             await self.orchestrator.record_exchange(
