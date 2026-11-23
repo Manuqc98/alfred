@@ -64,6 +64,7 @@ FIN_UPDATE_CALLBACK = "fin_update"
 MEM_UNDO_PREFIX = "mem_undo:"
 # Más largo que esto, el texto previo a una confirmación se envía aparte (límite de 4096)
 MAX_APPROVAL_INTRO_CHARS = 2000
+MAX_REPLY_CONTEXT_CHARS = 4000
 _URL_ONLY = re.compile(r"^\s*(https?://\S+)\s*$")
 
 LINK_PROMPT = (
@@ -301,6 +302,131 @@ def _user_tz(context: ContextTypes.DEFAULT_TYPE) -> ZoneInfo:
     return ZoneInfo(context.bot_data.get("timezone", "Europe/Madrid"))
 
 
+def _safe_redact(text: str, orchestrator: Any) -> str:
+    """Enmascara datos sensibles si el orquestador está disponible y devuelve texto real."""
+    if orchestrator and hasattr(orchestrator, "redact"):
+        redacted = orchestrator.redact(text)
+        if isinstance(redacted, str):
+            return redacted
+    return text
+
+
+def _has_reply_context(msg: Optional[Message]) -> bool:
+    """Comprueba si el mensaje de Telegram responde a otro mensaje con texto, cita o adjunto."""
+    if msg is None:
+        return False
+    raw_quote = getattr(getattr(msg, "quote", None), "text", None)
+    if isinstance(raw_quote, str) and raw_quote.strip():
+        return True
+    replied = getattr(msg, "reply_to_message", None)
+    if replied is None:
+        return False
+    for attr in ("text", "caption"):
+        val = getattr(replied, attr, None)
+        if isinstance(val, str) and val.strip():
+            return True
+    replied_photo = getattr(replied, "photo", None)
+    if isinstance(replied_photo, (list, tuple)) and len(replied_photo) > 0:
+        return True
+    doc_name = getattr(getattr(replied, "document", None), "file_name", None)
+    if isinstance(doc_name, str) and doc_name.strip():
+        return True
+    for attr in ("voice", "audio"):
+        if isinstance(getattr(getattr(replied, attr, None), "file_id", None), str):
+            return True
+    return False
+
+
+async def _extract_reply_context(
+    msg: Optional[Message],
+    tz: ZoneInfo,
+    orchestrator: Any = None,
+    *,
+    download_media: bool = True,
+) -> Tuple[str, List[Attachment]]:
+    """Recupera el texto, cita parcial y/o foto del mensaje de Telegram al que responde el usuario."""
+    if msg is None:
+        return "", []
+
+    replied = getattr(msg, "reply_to_message", None)
+    raw_quote = getattr(getattr(msg, "quote", None), "text", None)
+    quote_text = raw_quote.strip() if isinstance(raw_quote, str) and raw_quote.strip() else ""
+
+    body = ""
+    media_tag = ""
+    extra_attachments: List[Attachment] = []
+    header = "[↩️ En respuesta a un mensaje citado]"
+
+    if replied is not None:
+        raw_text = getattr(replied, "text", None)
+        raw_caption = getattr(replied, "caption", None)
+        if isinstance(raw_text, str) and raw_text.strip():
+            body = raw_text.strip()
+        elif isinstance(raw_caption, str) and raw_caption.strip():
+            body = raw_caption.strip()
+
+        replied_photo = getattr(replied, "photo", None)
+        if isinstance(replied_photo, (list, tuple)) and len(replied_photo) > 0:
+            media_tag = "[📷 Imagen adjunta en el mensaje citado]"
+            if download_media:
+                try:
+                    telegram_file = await replied_photo[-1].get_file()
+                    data = bytes(await telegram_file.download_as_bytearray())
+                    extra_attachments.append(Attachment(mime_type="image/jpeg", data=data))
+                except Exception as exc:
+                    logger.warning("No se pudo descargar la foto del mensaje citado: %s", exc)
+        else:
+            doc_name = getattr(getattr(replied, "document", None), "file_name", None)
+            if isinstance(doc_name, str) and doc_name.strip():
+                media_tag = f"[📄 Documento citado: {doc_name.strip()}]"
+            elif isinstance(
+                getattr(getattr(replied, "voice", None), "file_id", None), str
+            ) or isinstance(getattr(getattr(replied, "audio", None), "file_id", None), str):
+                media_tag = "[🎤 Nota de voz citada]"
+
+        from_user = getattr(replied, "from_user", None)
+        is_bot = getattr(from_user, "is_bot", None)
+        author = "Alfred" if is_bot is True else ("Usuario" if is_bot is False else None)
+
+        raw_date = getattr(replied, "date", None)
+        when_str = ""
+        if isinstance(raw_date, datetime):
+            local_dt = (
+                raw_date if raw_date.tzinfo else raw_date.replace(tzinfo=timezone.utc)
+            ).astimezone(tz)
+            when_str = f" ({local_dt:%Y-%m-%d %H:%M})"
+
+        if author:
+            header = f"[↩️ En respuesta al mensaje de {author}{when_str}]"
+        elif when_str:
+            header = f"[↩️ En respuesta a un mensaje citado{when_str}]"
+
+    if not body and not quote_text and not media_tag:
+        return "", []
+
+    body_clean = (
+        _truncate_output(_safe_redact(body, orchestrator), MAX_REPLY_CONTEXT_CHARS) if body else ""
+    )
+    quote_clean = (
+        _truncate_output(_safe_redact(quote_text, orchestrator), MAX_REPLY_CONTEXT_CHARS)
+        if quote_text
+        else ""
+    )
+
+    parts: List[str] = []
+    if media_tag:
+        parts.append(media_tag)
+    if quote_clean and body_clean and quote_clean != body_clean:
+        parts.append(f"Fragmento citado: «{quote_clean}»\n\nMensaje completo:\n{body_clean}")
+    elif quote_clean:
+        parts.append(quote_clean)
+    elif body_clean:
+        parts.append(body_clean)
+
+    prefix = f"{header}\n" + "\n".join(parts) + "\n[/↩️]"
+    return prefix, extra_attachments
+
+
 async def _run_agent_turn(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -319,22 +445,31 @@ async def _run_agent_turn(
         )
         return
 
+    tz = _user_tz(context)
+    reply_prefix, reply_attachments = await _extract_reply_context(
+        msg, tz, orchestrator=orchestrator
+    )
+    enriched_text = f"{reply_prefix}\n\n{text}" if reply_prefix else text
+    merged_attachments: Optional[List[Attachment]] = (
+        [*reply_attachments, *(attachments or [])] if (reply_attachments or attachments) else None
+    )
+
     await _react(msg, "👀")
     progress = ProgressReporter(msg)
     try:
         async with keep_typing(context.bot, update.effective_chat.id):
             result = await orchestrator.process_user_message(
-                text=text,
+                text=enriched_text,
                 session_id=str(update.effective_user.id),
                 tone=context.bot_data.get("alfred_tone"),
-                attachments=attachments,
+                attachments=merged_attachments,
                 progress=progress,
             )
         await progress.clear()
-        await _deliver_result(update, result, tz=_user_tz(context))
+        await _deliver_result(update, result, tz=tz)
     except Exception as e:
         await progress.clear()
-        friendly = describe_llm_error(e, _user_tz(context))
+        friendly = describe_llm_error(e, tz)
         if friendly:
             logger.error("Error del LLM al procesar mensaje: %s", e)
             await msg.reply_text(friendly)
@@ -523,6 +658,18 @@ async def think_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not thinker:
         await msg.reply_text("❌ El modo /pensar no está activo.")
         return
+    reply_prefix, _ = await _extract_reply_context(
+        msg,
+        _user_tz(context),
+        orchestrator=context.bot_data.get("orchestrator"),
+        download_media=False,
+    )
+    if reply_prefix:
+        question = (
+            f"{reply_prefix}\n\n{question}"
+            if question
+            else f"{reply_prefix}\n\nAnaliza en detalle este mensaje."
+        )
     if not question:
         await msg.reply_text(
             "🧠 Uso: <code>/pensar pregunta</code>\n"
@@ -1183,7 +1330,7 @@ async def text_message_handler(
         return
 
     url_match = _URL_ONLY.match(text)
-    if url_match:
+    if url_match and not _has_reply_context(update.message):
         note = context.bot_data.get("read_later_note", "03_Resources/Leer_despues.md")
         text = LINK_PROMPT.format(url=url_match.group(1), note=note)
 

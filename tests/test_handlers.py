@@ -925,3 +925,127 @@ async def test_memory_undo_button_delivered_and_restores_previous_content(tmp_pa
     await callback_query_handler(cb_update, context)
     second_edit = cb_update.callback_query.edit_message_text.await_args
     assert "ya expiró o ya fue deshecho" in second_edit.args[0]
+
+
+@pytest.mark.asyncio
+async def test_reply_to_message_injects_quoted_context_and_redacts():
+    from types import SimpleNamespace
+
+    from alfred.agent.loop import ProcessResult
+    from alfred.gateway.handlers import text_message_handler
+    from alfred.security.redaction import redact_sensitive_data
+
+    replied = SimpleNamespace(
+        text="🌅 Morning Briefing\n• Renovar seguro (IBAN ES9121000418450200051332)",
+        caption=None,
+        photo=None,
+        document=None,
+        voice=None,
+        audio=None,
+        from_user=SimpleNamespace(is_bot=True),
+        date=datetime(2026, 11, 23, 7, 0, tzinfo=timezone.utc),
+    )
+    update = _text_update("Pásalo a mañana por la tarde")
+    update.message.reply_to_message = replied
+    update.message.quote = SimpleNamespace(text="Renovar seguro")
+
+    orchestrator = MagicMock()
+    orchestrator.redact = redact_sensitive_data
+    orchestrator.process_user_message = AsyncMock(return_value=ProcessResult(text="Hecho."))
+
+    context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()
+    context.bot_data = {"orchestrator": orchestrator, "timezone": "Europe/Madrid"}
+
+    await text_message_handler(update, context)
+
+    sent_text = orchestrator.process_user_message.await_args.kwargs["text"]
+    assert "[↩️ En respuesta al mensaje de Alfred (2026-11-23 08:00)]" in sent_text
+    assert "Fragmento citado: «Renovar seguro»" in sent_text
+    assert "🌅 Morning Briefing" in sent_text
+    assert "ES9121000418450200051332" not in sent_text
+    assert sent_text.endswith("Pásalo a mañana por la tarde")
+    assert orchestrator.process_user_message.await_args.kwargs["attachments"] is None
+
+
+@pytest.mark.asyncio
+async def test_reply_to_photo_attaches_quoted_image_and_bare_url_reply_skips_read_later():
+    from types import SimpleNamespace
+
+    from alfred.agent.loop import ProcessResult
+    from alfred.gateway.handlers import text_message_handler
+
+    fake_file = MagicMock()
+    fake_file.download_as_bytearray = AsyncMock(return_value=bytearray(b"jpeg-bytes"))
+    fake_photo = MagicMock()
+    fake_photo.get_file = AsyncMock(return_value=fake_file)
+
+    replied = SimpleNamespace(
+        text=None,
+        caption="Ticket de compra",
+        photo=[fake_photo],
+        document=None,
+        voice=None,
+        audio=None,
+        from_user=SimpleNamespace(is_bot=False),
+        date=datetime(2026, 11, 23, 10, 30, tzinfo=timezone.utc),
+    )
+    update = _text_update("https://ejemplo.com/factura")
+    update.message.reply_to_message = replied
+    update.message.quote = None
+
+    orchestrator = MagicMock()
+    orchestrator.process_user_message = AsyncMock(return_value=ProcessResult(text="Revisado."))
+    context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()
+    context.bot_data = {"orchestrator": orchestrator, "timezone": "Europe/Madrid"}
+
+    await text_message_handler(update, context)
+
+    kwargs = orchestrator.process_user_message.await_args.kwargs
+    assert "[↩️ En respuesta al mensaje de Usuario (2026-11-23 11:30)]" in kwargs["text"]
+    assert "[📷 Imagen adjunta en el mensaje citado]" in kwargs["text"]
+    assert "Ticket de compra" in kwargs["text"]
+    # Al responder a un mensaje con una URL, no debe secuestrarla como «Leer después»
+    assert "Enlace compartido para leer después" not in kwargs["text"]
+    assert kwargs["text"].endswith("https://ejemplo.com/factura")
+    assert len(kwargs["attachments"]) == 1
+    assert kwargs["attachments"][0].data == b"jpeg-bytes"
+
+
+@pytest.mark.asyncio
+async def test_think_command_includes_replied_message_even_without_args():
+    from types import SimpleNamespace
+
+    from alfred.gateway.handlers import think_command
+
+    replied = SimpleNamespace(
+        text="Propuesta de compra de vivienda con tipo fijo al 2,8 %.",
+        caption=None,
+        photo=None,
+        document=None,
+        voice=None,
+        audio=None,
+        from_user=SimpleNamespace(is_bot=False),
+        date=datetime(2026, 11, 23, 11, 0, tzinfo=timezone.utc),
+    )
+    captured = []
+
+    def capture_task(coro, update=None):
+        captured.append(coro)
+        coro.close()
+
+    thinker = MagicMock(busy=False, model_label="gemini-4-argon-high")
+    update = _text_update("/pensar")
+    update.message.reply_to_message = replied
+    update.message.quote = None
+    context = MagicMock()
+    context.args = []
+    context.bot_data = {"deep_thinker": thinker, "timezone": "Europe/Madrid"}
+    context.application.create_task = MagicMock(side_effect=capture_task)
+
+    await think_command(update, context)
+
+    # Se lanzó la tarea en segundo plano pese a no llevar argumentos extra
+    context.application.create_task.assert_called_once()
+    assert "Pensando a fondo" in update.message.reply_text.await_args.args[0]

@@ -36,6 +36,7 @@ Puedes hablarle a Alfred en lenguaje natural en cualquier momento:
 - *"Acuérdate de que los viernes trabajo en remoto"* → memoria a largo plazo (`memory_add`, pie "📌 Anotado" + botón inline `[↩️ Deshacer cambio en memoria]` durante 30 min). Si la frase intenta anotar un automatismo periódico en `MEMORY.md`, Alfred pide confirmación explícita avisando de que solo guarda texto.
 - *"¿Qué te dije la semana pasada sobre el pasaporte?"* → `conversation_search`.
 - *"¿Tengo algún correo del banco esta semana?"* → `gmail_search` (Gmail en solo lectura: no envía ni modifica correo).
+- **Responder a un mensaje del chat (Reply / cita parcial):** si usas «Responder» en Telegram sobre cualquier mensaje anterior (de Alfred, tuyo, un aviso antiguo o una foto), Alfred recupera el texto citado (y el fragmento resaltado o la imagen adjunta, si aplica) y lo antepone al contexto del turno (también con `/pensar`).
 
 Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…" y muestra un mensaje de estado que se va editando con las herramientas en curso ("🔎 Consultando el vault…", "📅 Consultando el calendario…", "🌐 Leyendo la página web…"); se borra al llegar la respuesta.
 
