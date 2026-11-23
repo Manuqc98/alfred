@@ -12,6 +12,7 @@ from alfred.agent.deep_think import DeepThinker
 from alfred.agent.loop import AgentOrchestrator
 from alfred.config import get_settings
 from alfred.gateway.bot import create_bot_application
+from alfred.gateway.handlers import shutdown_exit_code
 from alfred.gym.planner import GymPlanner
 from alfred.llm.antigravity import AntigravityClient, find_agy
 from alfred.llm.factory import get_light_llm_provider, get_llm_provider
@@ -187,7 +188,13 @@ def main() -> None:
 
     logger.info("Bot en escucha activa por Long Polling. Esperando mensajes...")
     # B5: Procesar actualizaciones pendientes recientes (los mensajes viejos >10m se descartan en auth_guard)
-    application.run_polling(drop_pending_updates=False)
+    try:
+        application.run_polling(drop_pending_updates=False)
+    finally:
+        # /shutdown sale con su propio código para que systemd no lo relance (ADR-026)
+        code = shutdown_exit_code(application.bot_data)
+        if code is not None:
+            raise SystemExit(code)
 
 
 if __name__ == "__main__":

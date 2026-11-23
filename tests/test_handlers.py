@@ -1,5 +1,6 @@
 """Tests para los handlers de comandos básicos."""
 
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
@@ -243,6 +244,29 @@ async def test_shutdown_command_and_cancel():
     cb_update.callback_query.edit_message_text.assert_called_once()
     args, _ = cb_update.callback_query.edit_message_text.call_args
     assert "Apagado cancelado" in args[0]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_confirm_exits_with_its_own_code(monkeypatch):
+    """/shutdown sale con SHUTDOWN_EXIT_CODE para que systemd no lo relance; un cierre de
+    earlyoom o un fallo sale con otro código y sí se relanza (ADR-026)."""
+    from alfred.gateway import handlers
+
+    exit_mock = AsyncMock()
+    monkeypatch.setattr(handlers, "_graceful_exit", exit_mock)  # sin SIGINT real en el test
+    context = MagicMock()
+    context.application.bot_data = {}
+    update = MagicMock()
+    update.callback_query.data = "sys_shutdown:confirm"
+    update.callback_query.answer = AsyncMock()
+    update.callback_query.edit_message_text = AsyncMock()
+
+    assert handlers.shutdown_exit_code(context.application.bot_data) is None
+    await handlers.callback_query_handler(update, context)
+    await asyncio.sleep(0)
+
+    assert handlers.shutdown_exit_code(context.application.bot_data) == 3
+    exit_mock.assert_awaited_once_with(context.application)
 
 
 @pytest.mark.asyncio

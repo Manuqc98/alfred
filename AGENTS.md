@@ -318,7 +318,7 @@ alfred.db                # Base de datos en uso (gitignored)
 
 | Elemento | Dónde | Notas |
 |---|---|---|
-| Servicio | `~/.config/systemd/user/alfred.service` | `ExecStart=.venv/bin/alfred`, `EnvironmentFile=.env`, `Restart=on-failure`, `PrivateTmp=yes`, linger activado |
+| Servicio | `~/.config/systemd/user/alfred.service` | `ExecStart=.venv/bin/alfred`, `EnvironmentFile=.env`, `Restart=always` con `RestartPreventExitStatus=3` (ADR-026), `PrivateTmp=yes`, linger activado |
 | Configuración | `.env` en la raíz (gitignored, `0600`) | Todas las variables de la plantilla `.env.example`, con los valores reales (ver §5) |
 | Base de datos | `alfred.db` | Tablas `messages`, `messages_fts`, `kv_state`, `scheduled_jobs` y `llm_usage`. La CLI `sqlite3` no está instalada: inspecciona con `uv run python -c "import sqlite3; …"` |
 | Vault | `VAULT_PATH` (`~/SegundoCerebro`) | Memoria de Alfred en `02_Areas/Alfred/{USER,MEMORY,HEARTBEAT,VENCIMIENTOS}.md`, editable por el usuario |
@@ -343,7 +343,7 @@ El script abre un servidor local en `:8080` y una URL de consentimiento. **El ag
 **Control desde Telegram**:
 - `/sleep`: descarga Whisper de memoria y omite las tareas de sistema (también la revisión de Hevy y su borrado de rutinas) y el heartbeat. Los recordatorios se entregan igualmente, y cualquier mensaje del usuario lo despierta.
 - `/wake`: lo reactiva.
-- `/shutdown`: con doble confirmación, para el proceso. `SuccessExitStatus` evita que systemd lo relance.
+- `/shutdown`: con doble confirmación, para el proceso con el código 3, que la unidad declara en `RestartPreventExitStatus`: systemd no lo relanza. Cualquier otro cierre (un fallo, earlyoom por falta de memoria) sí se relanza (ADR-026).
 
 ---
 

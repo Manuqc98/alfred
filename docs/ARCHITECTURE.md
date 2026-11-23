@@ -171,5 +171,5 @@ graph TD
 
 - **Unidad de servicio:** `~/.config/systemd/user/alfred.service` (ver [`OPERATIONS.md`](OPERATIONS.md)).
 - **Persistencia sin sesión activa:** `loginctl enable-linger $USER`.
-- **Reinicio ante fallos:** `Restart=on-failure`, `RestartSec=5s`.
+- **Reinicio:** `Restart=always`, `RestartSec=10`, salvo tras `/shutdown`, que sale con el código 3 (`RestartPreventExitStatus=3`, ADR-026).
 - **Logs:** `journalctl --user -u alfred -f`.

@@ -9,7 +9,7 @@ Este documento describe la operación, monitorización, arranque, parada y soluc
 Alfred se ejecuta como un **servicio de usuario de systemd** (`systemd --user`). Esto significa:
 - No requiere privilegios de `root` ni `sudo`.
 - Se inicia automáticamente al iniciar la sesión gráfica/usuario del sistema (`WantedBy=default.target`).
-- Gestiona automáticamente reinicios ante caídas no controladas (`Restart=on-failure`).
+- Se relanza solo tras cualquier cierre, también si earlyoom lo para por falta de memoria (`Restart=always`, `RestartSec=10`), salvo tras `/shutdown`, que sale con el código 3 (`RestartPreventExitStatus=3`, `SuccessExitStatus=3`; ADR-026). `systemctl --user stop alfred` tampoco se relanza.
 - Aplica aislamiento básico (`UMask=0077`, `NoNewPrivileges=yes`, `PrivateTmp=yes`).
 
 ---
@@ -55,7 +55,7 @@ Alfred permite el control total de su ciclo de vida directamente desde el chat p
 ### `/shutdown` — Apagado Total del Proceso
 - Solicita confirmación en dos pasos mediante un teclado interactivo en Telegram.
 - Tras la confirmación, cierra ordenadamente las sesiones MCP, la conexión con SQLite y finaliza el proceso de sistema (`SIGINT`).
-- Gracias a la configuración `SuccessExitStatus=1 130 143` en la unidad systemd, systemd interpreta este apagado como voluntario y **no** relanza el proceso en bucle.
+- Sale con el código 3 (`SHUTDOWN_EXIT_CODE`): la unidad lo declara en `RestartPreventExitStatus=3`, así que systemd **no** lo relanza. Cualquier otro cierre sí se relanza (ADR-026).
 
 ---
 
@@ -207,3 +207,14 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
 - **Qué creó en cada semana**: `uv run python -c "import sqlite3; print(sqlite3.connect('alfred.db').execute(\"SELECT key, value FROM kv_state WHERE key LIKE 'gym_plan:%'\").fetchall())"`.
 - **Coste**: en `/consumo`, tarea «Planificación de gimnasio» (unos 0,3–0,6 $ por plan con Argon).
 - **Notas que lee**: `GYM_PLANNER_NOTES` en `.env` (rutas del vault separadas por comas; `nota.md#Título` lee solo esa sección), más las dos últimas `Planificacion_Semana_…` de `GYM_PLAN_DIR`. Cambiarlas exige reiniciar Alfred.
+
+### Q. Alfred o el termo se paran por falta de memoria (earlyoom)
+- **Síntoma**: `journalctl --since "1 hour ago" | grep earlyoom` muestra `sending SIGTERM to process … "alfred"` o `"wiz-termo-pvpc"`. El termo deja el enchufe encendido al parar («Termo encendido por seguridad»).
+- **Desde el 23/11/2026** los dos se relanzan solos (Alfred a los 10 s, el termo a los 30 s; ADR-026). Si no vuelven, `systemctl --user status alfred wiz-termo-pvpc`.
+- **Que earlyoom no los elija** (lo ejecuta el usuario, necesita sudo):
+  ```bash
+  sudo sed -i 's/^EARLYOOM_ARGS=.*/EARLYOOM_ARGS="-r 3600 --avoid (^|\/)(alfred|wiz-termo-pvpc)$ --prefer (^|\/)(java)$"/' /etc/default/earlyoom
+  sudo systemctl restart earlyoom
+  ```
+- Las compilaciones de Android con Gradle son lo que más memoria usa: `./gradlew --stop` al acabar libera su demonio.
+

@@ -69,7 +69,7 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
 
 ## ADR-007: Control de Salida Limpia en Systemd (`SuccessExitStatus`)
 
-- **Estado**: Aceptado.
+- **Estado**: Sustituido por ADR-026.
 - **Contexto**: Al invocar `/shutdown` desde Telegram, el bot emite una señal `SIGINT` para detener el bucle de eventos. Por defecto, las salidas por interrupción retornan códigos `1` o `130`, lo cual provocaba que systemd (con `Restart=on-failure`) relanzara el servicio creyendo que era una caída inesperada.
 - **Decisión**: Declarar `SuccessExitStatus=1 130 143` en `alfred.service`.
 - **Consecuencias**: El bot se apaga limpiamente al pedirlo desde Telegram y permanece detenido hasta que el usuario decida iniciarlo nuevamente.
@@ -455,3 +455,23 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Controlar el termo por `/termo` cuesta 0 tokens, responde al instante y mantiene intactas las salvaguardas contra apagados indefinidos.
   - `USER.md` y `MEMORY.md` quedan protegidos en dos capas: freno previo contra falsos automatismos y reversión exacta en 1 toque para cualquier edición automática.
 
+---
+
+## ADR-026: Relanzar Alfred y el Termo tras Cualquier Cierre, salvo `/shutdown`
+
+- **Estado**: Aceptado. Sustituye a ADR-007.
+- **Contexto**:
+  - El 23/11/2026, durante una compilación de Android de otro proyecto (unos 2,4 GB de Gradle y Kotlin), el portátil se quedó sin RAM ni swap. earlyoom envió SIGTERM a 60 procesos, entre ellos Alfred (23:17) y el demonio del termo (23:21).
+  - Los dos se cerraron de forma ordenada con código 0, y con `Restart=on-failure` systemd no los relanzó. Alfred, además, contaba 143 (SIGTERM) como salida correcta por ADR-007.
+  - El demonio del termo deja el enchufe encendido por seguridad al parar: el termo se quedó encendido sin control hasta que se arrancó a mano.
+- **Decisión**:
+  - `alfred.service`: `Restart=always`, `RestartPreventExitStatus=3` y `SuccessExitStatus=3`. `/shutdown` marca `shutdown_requested` en `bot_data` y `main` sale con el código 3 (`SHUTDOWN_EXIT_CODE`) al terminar el sondeo: es el único cierre que systemd no relanza, además de `systemctl --user stop`.
+  - `wiz-termo-pvpc.service` (en su repo, enlazada desde `~/.config/systemd/user`): `Restart=always`. No tiene `/shutdown`.
+  - Recomendación al usuario, fuera del repo porque necesita sudo: que earlyoom evite estos dos procesos (`--avoid`) y prefiera Java (`--prefer`).
+- **Alternativas descartadas**:
+  - Distinguir el cierre por la señal: Alfred atiende SIGTERM y SIGINT igual y sale con 0, así que systemd no ve la diferencia.
+  - `Restart=on-abnormal` o `on-failure` con más códigos: un cierre ordenado de earlyoom seguiría sin relanzarse.
+- **Consecuencias**:
+  - Tras un cierre por falta de memoria, Alfred vuelve en 10 s y el termo en 30 s, y el demonio retoma su plan.
+  - Si la memoria sigue agotada, earlyoom puede volver a cerrarlos; por eso conviene `--avoid`.
+  - La configuración de la unidad de Alfred vive fuera del repo: está documentada en `OPERATIONS.md` §1.

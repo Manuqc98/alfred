@@ -1064,6 +1064,23 @@ async def wake_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.message.reply_text(wake_text, parse_mode=ParseMode.HTML)
 
 
+# Código de salida de /shutdown: la unidad systemd lo declara en RestartPreventExitStatus
+SHUTDOWN_EXIT_CODE = 3
+SHUTDOWN_REQUESTED = "shutdown_requested"
+
+
+def shutdown_exit_code(bot_data: Dict[str, Any]) -> Optional[int]:
+    """El código con el que debe salir el proceso si el usuario pidió /shutdown."""
+    return SHUTDOWN_EXIT_CODE if bot_data.get(SHUTDOWN_REQUESTED) else None
+
+
+async def _graceful_exit(application: Any) -> None:
+    await asyncio.sleep(1.0)
+    logger.info("Apagado ordenado solicitado por el usuario desde Telegram.")
+    application.stop_running()
+    os.kill(os.getpid(), signal.SIGINT)
+
+
 async def shutdown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Comando /shutdown: Solicita confirmación para detener por completo el proceso de Alfred en el PC."""
     if not update.message:
@@ -1660,13 +1677,10 @@ async def callback_query_handler(
             parse_mode=ParseMode.HTML,
         )
 
-        async def _graceful_exit():
-            await asyncio.sleep(1.0)
-            logger.info("Apagado ordenado solicitado por el usuario desde Telegram.")
-            context.application.stop_running()
-            os.kill(os.getpid(), signal.SIGINT)
-
-        asyncio.create_task(_graceful_exit())
+        # Con su propio código de salida: systemd relanza a Alfred tras cualquier otro cierre
+        # (earlyoom, un fallo), pero no tras este (ADR-026)
+        context.application.bot_data[SHUTDOWN_REQUESTED] = True
+        asyncio.create_task(_graceful_exit(context.application))
         return
 
     # 3. Patrimonio: importar los extractos recibidos con #extracto
