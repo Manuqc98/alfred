@@ -105,7 +105,7 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
 - **Cuota de Antigravity agotada**: se renueva cada 5 horas hasta el límite semanal de tu plan, y es la misma que usas en el IDE.
 
 ### H. Ajustar el vigilante del PC
-- Qué vigila está en `config/pc_watch.yaml`, que se relee en cada revisión: los cambios se aplican sin reiniciar.
+- Qué vigila está en `config/pc_watch.yaml`, que se relee en cada revisión: los cambios se aplican sin reiniciar. Es local y no se versiona, porque lleva rutas y discos reales; se crea desde la plantilla con `cp config/pc_watch.example.yaml config/pc_watch.yaml`. Sin él, no se vigila nada.
 - Para silenciar una regla, quítala del fichero o añade el servicio a `systemd.ignore`. Si tenía una incidencia activa, en la siguiente revisión llega su «✅ Resuelto».
 - Fuera de temporada, la regla del informe SM1 avisa una vez: quítala hasta que vuelvan los informes.
 - `PC_WATCH_INTERVAL_MINUTES=0` en `.env` lo desactiva (requiere reinicio). El estado está en `kv_state` (`pc_watch_state`).
@@ -138,7 +138,7 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
   ```bash
   sudo ufw default deny incoming
   sudo ufw default allow outgoing
-  sudo ufw allow from <subred de casa, p. ej. 192.168.1.0/24> to any port 8790 proto tcp
+  sudo ufw allow from <subred de casa, p. ej. 192.168.50.0/24> to any port 8790 proto tcp
   sudo ufw allow proto udp from <subred de casa> port 38899 to any
   sudo ufw enable
   ```

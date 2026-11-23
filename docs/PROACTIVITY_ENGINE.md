@@ -220,7 +220,7 @@ Fechas que no se pueden pasar (seguros, impuestos, renovaciones) viven en `VENCI
 
 ## 12. Vigilante del PC (`config/pc_watch.yaml`)
 
-Comprueba **sin LLM** el estado del portátil (`system/pc_watch.py`). Qué se vigila se declara en `config/pc_watch.yaml`, que se relee en cada revisión: los cambios se aplican sin reiniciar. Todos los bloques son opcionales y sin el fichero no se vigila nada.
+Comprueba **sin LLM** el estado del portátil (`system/pc_watch.py`). Qué se vigila se declara en `config/pc_watch.yaml` (local, sin versionar; plantilla en `config/pc_watch.example.yaml`), que se relee en cada revisión: los cambios se aplican sin reiniciar. Todos los bloques son opcionales y sin el fichero no se vigila nada.
 
 | Bloque | Qué detecta |
 |---|---|

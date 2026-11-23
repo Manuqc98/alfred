@@ -107,7 +107,8 @@ config/
 ├── permissions.yaml     # Nivel de permiso de CADA herramienta (MCP e internas)
 ├── mcp_servers.json     # Servidores MCP; ${VAR} se resuelve desde Settings/entorno
 ├── capture_routes.yaml  # Hashtag → nota de destino para las capturas (#idea, #gasto, #leer)
-└── pc_watch.yaml        # Qué comprueba el vigilante del PC (se relee en cada revisión)
+├── pc_watch.example.yaml # Plantilla del vigilante del PC
+└── pc_watch.yaml        # Qué comprueba el vigilante del PC: local, sin versionar (rutas y discos reales)
 
 android/                 # App «Alfred Salud» (Kotlin, ADR-019): lee Health Connect y envía a Alfred
 ├── app/src/main/java/app/alfred/salud/  # Contract (v1), HealthReader, Uploader, Sync, SyncWorker, MainActivity
@@ -374,7 +375,7 @@ Si añades o renombras un documento, actualiza `docs/index.md` y este fichero.
 - Autor: la identidad git del usuario. **Sin trailers `Co-Authored-By` de asistentes de IA.**
 - Se trabaja en `develop`. Cuando los cambios están probados, se abre un PR a `main`, que guarda la última versión estable. Commit y push solo cuando el usuario lo pida.
 - Antes de commitear: la verificación completa de §1 en verde y la documentación sincronizada.
-- Nunca se versionan `.env`, `*.db`, tokens, credenciales ni `bin/` (todo cubierto por `.gitignore`).
+- Nunca se versionan `.env`, `*.db`, tokens, credenciales, `bin/`, `config/pc_watch.yaml`, `android/local-secrets.properties`, el keystore ni los APK (todo cubierto por `.gitignore`). Los tests y la documentación usan valores de ejemplo distintos de los reales: redes `192.168.50.x`, IDs y coordenadas inventados, y nada del perfil del usuario (empresas, gimnasio, lugares, personas).
 
 ---
 

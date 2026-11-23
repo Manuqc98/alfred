@@ -77,3 +77,10 @@ android/local.properties
 android/local-secrets.properties
 *.jks
 *.keystore
+
+# Configuración local del vigilante del PC (rutas y discos reales). Plantilla: config/pc_watch.example.yaml
+config/pc_watch.yaml
+
+# Paquetes de la app Android (firmados con la clave local)
+*.apk
+*.aab
