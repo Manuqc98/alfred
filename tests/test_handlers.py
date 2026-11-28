@@ -250,10 +250,10 @@ async def test_shutdown_command_and_cancel():
 async def test_shutdown_confirm_exits_with_its_own_code(monkeypatch):
     """/shutdown sale con SHUTDOWN_EXIT_CODE para que systemd no lo relance; un cierre de
     earlyoom o un fallo sale con otro código y sí se relanza (ADR-026)."""
-    from alfred.gateway import handlers
+    from alfred.gateway import callbacks, handlers
 
     exit_mock = AsyncMock()
-    monkeypatch.setattr(handlers, "_graceful_exit", exit_mock)  # sin SIGINT real en el test
+    monkeypatch.setattr(callbacks, "_graceful_exit", exit_mock)  # sin SIGINT real en el test
     context = MagicMock()
     context.application.bot_data = {}
     update = MagicMock()
@@ -817,8 +817,15 @@ async def test_termo_command_and_callbacks_work_without_llm():
             )
         raise AssertionError(f"Tool inesperada: {name}")
 
+    from alfred.mcp.client import parse_mcp_json
+
     mcp = MagicMock()
     mcp.call_tool = AsyncMock(side_effect=fake_call_tool)
+
+    async def _call_json(name, args=None):
+        return parse_mcp_json(name, await mcp.call_tool(name, dict(args or {})))
+
+    mcp.call_json = AsyncMock(side_effect=_call_json)
     orchestrator = MagicMock()
     orchestrator.record_exchange = AsyncMock()
     orchestrator.process_user_message = AsyncMock()

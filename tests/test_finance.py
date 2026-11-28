@@ -82,8 +82,15 @@ def test_format_ibkr_report_flags_a_failed_sync(flex_file):
 
 
 def _mcp(responses):
+    from alfred.mcp.client import parse_mcp_json
+
     mcp = MagicMock()
     mcp.call_tool = AsyncMock(side_effect=lambda name, args: responses[name])
+
+    async def _call_json(name, args=None):
+        return parse_mcp_json(name, await mcp.call_tool(name, dict(args or {})))
+
+    mcp.call_json = AsyncMock(side_effect=_call_json)
     return mcp
 
 
@@ -215,9 +222,9 @@ async def test_document_with_extract_tag_is_saved_without_llm(tmp_path):
 
 
 async def test_finance_update_button_runs_the_update(monkeypatch):
-    from alfred.gateway import handlers
+    from alfred.gateway import callbacks, handlers
 
-    monkeypatch.setattr(handlers, "update_wealth", AsyncMock(return_value="💶 listo"))
+    monkeypatch.setattr(callbacks, "update_wealth", AsyncMock(return_value="💶 listo"))
     update = MagicMock()
     query = update.callback_query
     query.data = handlers.FIN_UPDATE_CALLBACK
