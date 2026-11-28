@@ -46,6 +46,10 @@ ENV/
 *.db-shm
 *.db-wal
 *.sqlite
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+.agents/memory.sqlite3
 alfred.db*
 *.log
 *.pid

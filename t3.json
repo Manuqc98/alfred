@@ -1,0 +1,19 @@
+{
+  "defaultThreadEnvMode": "worktree",
+  "scripts": [
+    {
+      "name": "Preparar worktree",
+      "command": "umask 077 && (cp \"$T3CODE_PROJECT_ROOT/.env\" . 2>/dev/null || true) && (cp \"$T3CODE_PROJECT_ROOT/config/pc_watch.yaml\" config/ 2>/dev/null || true)",
+      "runOnWorktreeCreate": true,
+      "async": false
+    },
+    {
+      "name": "Verificar (ruff + mypy + pytest)",
+      "command": "uv run ruff check && uv run ruff format --check && uv run mypy src/ && uv run pytest -q"
+    },
+    {
+      "name": "Validar kit",
+      "command": "python3 tools/check-repo.py"
+    }
+  ]
+}

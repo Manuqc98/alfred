@@ -1,0 +1,27 @@
+# Rutas sensibles de Alfred para la puerta de riesgo (tools/risk-gate.py).
+# Un patrón por línea; las líneas que empiezan por «#» son comentarios.
+
+# Permission Gate, configuración MCP y vigilante local del PC
+config/permissions.yaml
+config/mcp_servers.json
+config/pc_watch*.yaml
+
+# Capa de seguridad, redacción, aprobaciones y whitelist Zero-Trust
+src/alfred/security/*
+src/alfred/gateway/auth.py
+
+# Receptor HTTPS de datos del reloj (único puerto abierto) y su contrato estricto
+src/alfred/health/receiver.py
+src/alfred/health/schema.py
+
+# Fronteras de escritura en el vault, transporte MCP y aislamiento de agy
+src/alfred/vault/capture.py
+src/alfred/mcp/client.py
+src/alfred/llm/antigravity.py
+
+# Integraciones con claves en URL o datos financieros
+src/alfred/proactivity/sm1_odds.py
+src/alfred/finance/*
+
+# App Android (pinning TLS, firma y envío de datos de salud)
+android/*

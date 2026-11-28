@@ -46,7 +46,7 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 - Confirmación: reacción ✍ (y un mensaje con la ruta si se enrutó por hashtag).
 
 ### 2.3. Enlaces
-- Un mensaje que es **solo una URL** se abre con `web_browse`, se resume en 3 viñetas y se añade como `- [ ] [Título](url) — resumen` a `READ_LATER_NOTE`.
+- Un mensaje que es **solo una URL** se abre con `web_browse`, se resume en 3 viñetas y se añade como `- [ ] [Título](<url>) — resumen` a `READ_LATER_NOTE`.
 - `/leer` lista las casillas sin marcar de esa nota (márcalas en Obsidian al leerlas).
 
 ### 2.4. Fotos y Documentos
