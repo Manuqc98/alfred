@@ -500,3 +500,160 @@ async def test_execute_approved_termo_modo_skips_llm_on_success_and_falls_back_o
     reply_err = await orchestrator.execute_approved_action(action_err)
     assert reply_err == "Hace falta fecha 'hasta'."
     assert provider.generate.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_session_lock_serializes_background_record_exchange_during_active_turn(tmp_path):
+    """Un /pensar o aviso concurrente espera a que acabe el turno activo sin corromper Gemini."""
+    import asyncio
+
+    from alfred.llm.types import Role
+    from alfred.memory.db import get_recent_messages
+
+    db_file = tmp_path / "race.db"
+    await init_db(db_file)
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+    gate = MagicMock(spec=PermissionGate)
+    gate.filter_tools_for_llm.side_effect = lambda tools: tools
+    gate.get_level.return_value = PermissionLevel.AUTO
+
+    mcp_mock = MagicMock()
+    mcp_mock.get_tools.return_value = [
+        ToolSpec(name="termo_estado", description="Estado", parameters={})
+    ]
+    mcp_mock.call_tool = AsyncMock(return_value='{"modo": "auto"}')
+
+    in_first_llm = asyncio.Event()
+    release_first_llm = asyncio.Event()
+    call_idx = 0
+
+    async def slow_generate(**_kwargs):
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            in_first_llm.set()
+            await release_first_llm.wait()
+            return LLMResponse(tool_calls=[ToolCall(id="t1", name="termo_estado", arguments={})])
+        return LLMResponse(content="El termo está en auto.")
+
+    provider = MagicMock(spec=LLMProvider)
+    provider.provider_name = "mock"
+    provider.model_name = "mock"
+    provider.generate = AsyncMock(side_effect=slow_generate)
+
+    orchestrator = AgentOrchestrator(
+        settings=settings,
+        provider=provider,
+        mcp_manager=mcp_mock,
+        permission_gate=gate,
+        db_path=db_file,
+    )
+
+    chat_task = asyncio.create_task(
+        orchestrator.process_user_message("¿Cómo está el termo?", session_id="u1")
+    )
+    await in_first_llm.wait()
+    # Mientras el chat espera a Gemini, /pensar intenta grabar su resultado
+    bg_task = asyncio.create_task(
+        orchestrator.record_exchange("u1", "🧠 Piensa a fondo: análisis", "Resultado profundo")
+    )
+    await asyncio.sleep(0.02)
+    release_first_llm.set()
+
+    await asyncio.gather(chat_task, bg_task)
+
+    history = await get_recent_messages(db_file, limit=20, session_id="u1")
+    roles = [m.role for m in history]
+    # Alternancia estricta sin dos ASSISTANT seguidos y sin perder el resultado de /pensar
+    assert roles == [
+        Role.USER,
+        Role.ASSISTANT,
+        Role.TOOL,
+        Role.ASSISTANT,
+        Role.USER,
+        Role.ASSISTANT,
+    ]
+    assert history[-1].content == "Resultado profundo"
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_marks_mcp_tool_error_as_is_error_preserving_payload(tmp_path):
+    """MCPToolError deja ToolResult.is_error=True y conserva el texto real del servidor MCP."""
+    from alfred.mcp.client import MCPToolError
+
+    db_file = tmp_path / "mcp_err.db"
+    await init_db(db_file)
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+    mcp_mock = MagicMock()
+    mcp_mock.call_tool = AsyncMock(
+        side_effect=MCPToolError("termo_estado", '{"error": "demonio caído"}')
+    )
+    provider = MagicMock(spec=LLMProvider)
+    provider.provider_name = "mock"
+    provider.model_name = "mock"
+    orchestrator = AgentOrchestrator(
+        settings=settings, provider=provider, mcp_manager=mcp_mock, db_path=db_file
+    )
+
+    res = await orchestrator._execute_call(ToolCall(id="c1", name="termo_estado", arguments={}))
+    assert res.is_error is True
+    assert "demonio caído" in res.content
+
+
+@pytest.mark.asyncio
+async def test_collect_tool_results_runs_auto_calls_concurrently_preserving_order(tmp_path):
+    """collect_tool_results ejecuta herramientas AUTO en paralelo y conserva el orden de entrada."""
+    import asyncio
+
+    db_file = tmp_path / "parallel_prefetch.db"
+    await init_db(db_file)
+    settings = Settings(
+        telegram_bot_token=SecretStr("mock_token"),
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+    gate = MagicMock(spec=PermissionGate)
+    gate.get_level.side_effect = lambda name: (
+        PermissionLevel.AUTO if name.startswith("read_") else PermissionLevel.CONFIRM
+    )
+
+    active = 0
+    max_active = 0
+
+    async def fake_call(name: str, _args: dict) -> str:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.03 if name == "read_slow" else 0.01)
+        active -= 1
+        return f"ok:{name}"
+
+    mcp_mock = MagicMock()
+    mcp_mock.call_tool = AsyncMock(side_effect=fake_call)
+    provider = MagicMock(spec=LLMProvider)
+    provider.provider_name = "mock"
+    provider.model_name = "mock"
+    orchestrator = AgentOrchestrator(
+        settings=settings,
+        provider=provider,
+        mcp_manager=mcp_mock,
+        permission_gate=gate,
+        db_path=db_file,
+    )
+
+    results = await orchestrator.collect_tool_results(
+        [("read_slow", {}), ("write_blocked", {}), ("read_fast", {})]
+    )
+
+    assert [r.name for r in results] == ["read_slow", "read_fast"]
+    assert "ok:read_slow" in results[0].content
+    assert "ok:read_fast" in results[1].content
+    assert max_active == 2

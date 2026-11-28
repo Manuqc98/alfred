@@ -159,8 +159,12 @@ class GeminiTranscriber:
     def _get_client(self):
         if self._client is None:
             from google import genai
+            from google.genai import types
 
-            self._client = genai.Client(api_key=self.api_key)
+            self._client = genai.Client(
+                api_key=self.api_key,
+                http_options=types.HttpOptions(timeout=60_000),
+            )
         return self._client
 
     def unload_model(self) -> None:
@@ -188,7 +192,7 @@ class GeminiTranscriber:
         else:
             mime_type = "audio/wav"
 
-        audio_bytes = path.read_bytes()
+        audio_bytes = await asyncio.to_thread(path.read_bytes)
         part = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
 
         prompt = (

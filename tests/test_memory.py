@@ -3,7 +3,16 @@
 import pytest
 
 from alfred.llm.types import Message, Role, ToolCall, ToolResult
-from alfred.memory.db import clear_history, get_recent_messages, init_db, save_message
+from alfred.memory.db import (
+    clear_history,
+    get_json_state,
+    get_recent_messages,
+    get_states,
+    init_db,
+    save_message,
+    set_state,
+    set_states,
+)
 
 
 @pytest.mark.asyncio
@@ -59,3 +68,52 @@ async def test_memory_lifecycle(tmp_path):
     # Tras archivar, la sesión activa queda vacía
     cleared_history = await get_recent_messages(db_file, limit=10, session_id="user_123")
     assert len(cleared_history) == 0
+
+
+@pytest.mark.asyncio
+async def test_get_json_state_handles_missing_corrupt_wrong_type_and_returns_fresh_default(
+    tmp_path,
+):
+    """get_json_state protege frente a ausencias, JSON corrupto, cambio de tipo y mutación del default."""
+    db_file = tmp_path / "kv.db"
+    await init_db(db_file)
+
+    default_dict: dict[str, int] = {}
+    first = await get_json_state(db_file, "missing", default_dict)
+    assert first == {}
+    first["x"] = 1
+    assert default_dict == {}  # El default pasado no se muta
+
+    await set_state(db_file, "corrupt", "{esto no es json")
+    assert await get_json_state(db_file, "corrupt", {"k": 0}) == {"k": 0}
+
+    await set_state(db_file, "wrong_type", '["una", "lista"]')
+    assert await get_json_state(db_file, "wrong_type", {}) == {}
+    assert await get_json_state(db_file, "wrong_type", []) == ["una", "lista"]
+
+    await set_state(db_file, "bool_val", "true")
+    assert await get_json_state(db_file, "bool_val", 0) == 0
+
+    await set_state(db_file, "valid", '{"month": "2026-11", "level": 50}')
+    assert await get_json_state(db_file, "valid", {}) == {"month": "2026-11", "level": 50}
+
+
+@pytest.mark.asyncio
+async def test_get_states_and_set_states_batch(tmp_path):
+    """get_states y set_states leen y actualizan varias claves en lote conservando ausentes vacías."""
+    db_file = tmp_path / "batch_kv.db"
+    await init_db(db_file)
+
+    assert await get_states(db_file, []) == {}
+    await set_states(db_file, {"k1": "v1", "k2": "v2"})
+    assert await get_states(db_file, ["k1", "k2", "missing", "k1"]) == {
+        "k1": "v1",
+        "k2": "v2",
+        "missing": "",
+    }
+    await set_states(db_file, {"k2": "v2_new", "k3": "v3"})
+    assert await get_states(db_file, ["k1", "k2", "k3"]) == {
+        "k1": "v1",
+        "k2": "v2_new",
+        "k3": "v3",
+    }

@@ -9,13 +9,13 @@ import logging
 from datetime import datetime
 from html import escape
 from pathlib import Path
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 from zoneinfo import ZoneInfo
 
 from alfred.agent.prompt import MESES
 from alfred.llm.pricing import estimate_cost
 from alfred.llm.types import Usage
-from alfred.memory.db import get_state, set_state
+from alfred.memory.db import get_json_state, set_state
 from alfred.memory.usage import UsageSummary, get_usage_summary, record_llm_usage
 
 logger = logging.getLogger("alfred.agent.budget")
@@ -107,7 +107,7 @@ class BudgetMonitor:
         crossed = max((t for t in BUDGET_THRESHOLDS if percent >= t), default=0)
 
         month_key = f"{now:%Y-%m}"
-        state = json.loads(await get_state(self.db_path, BUDGET_STATE_KEY) or "{}")
+        state: Dict[str, Any] = await get_json_state(self.db_path, BUDGET_STATE_KEY, {})
         alerted = state.get("level", 0) if state.get("month") == month_key else 0
         if crossed <= alerted:
             return

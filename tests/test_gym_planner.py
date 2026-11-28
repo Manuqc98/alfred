@@ -306,3 +306,26 @@ def test_default_fallbacks_never_reach_flash_lite():
     settings = Settings(telegram_bot_token="t", telegram_allowed_user_id=1)
     assert settings.gym_planner_model == "gemini-4-argon"
     assert "lite" not in settings.gym_planner_fallback_models
+
+
+async def test_redo_keeps_ids_that_failed_to_delete_for_the_next_redo(setup):
+    build, _, _, db = setup
+    mcp = FakeHevyAndCalendar()
+    monday = datetime(2026, 11, 23).date()
+    await build(mcp, Scripted(_plan())).plan_week(monday)
+
+    original_call = mcp.call_tool
+
+    async def flaky(name, arguments):
+        if name == "gcal_delete_event":
+            raise RuntimeError("Calendar caído")
+        return await original_call(name, arguments)
+
+    mcp.call_tool = flaky  # type: ignore[method-assign]
+    result = await build(mcp, Scripted(_plan(weight=90))).plan_week(monday)
+
+    assert result.ok
+    assert "No he podido borrar 1 eventos del plan anterior" in result.text
+    state = json.loads(await get_state(db, STATE_PREFIX + "2026-11-23") or "{}")
+    # El evento antiguo sigue registrado para que el siguiente «Rehacer» lo borre
+    assert "ev2" in state["events"].values()

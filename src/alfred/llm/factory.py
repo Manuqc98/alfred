@@ -14,6 +14,7 @@ def get_llm_provider(
     settings: Settings,
     model_name: Optional[str] = None,
     fallback_chain: Optional[Sequence[str]] = None,
+    timeout_ms: int = GeminiProvider.DEFAULT_TIMEOUT_MS,
 ) -> LLMProvider:
     """Devuelve la instancia del proveedor LLM configurado en Settings.
 
@@ -32,6 +33,7 @@ def get_llm_provider(
             model_name=model,
             fallback_model=settings.llm_fallback_model,
             fallback_chain=fallback_chain,
+            timeout_ms=timeout_ms,
         )
 
     raise ValueError(

@@ -1,5 +1,6 @@
 """Orquestador conversacional principal de Alfred con integración MCP y Permission Gate."""
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass, field, replace
@@ -21,7 +22,7 @@ from alfred.llm.types import (
     ToolResult,
     ToolSpec,
 )
-from alfred.mcp.client import MCPManager
+from alfred.mcp.client import MCPManager, MCPToolError
 from alfred.memory.db import get_recent_messages, save_message
 from alfred.memory.longterm import MEMORY_FILES, LongTermMemory
 from alfred.security.actions import format_approved_result, requires_memory_confirmation
@@ -32,7 +33,7 @@ from alfred.tools.registry import LocalToolRegistry
 
 logger = logging.getLogger("alfred.agent.loop")
 
-MAX_TOOL_OUTPUT_CHARS: int = 4000
+MAX_TOOL_OUTPUT_CHARS: int = 12000
 SILENT_TOKEN = "[SILENT]"
 STEP_LIMIT_REPLY = "He completado las consultas pero alcancé el límite de pasos operativos."
 
@@ -274,10 +275,19 @@ class AgentOrchestrator:
         self.db_path = db_path or settings.database_path
         self.max_tool_iterations = max_tool_iterations or settings.max_tool_iterations
         self._redaction_allowlist = parse_allowlist(settings.redaction_allowlist)
+        self._session_locks: Dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------
     # Utilidades internas
     # ------------------------------------------------------------------
+
+    def session_lock(self, session_id: str) -> asyncio.Lock:
+        """Bloqueo por sesión: evita que tareas de fondo intercalen turnos a mitad de un ciclo."""
+        lock = self._session_locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._session_locks[session_id] = lock
+        return lock
 
     def redact(self, text: str) -> str:
         return redact_sensitive_data(text, self._redaction_allowlist)
@@ -378,8 +388,12 @@ class AgentOrchestrator:
             else:
                 raw_output = "Error: Gestor MCP no inicializado."
                 is_error = True
+        except MCPToolError as e:
+            logger.warning("La herramienta MCP '%s' devolvió isError=True.", call.name)
+            raw_output = e.content or str(e)
+            is_error = True
         except Exception as e:
-            logger.error("Error al ejecutar '%s': %s", call.name, e)
+            logger.error("Error al ejecutar '%s' (%s).", call.name, type(e).__name__)
             raw_output = f"Error de ejecución: {e}"
             is_error = True
 
@@ -407,29 +421,35 @@ class AgentOrchestrator:
         try:
             await self.budget.track(model, task, response.usage)
         except Exception as err:
-            logger.warning("No se pudo registrar el consumo del LLM: %s", err)
+            logger.warning("No se pudo registrar el consumo del LLM (%s).", type(err).__name__)
 
     async def collect_tool_results(
         self,
         calls: Sequence[Tuple[str, Dict[str, Any]]],
         max_output_chars: Optional[int] = None,
     ) -> List[ToolResult]:
-        """Ejecuta herramientas AUTO sin pasar por el LLM y devuelve sus resultados enmascarados."""
-        results: List[ToolResult] = []
-        for name, arguments in calls:
+        """Ejecuta herramientas AUTO en paralelo sin pasar por el LLM y devuelve sus resultados enmascarados."""
+        allowed_calls: List[ToolCall] = []
+        for idx, (name, arguments) in enumerate(calls):
             if (
                 self.permission_gate.get_level(name) != PermissionLevel.AUTO
                 or name in BACKGROUND_EXCLUDED_TOOLS
             ):
                 logger.warning("Precarga de contexto: '%s' no está permitida, se omite.", name)
                 continue
-            results.append(
-                await self._execute_call(
-                    ToolCall(id=f"prefetch_{name}", name=name, arguments=dict(arguments)),
-                    max_output_chars=max_output_chars,
+            allowed_calls.append(
+                ToolCall(id=f"prefetch_{name}_{idx}", name=name, arguments=dict(arguments))
+            )
+        if not allowed_calls:
+            return []
+        return list(
+            await asyncio.gather(
+                *(
+                    self._execute_call(call, max_output_chars=max_output_chars)
+                    for call in allowed_calls
                 )
             )
-        return results
+        )
 
     async def collect_tool_context(
         self,
@@ -457,24 +477,27 @@ class AgentOrchestrator:
         progress: Optional[ProgressCallback] = None,
     ) -> ProcessResult:
         """Procesa un mensaje de usuario recuperando contexto, evaluando herramientas y permisos."""
-        history = await self._load_history(session_id)
-        await self._close_orphan_calls(history, session_id)
+        async with self.session_lock(session_id):
+            history = await self._load_history(session_id)
+            await self._close_orphan_calls(history, session_id)
 
-        # Los adjuntos se envían al LLM en este turno pero solo el texto se persiste
-        user_msg = Message.user(text, attachments=attachments)
-        await save_message(self.db_path, user_msg, session_id=session_id)
+            # Los adjuntos se envían al LLM en este turno pero solo el texto se persiste
+            user_msg = Message.user(text, attachments=attachments)
+            await save_message(self.db_path, user_msg, session_id=session_id)
 
-        active_tone = self._resolve_tone(tone)
-        messages_to_send = [Message.system(self._system_prompt(active_tone))] + history + [user_msg]
+            active_tone = self._resolve_tone(tone)
+            messages_to_send = (
+                [Message.system(self._system_prompt(active_tone))] + history + [user_msg]
+            )
 
-        return await self._run_tool_loop(
-            messages_to_send=messages_to_send,
-            available_tools=self._available_tools(),
-            session_id=session_id,
-            active_tone=active_tone,
-            progress=progress,
-            thinking_level=self.settings.llm_thinking_level,
-        )
+            return await self._run_tool_loop(
+                messages_to_send=messages_to_send,
+                available_tools=self._available_tools(),
+                session_id=session_id,
+                active_tone=active_tone,
+                progress=progress,
+                thinking_level=self.settings.llm_thinking_level,
+            )
 
     async def _run_tool_loop(
         self,
@@ -698,97 +721,99 @@ class AgentOrchestrator:
         """Ejecuta una acción autorizada por el usuario y completa el ciclo conversacional."""
         call = action.tool_call
         session_id = action.session_id
-        logger.info("Ejecutando acción aprobada por el usuario: %s (%s)", call.name, action.id)
+        async with self.session_lock(session_id):
+            logger.info("Ejecutando acción aprobada por el usuario: %s (%s)", call.name, action.id)
 
-        approved_result = await self._execute_call(call, authorized=True)
-        all_results = list(action.completed_results) + [approved_result]
+            approved_result = await self._execute_call(call, authorized=True)
+            all_results = list(action.completed_results) + [approved_result]
 
-        # B1: Procesar cualquier llamada restante tras la aprobada
-        for rem_call in action.remaining_calls:
-            rem_level = self.permission_gate.get_level(rem_call.name)
-            if rem_level == PermissionLevel.AUTO and requires_memory_confirmation(rem_call):
-                rem_level = PermissionLevel.CONFIRM
-            if rem_level == PermissionLevel.DENY:
-                all_results.append(self._denied_result(rem_call))
-            elif rem_level == PermissionLevel.AUTO:
-                all_results.append(await self._execute_call(rem_call))
-            else:
-                all_results.append(
-                    ToolResult(
-                        call_id=rem_call.id,
-                        name=rem_call.name,
-                        content=f"Operación '{rem_call.name}' requiere confirmación independiente y ha sido omitida.",
-                        is_error=True,
+            # B1: Procesar cualquier llamada restante tras la aprobada
+            for rem_call in action.remaining_calls:
+                rem_level = self.permission_gate.get_level(rem_call.name)
+                if rem_level == PermissionLevel.AUTO and requires_memory_confirmation(rem_call):
+                    rem_level = PermissionLevel.CONFIRM
+                if rem_level == PermissionLevel.DENY:
+                    all_results.append(self._denied_result(rem_call))
+                elif rem_level == PermissionLevel.AUTO:
+                    all_results.append(await self._execute_call(rem_call))
+                else:
+                    all_results.append(
+                        ToolResult(
+                            call_id=rem_call.id,
+                            name=rem_call.name,
+                            content=f"Operación '{rem_call.name}' requiere confirmación independiente y ha sido omitida.",
+                            is_error=True,
+                        )
                     )
+
+            # Guardar todos los resultados combinados en la base de datos
+            await save_message(self.db_path, Message.tool(all_results), session_id=session_id)
+
+            # Para acciones acotadas de efecto conocido que salieron bien sin más llamadas,
+            # responder en código desde el JSON real: 0 tokens extra y 0 riesgo de alucinación
+            if not action.completed_results and not action.remaining_calls:
+                direct = format_approved_result(
+                    call,
+                    approved_result.content,
+                    approved_result.is_error,
+                    ZoneInfo(self.settings.timezone),
                 )
+                if direct is not None:
+                    await save_message(
+                        self.db_path, Message.assistant(text=direct), session_id=session_id
+                    )
+                    return direct
 
-        # Guardar todos los resultados combinados en la base de datos
-        await save_message(self.db_path, Message.tool(all_results), session_id=session_id)
+            # Reconstruir contexto y continuar el bucle con herramientas disponibles
+            history = await self._load_history(session_id)
+            active_tone = self._resolve_tone(action.tone)
+            prompt_messages = [Message.system(self._system_prompt(active_tone))] + history
 
-        # Para acciones acotadas de efecto conocido que salieron bien sin más llamadas,
-        # responder en código desde el JSON real: 0 tokens extra y 0 riesgo de alucinación
-        if not action.completed_results and not action.remaining_calls:
-            direct = format_approved_result(
-                call,
-                approved_result.content,
-                approved_result.is_error,
-                ZoneInfo(self.settings.timezone),
+            result = await self._run_tool_loop(
+                messages_to_send=prompt_messages,
+                available_tools=self._available_tools(),
+                session_id=session_id,
+                active_tone=active_tone,
+                progress=progress,
+                thinking_level=self.settings.llm_thinking_level,
+                already_executed=True,
             )
-            if direct is not None:
-                await save_message(
-                    self.db_path, Message.assistant(text=direct), session_id=session_id
-                )
-                return direct
-
-        # Reconstruir contexto y continuar el bucle con herramientas disponibles
-        history = await self._load_history(session_id)
-        active_tone = self._resolve_tone(action.tone)
-        prompt_messages = [Message.system(self._system_prompt(active_tone))] + history
-
-        result = await self._run_tool_loop(
-            messages_to_send=prompt_messages,
-            available_tools=self._available_tools(),
-            session_id=session_id,
-            active_tone=active_tone,
-            progress=progress,
-            thinking_level=self.settings.llm_thinking_level,
-            already_executed=True,
-        )
-        return result.text or f"Acción '{call.name}' ejecutada con éxito."
+            return result.text or f"Acción '{call.name}' ejecutada con éxito."
 
     async def reject_action(self, action: PendingAction) -> str:
         """Registra el rechazo de la acción por parte del usuario."""
         call = action.tool_call
         session_id = action.session_id
-        logger.info("Acción rechazada por el usuario: %s (%s)", call.name, action.id)
+        async with self.session_lock(session_id):
+            logger.info("Acción rechazada por el usuario: %s (%s)", call.name, action.id)
 
-        current_result = ToolResult(
-            call_id=call.id,
-            name=call.name,
-            content="Acción cancelada/rechazada por el usuario.",
-            is_error=True,
-        )
-        all_results = list(action.completed_results) + [current_result]
-
-        # B1: Cancelar también cualquier llamada restante para preservar coherencia en la BD
-        for rem_call in action.remaining_calls:
-            all_results.append(
-                ToolResult(
-                    call_id=rem_call.id,
-                    name=rem_call.name,
-                    content="Operación omitida por cancelación de la acción previa.",
-                    is_error=True,
-                )
+            current_result = ToolResult(
+                call_id=call.id,
+                name=call.name,
+                content="Acción cancelada/rechazada por el usuario.",
+                is_error=True,
             )
+            all_results = list(action.completed_results) + [current_result]
 
-        tool_msg = Message.tool(all_results)
-        await save_message(self.db_path, tool_msg, session_id=session_id)
+            # B1: Cancelar también cualquier llamada restante para preservar coherencia en la BD
+            for rem_call in action.remaining_calls:
+                all_results.append(
+                    ToolResult(
+                        call_id=rem_call.id,
+                        name=rem_call.name,
+                        content="Operación omitida por cancelación de la acción previa.",
+                        is_error=True,
+                    )
+                )
 
-        notification = f"❌ Operación '{call.name}' cancelada a petición suya."
-        await save_message(
-            self.db_path, Message.assistant(text=notification), session_id=session_id
-        )
-        return notification
+            tool_msg = Message.tool(all_results)
+            await save_message(self.db_path, tool_msg, session_id=session_id)
+
+            notification = f"❌ Operación '{call.name}' cancelada a petición suya."
+            await save_message(
+                self.db_path, Message.assistant(text=notification), session_id=session_id
+            )
+            return notification
 
     # ------------------------------------------------------------------
     # Tareas en segundo plano (motor proactivo, /briefing, consolidación)
@@ -886,13 +911,14 @@ class AgentOrchestrator:
 
     async def record_exchange(self, session_id: str, user_text: str, text: str) -> None:
         """Añade a la conversación un par usuario/asistente generado fuera del bucle."""
-        last = await get_recent_messages(self.db_path, limit=1, session_id=session_id)
-        if last and last[-1].role == Role.ASSISTANT and last[-1].tool_calls:
-            # Hay una confirmación pendiente: no romper el par llamada/resultado
-            logger.info("Sesión con acción pendiente; el mensaje no se añade al historial.")
-            return
-        await save_message(self.db_path, Message.user(user_text), session_id=session_id)
-        await save_message(self.db_path, Message.assistant(text=text), session_id=session_id)
+        async with self.session_lock(session_id):
+            last = await get_recent_messages(self.db_path, limit=1, session_id=session_id)
+            if last and last[-1].role == Role.ASSISTANT and last[-1].tool_calls:
+                # Hay una confirmación pendiente: no romper el par llamada/resultado
+                logger.info("Sesión con acción pendiente; el mensaje no se añade al historial.")
+                return
+            await save_message(self.db_path, Message.user(user_text), session_id=session_id)
+            await save_message(self.db_path, Message.assistant(text=text), session_id=session_id)
 
     async def consolidate_session(self, session_id: str) -> Optional[str]:
         """Extrae hechos duraderos de la sesión activa a la memoria a largo plazo."""

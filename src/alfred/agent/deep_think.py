@@ -238,7 +238,9 @@ class DeepThinker:
                     answer = await self.client.ask(prompt)
                     result = DeepThinkResult(answer.text, "antigravity", answer.model, 0.0)
                 except (AntigravityError, OSError) as err:
-                    logger.warning("Antigravity no disponible (%s); respondo con la API.", err)
+                    logger.warning(
+                        "Antigravity no disponible (%s); respondo con la API.", type(err).__name__
+                    )
             if result is None:
                 api_provider = self._api_provider
                 fallback_res = await self.orchestrator.run_research(

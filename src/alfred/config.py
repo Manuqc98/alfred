@@ -235,6 +235,10 @@ class Settings(BaseSettings):
         default=15,
         description="Minutos entre revisiones de alertas del termo (wiz-termo-pvpc); 0 = desactivado",
     )
+    wiz_termo_api_url: str = Field(
+        default="",
+        description="URL base de la API local del termo (wiz-termo-pvpc)",
+    )
     termo_skip_shower_keywords: str = Field(
         default="",
         description=(

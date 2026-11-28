@@ -7,9 +7,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import aiosqlite
-
 from alfred.health.schema import HealthDay, HealthPayload
+from alfred.memory.db import connect_db
 
 # Hora (UTC) de la última recepción correcta, para /status
 HEALTH_STATE_KEY = "health_last_received"
@@ -103,7 +102,7 @@ async def ingest(db_path: Path, payload: HealthPayload) -> Dict[str, int]:
     corregidos o borrados en el móvil, y reenviar el mismo día no duplica nada.
     """
     rows = [row for day in payload.days for row in _rows_for_day(day)]
-    async with aiosqlite.connect(db_path) as db:
+    async with connect_db(db_path) as db:
         await db.executemany(
             "DELETE FROM health_records WHERE day = ?;",
             [(day.date.isoformat(),) for day in payload.days],
@@ -121,7 +120,7 @@ async def ingest(db_path: Path, payload: HealthPayload) -> Dict[str, int]:
 
 async def load_records(db_path: Path, first_day: date, last_day: date) -> List[HealthRecord]:
     """Registros de los días locales [first_day, last_day], en orden de día y de hora."""
-    async with aiosqlite.connect(db_path) as db:
+    async with connect_db(db_path) as db:
         cursor = await db.execute(
             """
             SELECT day, type, start_at, end_at, data FROM health_records

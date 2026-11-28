@@ -13,7 +13,7 @@ from telegram.constants import ParseMode
 from alfred.config import Settings
 from alfred.memory.db import get_state, init_db
 from alfred.proactivity import sm1_odds
-from alfred.proactivity.engine import SM1_ODDS_STATE_KEY, ProactivityEngine
+from alfred.proactivity.engine import ProactivityEngine
 from alfred.proactivity.sm1_odds import (
     Jornada,
     PublishedMatch,
@@ -30,6 +30,7 @@ from alfred.proactivity.sm1_odds import (
     upcoming_jornada,
     winner_odds,
 )
+from alfred.proactivity.watchers import SM1_ODDS_STATE_KEY, SM1_ODDS_WATCHER
 
 TZ = ZoneInfo("Europe/Madrid")
 API_KEY = "clave-de-prueba-0123456789"
@@ -515,13 +516,17 @@ def mock_app():
     return app
 
 
-async def test_engine_sends_each_alert_once_and_keeps_state(mock_app, engine_settings):
+async def test_engine_sends_each_alert_once_and_keeps_state(mock_app, engine_settings, monkeypatch):
     engine = ProactivityEngine(mock_app, engine_settings)
     sources = FakeSources()
     transport = httpx.MockTransport(sources)
+    monkeypatch.setattr(
+        "alfred.proactivity.watchers._sm1_http_client",
+        lambda: httpx.AsyncClient(transport=transport),
+    )
 
     # Hibernando también avisa: es un aviso que el usuario pidió
-    sent = await engine.run_sm1_odds_watch(now=_at(21, 9), transport=transport)
+    sent = await engine.run_watcher(SM1_ODDS_WATCHER, now=_at(21, 9))
     assert len(sent) == 1 and "Winamax ya tiene cuotas" in sent[0]
     kwargs = mock_app.bot.send_message.call_args.kwargs
     assert kwargs["parse_mode"] == ParseMode.HTML and kwargs["chat_id"] == 123456789
@@ -529,25 +534,35 @@ async def test_engine_sends_each_alert_once_and_keeps_state(mock_app, engine_set
     stored = await get_state(engine_settings.database_path, SM1_ODDS_STATE_KEY)
     assert '"winamax.es"' in stored and API_KEY not in stored
 
-    assert await engine.run_sm1_odds_watch(now=_at(21, 10), transport=transport) == []
+    assert await engine.run_watcher(SM1_ODDS_WATCHER, now=_at(21, 10)) == []
     assert mock_app.bot.send_message.await_count == 1
 
 
-async def test_engine_retries_after_a_failed_send(mock_app, engine_settings):
+async def test_engine_retries_after_a_failed_send(mock_app, engine_settings, monkeypatch):
     engine = ProactivityEngine(mock_app, engine_settings)
     transport = httpx.MockTransport(FakeSources())
+    monkeypatch.setattr(
+        "alfred.proactivity.watchers._sm1_http_client",
+        lambda: httpx.AsyncClient(transport=transport),
+    )
     mock_app.bot.send_message.side_effect = [RuntimeError("Telegram caído"), None]
-    assert await engine.run_sm1_odds_watch(now=_at(21, 9), transport=transport) == []
-    sent = await engine.run_sm1_odds_watch(now=_at(21, 10), transport=transport)
+    assert await engine.run_watcher(SM1_ODDS_WATCHER, now=_at(21, 9)) == []
+    sent = await engine.run_watcher(SM1_ODDS_WATCHER, now=_at(21, 10))
     assert len(sent) == 1 and "Winamax" in sent[0]
 
 
-async def test_engine_respects_quiet_hours_and_needs_the_key(mock_app, engine_settings):
+async def test_engine_respects_quiet_hours_and_needs_the_key(
+    mock_app, engine_settings, monkeypatch
+):
     sources = FakeSources()
     transport = httpx.MockTransport(sources)
+    monkeypatch.setattr(
+        "alfred.proactivity.watchers._sm1_http_client",
+        lambda: httpx.AsyncClient(transport=transport),
+    )
     engine_settings.quiet_hours_start, engine_settings.quiet_hours_end = "08:00", "10:00"
     engine = ProactivityEngine(mock_app, engine_settings)
-    assert await engine.run_sm1_odds_watch(now=_at(21, 9), transport=transport) == []
+    assert await engine.run_watcher(SM1_ODDS_WATCHER, now=_at(21, 9)) == []
     assert sources.requests == []
 
     await engine.start()
@@ -556,7 +571,7 @@ async def test_engine_respects_quiet_hours_and_needs_the_key(mock_app, engine_se
     engine.stop()
 
     off = ProactivityEngine(mock_app, engine_settings.model_copy(update={"oddspapi_api_key": None}))
-    assert await off.run_sm1_odds_watch(now=_at(21, 11), transport=transport) == []
+    assert await off.run_watcher(SM1_ODDS_WATCHER, now=_at(21, 11)) == []
     await off.start()
     assert off.scheduler.get_job("sm1_odds_watch") is None
     off.stop()

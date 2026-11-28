@@ -294,3 +294,5 @@ Los sábados el usuario apuesta prepartido en la Superliga Masculina de voleibol
 
 **Estado** (`sm1_odds_watch` en `kv_state`): calendario guardado, jornada vigilada, casas avisadas, última revisión, nombres de los partidos y último problema avisado. Una casa solo se marca como avisada si el mensaje se ha enviado.
 
+
+> **Entrega, estado y reintentos (ADR-027):** toda entrega proactiva pasa por `ProactivityEngine._deliver`. Las tareas de sistema o con prompt solo se guardan en la conversación tras enviarse por Telegram (si el envío falla, se reintentan hasta 3 veces). Los siete vigilantes (`watch.py` + `watchers.py`) comparten además un único ejecutor (`run_watcher`) que aplica el prólogo (usuario, hibernación, disparador activo, herramientas MCP y horario de silencio), carga las claves de `kv_state` tolerando valores corruptos y persiste el estado de cada aviso únicamente cuando Telegram acepta el envío (releyendo las claves antes de `on_sent` para no pisar acciones concurrentes como el botón «Hecho»).

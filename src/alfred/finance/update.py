@@ -3,7 +3,6 @@
 Las respuestas de las herramientas no se registran en el log: llevan saldos y posiciones.
 """
 
-import json
 import logging
 from html import escape
 from typing import Any, Dict, List, Optional, Tuple
@@ -13,22 +12,13 @@ from alfred.finance.ibkr_report import format_money
 logger = logging.getLogger("alfred.finance.update")
 
 
-def _parse(raw: str) -> Dict[str, Any]:
-    """Las herramientas devuelven JSON si todo va bien y texto si fallan."""
-    try:
-        data = json.loads(raw)
-    except (TypeError, ValueError):
-        return {"status": "ERROR", "error": (raw or "sin respuesta").strip()[:300]}
-    return data if isinstance(data, dict) else {"status": "ERROR", "error": "respuesta inesperada"}
-
-
 def _ok(data: Dict[str, Any]) -> bool:
     return str(data.get("status", "")).upper() == "SUCCESS"
 
 
 async def _call(mcp_manager: Any, tool: str) -> Dict[str, Any]:
     try:
-        data = _parse(await mcp_manager.call_tool(tool, {}))
+        data = await mcp_manager.call_json(tool)
     except Exception as err:
         data = {"status": "ERROR", "error": str(err)[:300]}
     logger.info("Sincronización financiera '%s': %s", tool, "ok" if _ok(data) else "fallo")

@@ -59,4 +59,10 @@ def describe_llm_error(
         )
     if "UNAVAILABLE" in text or "overloaded" in text:
         return "🌩️ Los servidores de Gemini están saturados. Inténtelo de nuevo en unos minutos."
+    if (
+        isinstance(error, TimeoutError)
+        or "timed out" in text.lower()
+        or "timeout" in type(error).__name__.lower()
+    ):
+        return "⏱️ Gemini ha tardado demasiado en responder. Inténtelo de nuevo en un momento."
     return None

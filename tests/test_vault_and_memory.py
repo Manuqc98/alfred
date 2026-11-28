@@ -202,3 +202,19 @@ def test_plan_note_is_append_only_and_only_in_its_folder(tmp_path):
         writer.append("algo", note="02_Areas/Gym/Gym.md")
     with pytest.raises(ValueError):
         VaultWriter(vault, routes={}).append_plan_note(monday, "x")
+
+
+@pytest.mark.asyncio
+async def test_init_db_enables_wal_and_concurrent_writes_do_not_lock(tmp_path):
+    import asyncio
+
+    from alfred.memory.db import connect_db
+
+    db = tmp_path / "wal.db"
+    await init_db(db)
+    async with connect_db(db) as conn:
+        cursor = await conn.execute("PRAGMA journal_mode;")
+        assert (await cursor.fetchone())[0].lower() == "wal"
+
+    await asyncio.gather(*(set_state(db, f"k{i}", str(i)) for i in range(25)))
+    assert await get_state(db, "k24") == "24"

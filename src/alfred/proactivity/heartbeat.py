@@ -7,6 +7,8 @@ el aviso de Telegram se formatea en código con el remitente y asunto reales de 
 """
 
 import json
+import re
+from datetime import datetime
 from typing import List, Optional, Sequence, Tuple
 
 from alfred.proactivity.briefing_data import (
@@ -15,9 +17,113 @@ from alfred.proactivity.briefing_data import (
     parse_llm_json,
     validate_email_picks,
 )
+from alfred.proactivity.watch import WatchAlert, WatchOutcome, dump_json
 
 HEARTBEAT_SEEN_IDS_KEY = "heartbeat_seen_email_ids"
+HEARTBEAT_RECENT_KEY = "heartbeat_recent"
 HEARTBEAT_MAX_SEEN_IDS = 200
+HEARTBEAT_MAX_RECENT = 3
+
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+
+
+def checklist_only_email(checklist: str) -> bool:
+    """Si todos los puntos de la checklist del heartbeat son de correo (citan gmail_list_unread)."""
+    items = [
+        line
+        for line in _HTML_COMMENT.sub("", checklist).splitlines()
+        if line.lstrip().startswith(("-", "*"))
+    ]
+    return bool(items) and all("gmail_list_unread" in item for item in items)
+
+
+def no_unread_email(data: str) -> bool:
+    """Si gmail_list_unread, la única fuente del heartbeat, respondió sin correos.
+
+    Ante cualquier duda (un error, otro formato u otra fuente en los datos) devuelve False y el
+    heartbeat consulta al LLM como siempre.
+    """
+    start, end = data.find("{"), data.rfind("}")
+    if start < 0:
+        return False
+    try:
+        result = json.loads(data[start : end + 1])
+    except ValueError:
+        return False
+    return isinstance(result, dict) and result.get("count") == 0
+
+
+def append_recent(recent: Sequence[str], now: datetime, text: str) -> List[str]:
+    """Añade un resumen corto del último aviso y conserva solo los más recientes."""
+    return (list(recent) + [f"{now:%d/%m %H:%M} {text[:200]}"])[-HEARTBEAT_MAX_RECENT:]
+
+
+def evaluate_heartbeat_email_only(
+    seen_ids: Sequence[str],
+    recent: Sequence[str],
+    emails: Sequence[UnreadEmail],
+    raw_llm_output: Optional[str],
+    now: datetime,
+) -> Tuple[WatchOutcome, bool]:
+    """Evalúa la respuesta JSON del heartbeat de correo y devuelve `(outcome, json_valid)`.
+
+    Si el JSON es inválido devuelve `(WatchOutcome(), False)` para no marcar ningún correo como
+    visto. Si no hay nada que avisar marca los correos como vistos en `state_updates`. Si hay
+    aviso, solo actualiza vistos y recientes cuando Telegram acepta el envío.
+    """
+    unseen = filter_unseen_emails(emails, seen_ids)
+    picked = parse_heartbeat_email_response(raw_llm_output, unseen)
+    if picked is None:
+        return WatchOutcome(), False
+
+    updated_seen = dump_json(update_seen_ids(seen_ids, [e.uid for e in emails]))
+    alert_text = format_heartbeat_email_alert(picked)
+    if not alert_text:
+        return WatchOutcome(state_updates={HEARTBEAT_SEEN_IDS_KEY: updated_seen}), True
+
+    updated_recent = dump_json(append_recent(recent, now, alert_text))
+    return (
+        WatchOutcome(
+            alerts=(
+                WatchAlert(
+                    text=alert_text,
+                    fmt="markdown",
+                    state_updates={
+                        HEARTBEAT_SEEN_IDS_KEY: updated_seen,
+                        HEARTBEAT_RECENT_KEY: updated_recent,
+                    },
+                ),
+            )
+        ),
+        True,
+    )
+
+
+def evaluate_heartbeat_custom(
+    seen_ids: Sequence[str],
+    recent: Sequence[str],
+    emails: Optional[Sequence[UnreadEmail]],
+    text: Optional[str],
+    now: datetime,
+) -> WatchOutcome:
+    """Construye el resultado del heartbeat para una checklist personalizada."""
+    seen_update = (
+        {HEARTBEAT_SEEN_IDS_KEY: dump_json(update_seen_ids(seen_ids, [e.uid for e in emails]))}
+        if emails
+        else {}
+    )
+    if not text:
+        return WatchOutcome(state_updates=seen_update)
+    updated_recent = dump_json(append_recent(recent, now, text))
+    return WatchOutcome(
+        alerts=(
+            WatchAlert(
+                text=text,
+                fmt="markdown",
+                state_updates={**seen_update, HEARTBEAT_RECENT_KEY: updated_recent},
+            ),
+        )
+    )
 
 
 def load_seen_ids(raw_state: Optional[str]) -> List[str]:

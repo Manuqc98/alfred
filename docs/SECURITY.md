@@ -151,8 +151,8 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 
 ### Anonimización Previa al LLM (*Data Redaction*)
 Para proteger la privacidad financiera y personal, el módulo `alfred.security.redaction.redact_sensitive_data()` procesa la salida de toda herramienta antes de inyectarla al prompt del modelo:
-- **IBANs (Nacionales e Internacionales)**: Se sustituyen por formatos ofuscados (ej. `ES91 **** **** 1332`).
-- **Tarjetas de Crédito / Débito**: Se enmascaran preservando únicamente los últimos 4 dígitos (ej. `****-****-****-9012`).
+- **IBANs (Nacionales e Internacionales)**: Se sustituyen por formatos ofuscados (ej. `ES91 **** **** 1332`). Cubre también los que llevan el código de banco en letras (`IE29 AIBK …`, `GB82 WEST …`) con o sin espacios.
+- **Tarjetas de Crédito / Débito**: Se enmascaran preservando únicamente los últimos 4 dígitos (ej. `****-****-****-9012`), con separadores o seguidas.
 - **Cuentas Bancarias (CCC)**: Se ocultan los dígitos intermedios (ej. `****-****-**-******1332`).
 - **Documentos de Identidad (DNI / NIE)**: Se sustituyen por etiquetas genéricas (`[DNI ENMASCARADO]`, `[NIE ENMASCARADO]`), salvo los identificadores propios listados en `REDACTION_ALLOWLIST` (opcional, en `.env`), necesarios para redactar cartas o contratos con tus datos.
 

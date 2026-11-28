@@ -475,3 +475,35 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Tras un cierre por falta de memoria, Alfred vuelve en 10 s y el termo en 30 s, y el demonio retoma su plan.
   - Si la memoria sigue agotada, earlyoom puede volver a cerrarlos; por eso conviene `--avoid`.
   - La configuración de la unidad de Alfred vive fuera del repo: está documentada en `OPERATIONS.md` §1.
+
+---
+
+## ADR-027: Contrato Común de Vigilantes, Entrega Unificada y Lecturas JSON Seguras
+
+- **Estado**: Aceptado (2026-11-27).
+- **Contexto**:
+  - `ProactivityEngine` había crecido hasta 1.669 líneas con siete vigilantes periódicos (termo, duchas, Tradeando, vencimientos, PC, cuotas SM1 y heartbeat) repitiendo cada uno el mismo protocolo: prólogo (`user_id`, hibernación, herramientas MCP, horario de silencio), lectura de `kv_state`, envío con confirmación de estado solo tras entregar, registro en historial y siete bloques `add_job` casi idénticos en `start()`.
+  - La regla «guardar estado y registrar en historial solo tras enviar» vivía duplicada en `_send_watch_alert`, reimplementada aparte en SM1 y repetida en cada rama `if/elif` de `_run_job`.
+  - Unas veinte llamadas `json.loads(await mcp_manager.call_tool(...))` y varias lecturas JSON de `kv_state` (`budget.py`, `planner.py`, `due_dates`, `heartbeat_recent`) interpretaban errores y valores corruptos cada una por su cuenta.
+  - En vencimientos existía además una carrera: pulsar el botón `✅ Hecho` (`mark_due_done`) mientras el vigilante enviaba otro aviso podía ser pisado por el guardado en memoria del segundo aviso.
+- **Decisión**:
+  1. **Contrato de vigilantes (`src/alfred/proactivity/watch.py` y `watchers.py`)**:
+     - Cada vigilante se declara como `Watcher` (`id`, `name`, `state_keys`, `trigger`, `check(ctx, state, now) -> WatchOutcome` y precondiciones del prólogo) y se registra en la tabla única `WATCHERS`.
+     - `WatchOutcome` separa `state_updates` incondicionales (poda, caché, recuperación, primer avistamiento `pending`) de `alerts: tuple[WatchAlert, ...]`.
+     - Cada `WatchAlert` expresa formato (`html` o `markdown`), botones inline como datos puros, si el historial debe redactarse y su confirmación de estado (`state_updates` para claves planas o `on_sent` para mutaciones incrementales sobre una misma clave JSON como vencimientos y SM1).
+     - La lógica de decisión vive en evaluadores puros (`evaluate_*` / `build_sm1_outcome`), sin `Application`, `bot_data`, SQLite ni `telegram`.
+  2. **Ejecutor y entrega únicos en `ProactivityEngine` (`engine.py`)**:
+     - `start()` registra los siete vigilantes recorriendo `self.watchers`.
+     - `run_watcher(watcher, now=...)` centraliza prólogo (incluyendo la comprobación `trigger(...) is None`), lectura de estado y entrega. Antes de aplicar `on_sent`, relee `watcher.state_keys` de SQLite para no pisar cambios concurrentes como `mark_due_done`.
+     - `_deliver()` unifica el envío, el guardado tras entrega y `record_proactive_message` tanto para `run_watcher` como para `send_reminder` y todas las ramas de `_run_job`.
+     - Los errores de MCP en vigilantes registran únicamente `type(err).__name__`, preservando el invariante 4 de privacidad.
+  3. **Lecturas JSON unificadas en MCP y `kv_state`**:
+     - `MCPManager.has_tool(name)` sustituye el escaneo repetido de `get_tools()`, y `MCPManager.call_json(name, arguments)` (vía `parse_mcp_json`) exige un objeto JSON y convierte respuestas no JSON, no objeto, con `"error"` no vacío o con `status` de error en `MCPToolError`.
+     - `get_json_state(db_path, key, default)` en `memory/db.py` centraliza la lectura segura de JSON en `kv_state` (ausencia, corrupción, cambio de tipo y copia limpia de `default`).
+- **Alternativas descartadas**:
+  - Forzar una única clave JSON de `kv_state` por vigilante: exigiría migrar `termo_last_alert_id`/`termo_down_since`/`termo_off_warned_date`, `tradeando_down_since`/`tradeando_pending` y `heartbeat_*` en bases de datos ya desplegadas sin aportar claridad; aceptar `state_keys: tuple[str, ...]` mantiene 100 % la compatibilidad.
+  - Mantener envoltorios `run_termo_watch`/`run_pc_watch`/… o funciones espejo `call_mcp_json`/`has_mcp_tool` solo para los tests: creaba dos interfaces en producción para lo mismo y código muerto sin llamadores reales.
+- **Consecuencias**:
+  - `engine.py` pierde ~600 líneas y `tests/test_proactivity.py` ~430 líneas al sustituir pruebas con motor completo por pruebas puras granulares en `tests/test_watchers.py` y un único bloque de tests para `run_watcher`.
+  - La regla «guardar y registrar solo tras entregar» y la resiliencia ante `kv_state` corrupto viven en un solo lugar.
+  - Desaparece la carrera entre `mark_due_done` y el envío secuencial de varios vencimientos.

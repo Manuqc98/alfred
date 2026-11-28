@@ -1,6 +1,7 @@
 """Escritura append-only en el vault de Obsidian para capturas rápidas."""
 
 import logging
+import os
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -15,6 +16,16 @@ logger = logging.getLogger("alfred.vault.capture")
 
 _HASHTAG_REGEX = re.compile(r"(?<!\w)#[\wáéíóúñü\-]+", re.IGNORECASE)
 _LIST_MARKERS = ("- ", "* ", "> ")
+
+
+def _ends_with_newline(path: Path) -> bool:
+    """Comprueba en O(1) si un fichero termina en salto de línea (o está vacío)."""
+    with path.open("rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            return True
+        fh.seek(-1, os.SEEK_END)
+        return fh.read(1) == b"\n"
 
 
 def load_capture_routes(config_path: Optional[Path] = None) -> Dict[str, str]:
@@ -124,7 +135,7 @@ class VaultWriter:
         prefix = ""
         if not target.exists():
             prefix = f"# {target.stem}\n\n"
-        elif not target.read_text(encoding="utf-8").endswith("\n"):
+        elif not _ends_with_newline(target):
             prefix = "\n"
         with target.open("a", encoding="utf-8") as fh:
             fh.write(f"{prefix}{entry}\n")
@@ -154,7 +165,7 @@ class VaultWriter:
         target = self.resolve(self.plan_note_path(monday))
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
-            prefix = "\n" if target.read_text(encoding="utf-8").endswith("\n") else "\n\n"
+            prefix = "\n" if _ends_with_newline(target) else "\n\n"
         else:
             label = f"{monday:%d/%m}–{monday + timedelta(days=6):%d/%m}"
             prefix = (

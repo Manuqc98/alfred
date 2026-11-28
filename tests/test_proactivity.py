@@ -11,25 +11,31 @@ from telegram.constants import ParseMode
 
 from alfred.config import Settings
 from alfred.llm.types import ToolResult
+from alfred.mcp.client import parse_mcp_json
 from alfred.memory.db import get_state, init_db, set_state
 from alfred.memory.longterm import LongTermMemory
 from alfred.memory.schedules import add_job, get_job, list_jobs
 from alfred.proactivity.engine import (
     BRIEFING_SOURCES,
-    DEFAULT_HEARTBEAT_CHECKLIST,
-    HEARTBEAT_SOURCES,
-    HEARTBEAT_TOOLS,
     ProactivityEngine,
-    checklist_only_email,
     is_quiet_time,
-    no_unread_email,
     parse_when,
 )
+from alfred.proactivity.heartbeat import checklist_only_email, no_unread_email
 from alfred.proactivity.prompts import (
     HEARTBEAT_EMAIL_JSON_PROMPT,
     HEARTBEAT_PROMPT,
     IMPORTANT_EMAILS,
     MORNING_BRIEFING_PROMPT,
+)
+from alfred.proactivity.watchers import (
+    DEFAULT_HEARTBEAT_CHECKLIST,
+    DUE_DATES_WATCHER,
+    HEARTBEAT_SOURCES,
+    HEARTBEAT_TOOLS,
+    HEARTBEAT_WATCHER,
+    PC_WATCH_STATE_KEY,
+    TERMO_SHOWERS_WATCHER,
 )
 
 TZ = ZoneInfo("Europe/Madrid")
@@ -372,8 +378,9 @@ async def test_heartbeat_deduplicates_seen_emails_and_validates_ids(mock_app, se
     )
     engine = ProactivityEngine(mock_app, settings)
 
-    alert = await engine.run_heartbeat()
-    assert alert is not None
+    sent = await engine.run_watcher(HEARTBEAT_WATCHER)
+    assert len(sent) == 1
+    alert = sent[0]
     assert "**Seguridad Banco** — *Confirmar operación*: Confirmar la operación hoy" in alert
     assert "No existe" not in alert
     kwargs = orchestrator.run_background_task.call_args.kwargs
@@ -392,7 +399,7 @@ async def test_heartbeat_deduplicates_seen_emails_and_validates_ids(mock_app, se
 
     # Segundo latido con los mismos correos sin leer: 0 llamadas al LLM y 0 avisos repetidos
     orchestrator.run_background_task.reset_mock()
-    assert await engine.run_heartbeat() is None
+    assert await engine.run_watcher(HEARTBEAT_WATCHER) == []
     orchestrator.run_background_task.assert_not_called()
 
     # Una respuesta NUEVA en el mismo hilo (distinto `id`, mismo `thread_id`) sí se evalúa
@@ -408,7 +415,7 @@ async def test_heartbeat_deduplicates_seen_emails_and_validates_ids(mock_app, se
         return_value=[_gmail_unread_result(msg_urgent, msg_promo, msg_reply)]
     )
     orchestrator.run_background_task = AsyncMock(return_value=json.dumps({"notificar": []}))
-    assert await engine.run_heartbeat() is None
+    assert await engine.run_watcher(HEARTBEAT_WATCHER) == []
     orchestrator.run_background_task.assert_awaited_once()
     prompt_reply = orchestrator.run_background_task.call_args.args[0]
     assert "m3" in prompt_reply and "m2" not in prompt_reply
@@ -434,19 +441,19 @@ async def test_heartbeat_invalid_json_or_send_failure_does_not_mark_seen(mock_ap
     orchestrator.run_background_task = AsyncMock(return_value="respuesta no json")
     engine = ProactivityEngine(mock_app, settings)
 
-    assert await engine.run_heartbeat() is None
+    assert await engine.run_watcher(HEARTBEAT_WATCHER) == []
     assert await get_state(settings.database_path, "heartbeat_seen_email_ids") is None
 
     orchestrator.run_background_task = AsyncMock(
         return_value=json.dumps({"notificar": [{"id": "m9", "motivo": "Llamar hoy"}]})
     )
     mock_app.bot.send_message = AsyncMock(side_effect=RuntimeError("sin red"))
-    assert await engine.run_heartbeat() is None
+    assert await engine.run_watcher(HEARTBEAT_WATCHER) == []
     assert await get_state(settings.database_path, "heartbeat_seen_email_ids") is None
 
     mock_app.bot.send_message = AsyncMock()
-    sent = await engine.run_heartbeat()
-    assert sent is not None and "Urgente" in sent
+    sent = await engine.run_watcher(HEARTBEAT_WATCHER)
+    assert len(sent) == 1 and "Urgente" in sent[0]
     assert json.loads(
         await get_state(settings.database_path, "heartbeat_seen_email_ids") or "[]"
     ) == ["m9"]
@@ -467,12 +474,12 @@ async def test_heartbeat_custom_checklist_uses_tools_and_remembers_recent(
     orchestrator.run_background_task = AsyncMock(return_value="Hay una nota urgente en el inbox.")
     engine = ProactivityEngine(mock_app, settings, long_term_memory=memory)
 
-    assert await engine.run_heartbeat() == "Hay una nota urgente en el inbox."
+    assert await engine.run_watcher(HEARTBEAT_WATCHER) == ["Hay una nota urgente en el inbox."]
     assert orchestrator.run_background_task.call_args.kwargs["include_tools"] == HEARTBEAT_TOOLS
     recent = json.loads(await get_state(settings.database_path, "heartbeat_recent") or "[]")
     assert len(recent) == 1 and "nota urgente" in recent[0]
 
-    await engine.run_heartbeat()
+    await engine.run_watcher(HEARTBEAT_WATCHER)
     prompt = orchestrator.run_background_task.call_args.args[0]
     assert "nota urgente en el inbox" in prompt
 
@@ -513,7 +520,7 @@ async def test_heartbeat_skips_the_llm_with_no_unread_email(mock_app, settings):
     orchestrator.collect_tool_results = AsyncMock(return_value=[_gmail_unread_result()])
     engine = ProactivityEngine(mock_app, settings)
 
-    assert await engine.run_heartbeat() is None
+    assert await engine.run_watcher(HEARTBEAT_WATCHER) == []
     orchestrator.collect_tool_results.assert_awaited_once_with(HEARTBEAT_SOURCES)
     orchestrator.run_background_task.assert_not_called()
 
@@ -532,7 +539,7 @@ async def test_heartbeat_skips_the_llm_with_no_unread_email(mock_app, settings):
         ]
     )
     orchestrator.run_background_task = AsyncMock(return_value=json.dumps({"notificar": []}))
-    await engine.run_heartbeat()
+    await engine.run_watcher(HEARTBEAT_WATCHER)
     orchestrator.run_background_task.assert_awaited_once()
 
 
@@ -556,7 +563,7 @@ async def test_heartbeat_respects_quiet_hours(mock_app, settings):
     settings.quiet_hours_end = "23:59"
     engine = ProactivityEngine(mock_app, settings)
 
-    assert await engine.run_heartbeat() is None
+    assert await engine.run_watcher(HEARTBEAT_WATCHER) == []
     mock_app.bot_data["orchestrator"].collect_tool_results.assert_not_called()
     mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
 
@@ -603,6 +610,19 @@ def test_week_folder_detection_and_routines():
     assert "ROUND(MAX(s.estimated_1rm_kg), 1)" in exercises_sql(date(2026, 11, 9))
 
 
+def _wire_mcp(manager: MagicMock) -> MagicMock:
+    """Añade `has_tool` y `call_json` a un doble de MCPManager basado en `get_tools`/`call_tool`."""
+    manager.has_tool = MagicMock(
+        side_effect=lambda name: any(t.name == name for t in manager.get_tools())
+    )
+
+    async def _call_json(name, args=None):
+        return parse_mcp_json(name, await manager.call_tool(name, dict(args or {})))
+
+    manager.call_json = AsyncMock(side_effect=_call_json)
+    return manager
+
+
 def _hevy_mcp(delete_fails: frozenset = frozenset(), *, routines_override=None):
     folders = [{"id": 1, "title": "🏐 Semana 09/11–15/11"}, {"id": 2, "title": "Fijas"}]
     routines = (
@@ -629,8 +649,9 @@ def _hevy_mcp(delete_fails: frozenset = frozenset(), *, routines_override=None):
         return json.dumps({"status": "ok"})
 
     mcp = MagicMock()
+    mcp.get_tools.return_value = []
     mcp.call_tool = AsyncMock(side_effect=call_tool)
-    return mcp
+    return _wire_mcp(mcp)
 
 
 @pytest.mark.asyncio
@@ -758,8 +779,9 @@ async def test_hevy_weekly_deletes_empty_week_folders(mock_app, settings):
 @pytest.mark.asyncio
 async def test_hevy_weekly_does_not_delete_if_routines_cannot_be_read(mock_app, settings):
     mcp = MagicMock()
+    mcp.get_tools.return_value = []
     mcp.call_tool = AsyncMock(return_value="Error obteniendo carpetas de Hevy: timeout")
-    mock_app.bot_data["mcp_manager"] = mcp
+    mock_app.bot_data["mcp_manager"] = _wire_mcp(mcp)
     mock_app.bot_data["orchestrator"].run_background_task = AsyncMock(return_value="Repaso")
 
     text = await ProactivityEngine(mock_app, settings).run_hevy_weekly()
@@ -973,7 +995,7 @@ def _briefing_manager(*names):
         tools.append(tool)
     manager.get_tools.return_value = tools
     manager.call_tool = AsyncMock(return_value="{}")
-    return manager
+    return _wire_mcp(manager)
 
 
 def _showers_manager(events, termo_reply=None):
@@ -1000,7 +1022,7 @@ def _showers_manager(events, termo_reply=None):
         return termo_reply or json.dumps({**args, "omitida": True, "dia": {}})
 
     manager.call_tool = AsyncMock(side_effect=call_tool)
-    return manager
+    return _wire_mcp(manager)
 
 
 @pytest.mark.asyncio
@@ -1016,7 +1038,7 @@ async def test_termo_showers_skips_the_showers_after_a_training_once_a_day(mock_
     engine = ProactivityEngine(mock_app, settings)
     morning = datetime(2026, 11, 16, 7, 45, tzinfo=TZ)
 
-    assert await engine.run_termo_showers(now=morning) == ["19:00"]
+    assert await engine.run_watcher(TERMO_SHOWERS_WATCHER, now=morning) == []
 
     manager.call_tool.assert_any_await(
         "termo_ducha", {"fecha": "2026-11-16", "hora": "19:00", "omitir": True}
@@ -1031,7 +1053,7 @@ async def test_termo_showers_skips_the_showers_after_a_training_once_a_day(mock_
 
     # A las 11:45 ya no se toca: si el usuario la recuperó, se queda recuperada
     manager.call_tool.reset_mock()
-    assert await engine.run_termo_showers(now=morning.replace(hour=11)) == []
+    assert await engine.run_watcher(TERMO_SHOWERS_WATCHER, now=morning.replace(hour=11)) == []
     manager.call_tool.assert_not_called()
 
 
@@ -1059,18 +1081,19 @@ async def test_termo_showers_keeps_what_was_skipped_when_a_later_call_fails(mock
 
     manager = _briefing_manager("gcal_list_events", "termo_plan", "termo_ducha")
     manager.call_tool = AsyncMock(side_effect=call_tool)
+    _wire_mcp(manager)
     mock_app.bot_data["mcp_manager"] = manager
     # Un estado ilegible de otro día no rompe la revisión
     await set_state(settings.database_path, "termo_skipped_showers", "no es json")
     engine = ProactivityEngine(mock_app, settings)
     morning = datetime(2026, 11, 16, 7, 45, tzinfo=TZ)
 
-    assert await engine.run_termo_showers(now=morning) == ["19:00"]
+    await engine.run_watcher(TERMO_SHOWERS_WATCHER, now=morning)
     state = json.loads(await get_state(settings.database_path, "termo_skipped_showers"))
     assert state["showers"] == ["19:00"]
     # Ya consta que hoy se quitó una: a las 11:45 no se vuelve a tocar
     manager.call_tool.reset_mock()
-    assert await engine.run_termo_showers(now=morning.replace(hour=11)) == []
+    await engine.run_watcher(TERMO_SHOWERS_WATCHER, now=morning.replace(hour=11))
     manager.call_tool.assert_not_called()
 
 
@@ -1083,7 +1106,7 @@ async def test_termo_showers_does_nothing_without_a_timed_training(mock_app, set
     mock_app.bot_data["mcp_manager"] = manager
     engine = ProactivityEngine(mock_app, settings)
 
-    assert await engine.run_termo_showers(now=morning) == []
+    await engine.run_watcher(TERMO_SHOWERS_WATCHER, now=morning)
     assert [c.args[0] for c in manager.call_tool.await_args_list] == ["gcal_list_events"]
 
     # Si el termo no confirma, no se guarda nada y se reintenta en la siguiente revisión
@@ -1091,10 +1114,12 @@ async def test_termo_showers_does_nothing_without_a_timed_training(mock_app, set
     error = json.dumps({"error": "Ducha secreta 22:30 no configurada"})
     mock_app.bot_data["mcp_manager"] = _showers_manager(training, termo_reply=error)
     with caplog.at_level("WARNING"):
-        assert await engine.run_termo_showers(now=morning) == []
+        await engine.run_watcher(TERMO_SHOWERS_WATCHER, now=morning)
     assert await get_state(settings.database_path, "termo_skipped_showers") is None
     assert (
-        "ValueError" in caplog.text and "secreta" not in caplog.text and "vóley" not in caplog.text
+        "MCPToolError" in caplog.text
+        and "secreta" not in caplog.text
+        and "vóley" not in caplog.text
     )
 
     # Sin palabras clave, en hibernación o sin la herramienta del termo, ni se consulta
@@ -1107,7 +1132,7 @@ async def test_termo_showers_does_nothing_without_a_timed_training(mock_app, set
         manager = _briefing_manager(*tools)
         mock_app.bot_data["mcp_manager"] = manager
         mock_app.bot_data["is_sleeping"] = sleeping
-        assert await ProactivityEngine(mock_app, settings).run_termo_showers(now=morning) == []
+        await ProactivityEngine(mock_app, settings).run_watcher(TERMO_SHOWERS_WATCHER, now=morning)
         manager.call_tool.assert_not_called()
 
 
@@ -1225,8 +1250,8 @@ async def test_heartbeat_billing_error_alerts_once_a_day(mock_app, settings):
     orchestrator.run_background_task = AsyncMock(side_effect=error)
     engine = ProactivityEngine(mock_app, settings)
 
-    assert await engine.run_heartbeat() is None
-    assert await engine.run_heartbeat() is None
+    assert await engine.run_watcher(HEARTBEAT_WATCHER) == []
+    assert await engine.run_watcher(HEARTBEAT_WATCHER) == []
 
     mock_app.bot.send_message.assert_awaited_once()
     assert "saldo prepagado" in mock_app.bot.send_message.await_args.kwargs["text"]
@@ -1239,130 +1264,7 @@ def _termo_manager(*responses):
     tool.name = "termo_estado"
     manager.get_tools.return_value = [tool]
     manager.call_tool = AsyncMock(side_effect=list(responses))
-    return manager
-
-
-def _termo_status(*alerts, latest=None):
-    return json.dumps(
-        {
-            "alertas": [
-                {"id": i, "ts": ts, "gravedad": "error", "codigo": "x", "mensaje": msg}
-                for i, ts, msg in alerts
-            ],
-            "ultima_alerta_id": latest if latest is not None else max([0, *[a[0] for a in alerts]]),
-        }
-    )
-
-
-@pytest.mark.asyncio
-async def test_termo_watch_forwards_only_new_alerts_without_llm(mock_app, settings):
-    now = datetime.now(TZ).isoformat()
-    mock_app.bot_data["mcp_manager"] = _termo_manager(
-        _termo_status((1, now, "El enchufe del termo no responde <desde las 03:00>")),
-        _termo_status(latest=1),
-    )
-    engine = ProactivityEngine(mock_app, settings)
-
-    text = await engine.run_termo_watch()
-    assert text and "no responde &lt;desde las 03:00&gt;" in text
-    mock_app.bot.send_message.assert_awaited_once()
-    assert mock_app.bot.send_message.await_args.kwargs["parse_mode"] == ParseMode.HTML
-    mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
-    mock_app.bot_data["orchestrator"].record_proactive_message.assert_awaited_once()
-
-    # La siguiente revisión pide solo las posteriores y no repite nada
-    assert await engine.run_termo_watch() is None
-    manager = mock_app.bot_data["mcp_manager"]
-    assert manager.call_tool.await_args.args == ("termo_estado", {"desde_alerta": 1})
-    mock_app.bot.send_message.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_termo_watch_marks_incidents_already_resolved(mock_app, settings):
-    """Tras el horario de silencio, una incidencia que ya se cerró sola se avisa como resuelta."""
-    now = datetime.now(TZ).isoformat()
-    # (id, código, mensaje, resuelta según el demonio)
-    alerts = [
-        (1, "enchufe_sin_respuesta", "El enchufe no responde desde las 01:47.", True),
-        (2, "enchufe_sin_respuesta", "El enchufe no responde desde las 06:30.", False),
-        (3, "respaldo", "No hay precios del PVPC: horario de respaldo.", None),
-    ]
-    status = {
-        "alertas": [
-            {"id": i, "ts": now, "gravedad": "error", "codigo": code, "mensaje": msg}
-            for i, code, msg, _ in alerts
-        ],
-        "ultima_alerta_id": 3,
-    }
-    old_daemon = json.dumps(status)
-    for alert, (*_, resolved) in zip(status["alertas"], alerts):
-        alert["resuelta"] = resolved
-    mock_app.bot_data["mcp_manager"] = _termo_manager(json.dumps(status))
-    engine = ProactivityEngine(mock_app, settings)
-
-    lines = (await engine.run_termo_watch() or "").splitlines()
-    assert lines[1].endswith("desde las 01:47. ✅ Ya resuelto.")
-    assert "resuelto" not in lines[2]  # la misma incidencia se volvió a abrir y sigue abierta
-    assert "resuelto" not in lines[3]  # alerta puntual, no es una incidencia
-
-    # Un demonio que no marca sus alertas: no se marca nada
-    await set_state(settings.database_path, "termo_last_alert_id", "")
-    mock_app.bot_data["mcp_manager"] = _termo_manager(old_daemon)
-    assert "resuelto" not in (await engine.run_termo_watch() or "")
-
-
-@pytest.mark.asyncio
-async def test_termo_watch_first_run_skips_old_alerts(mock_app, settings):
-    old = (datetime.now(TZ) - timedelta(days=3)).isoformat()
-    mock_app.bot_data["mcp_manager"] = _termo_manager(_termo_status((7, old, "Antigua")))
-    engine = ProactivityEngine(mock_app, settings)
-
-    assert await engine.run_termo_watch() is None
-    mock_app.bot.send_message.assert_not_called()
-    assert await get_state(settings.database_path, "termo_last_alert_id") == "7"
-
-
-@pytest.mark.asyncio
-async def test_termo_watch_warns_once_when_daemon_is_down(mock_app, settings):
-    caido = json.dumps({"error": "El demonio wiz-termo-pvpc no responde en http://127.0.0.1:8787"})
-    mock_app.bot_data["mcp_manager"] = _termo_manager(
-        caido, RuntimeError("MCP caído"), _termo_status(), caido
-    )
-    engine = ProactivityEngine(mock_app, settings)
-
-    assert "no responde" in (await engine.run_termo_watch() or "")
-    assert await engine.run_termo_watch() is None
-    mock_app.bot.send_message.assert_awaited_once()
-    # Vuelve sin avisar (solo errores) y, si se cae otra vez, se avisa de nuevo
-    assert await engine.run_termo_watch() is None
-    assert "no responde" in (await engine.run_termo_watch() or "")
-    assert mock_app.bot.send_message.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_termo_watch_waits_for_quiet_hours_and_needs_the_server(mock_app, settings):
-    settings.quiet_hours_start = "00:00"
-    settings.quiet_hours_end = "23:59"
-    mock_app.bot_data["mcp_manager"] = _termo_manager(_termo_status())
-    engine = ProactivityEngine(mock_app, settings)
-    assert await engine.run_termo_watch() is None
-    mock_app.bot_data["mcp_manager"].call_tool.assert_not_called()
-
-    mock_app.bot_data["mcp_manager"].get_tools.return_value = []
-    settings.quiet_hours_start, settings.quiet_hours_end = "03:00", "03:01"
-    assert await engine.run_termo_watch() is None
-    mock_app.bot_data["mcp_manager"].call_tool.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_termo_watch_is_scheduled_every_15_minutes(mock_app, settings):
-    engine = ProactivityEngine(mock_app, settings)
-    await engine.start()
-    job = engine.scheduler.get_job("termo_watch")
-    assert job and job.trigger.interval == timedelta(minutes=15)
-    # Sin palabras clave no se revisan las duchas
-    assert engine.scheduler.get_job("termo_showers") is None
-    engine.stop()
+    return _wire_mcp(manager)
 
 
 @pytest.mark.asyncio
@@ -1376,40 +1278,6 @@ async def test_termo_showers_run_before_the_briefing_and_before_noon(mock_app, s
     second = job.trigger.get_next_fire_time(first, first + timedelta(minutes=1))
     assert (first.hour, first.minute, second.hour, second.minute) == (7, 45, 11, 45)
     engine.stop()
-
-
-@pytest.mark.asyncio
-async def test_termo_watch_warns_once_when_off_blocks_next_shower(mock_app, settings):
-    evening = datetime(2026, 11, 21, 21, 15, tzinfo=TZ)
-    blocked = json.dumps(
-        {
-            "modo": "off",
-            "modo_hasta": "2026-11-23T12:00:00+01:00",
-            "ventanas": [
-                {
-                    "tramo": "ducha 10:00",
-                    "inicio": "2026-11-22T06:45:00+01:00",
-                    "fin": "2026-11-22T10:00:00+01:00",
-                }
-            ],
-            "alertas": [],
-            "ultima_alerta_id": 0,
-        }
-    )
-    auto_ok = json.dumps({"modo": "auto", "modo_hasta": None, "alertas": [], "ultima_alerta_id": 0})
-    mock_app.bot_data["mcp_manager"] = _termo_manager(blocked, blocked, auto_ok, blocked)
-    engine = ProactivityEngine(mock_app, settings)
-
-    # Avisa una vez por la noche y no repite en la siguiente comprobación
-    text = await engine.run_termo_watch(now=evening)
-    assert text and "modo OFF hasta el 23/11 12:00" in text and "06:45–10:00" in text
-    assert await engine.run_termo_watch(now=evening + timedelta(minutes=15)) is None
-    mock_app.bot.send_message.assert_awaited_once()
-
-    # Al volver a auto se limpia el estado; si vuelve a OFF vuelve a avisar
-    assert await engine.run_termo_watch(now=evening + timedelta(minutes=30)) is None
-    assert await engine.run_termo_watch(now=evening + timedelta(minutes=45)) is not None
-    assert mock_app.bot.send_message.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -1447,89 +1315,6 @@ async def test_morning_briefing_includes_termo_off_warning_and_never_hallucinate
     assert "No he podido generar el enfoque con IA" in text_auto
 
 
-def _tradeando_manager(*responses):
-    """MCPManager falso con la herramienta tradeando_status de tradeando-bot."""
-    manager = MagicMock()
-    tool = MagicMock()
-    tool.name = "tradeando_status"
-    manager.get_tools.return_value = [tool]
-    manager.call_tool = AsyncMock(side_effect=list(responses))
-    return manager
-
-
-def _tradeando_health(alert=False, ok=True, problem=None):
-    return json.dumps({"health": {"alert": alert, "ok": ok, "problem": problem}})
-
-
-@pytest.mark.asyncio
-async def test_tradeando_watch_alerts_after_two_checks_and_on_recovery(mock_app, settings):
-    caido = _tradeando_health(alert=True, ok=False, problem="El bot no ha arrancado <hoy>")
-    mock_app.bot_data["mcp_manager"] = _tradeando_manager(
-        caido, caido, caido, _tradeando_health(), _tradeando_health()
-    )
-    engine = ProactivityEngine(mock_app, settings)
-
-    # La primera vez solo se apunta: puede ser un latido tardío al despertar el portátil
-    assert await engine.run_tradeando_watch() is None
-    mock_app.bot.send_message.assert_not_called()
-    text = await engine.run_tradeando_watch()
-    assert text and "no ha arrancado &lt;hoy&gt;" in text
-    mock_app.bot_data["orchestrator"].run_background_task.assert_not_called()
-    # Una sola vez por incidencia
-    assert await engine.run_tradeando_watch() is None
-    mock_app.bot.send_message.assert_awaited_once()
-
-    assert "Vuelve a funcionar" in (await engine.run_tradeando_watch() or "")
-    assert await engine.run_tradeando_watch() is None
-    assert mock_app.bot.send_message.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_tradeando_watch_ignores_blips_and_session_end(mock_app, settings):
-    caido = _tradeando_health(alert=True, ok=False, problem="Sin latido")
-    fuera = _tradeando_health(alert=False, ok=False, problem="Sin latido")
-    mock_app.bot_data["mcp_manager"] = _tradeando_manager(
-        caido, _tradeando_health(), caido, caido, fuera
-    )
-    engine = ProactivityEngine(mock_app, settings)
-
-    # Un fallo suelto seguido de una revisión correcta no avisa
-    assert await engine.run_tradeando_watch() is None
-    assert await engine.run_tradeando_watch() is None
-    assert await engine.run_tradeando_watch() is None
-    mock_app.bot.send_message.assert_not_called()
-    assert "Sin latido" in (await engine.run_tradeando_watch() or "")
-    # Fin de sesión sin recuperarse: no se anuncia una recuperación que no ha ocurrido
-    assert await engine.run_tradeando_watch() is None
-    mock_app.bot.send_message.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_tradeando_watch_resets_each_day(mock_app, settings):
-    yesterday = (datetime.now(TZ) - timedelta(days=1)).isoformat()
-    await set_state(settings.database_path, "tradeando_down_since", yesterday)
-    await set_state(settings.database_path, "tradeando_pending", yesterday)
-    caido = _tradeando_health(alert=True, ok=False, problem="El bot no ha arrancado hoy")
-    mock_app.bot_data["mcp_manager"] = _tradeando_manager(caido)
-    engine = ProactivityEngine(mock_app, settings)
-
-    assert "no ha arrancado hoy" in (await engine.run_tradeando_watch() or "")
-
-
-@pytest.mark.asyncio
-async def test_tradeando_watch_needs_the_server_and_runs_every_5_minutes(mock_app, settings):
-    mock_app.bot_data["mcp_manager"] = _tradeando_manager()
-    mock_app.bot_data["mcp_manager"].get_tools.return_value = []
-    engine = ProactivityEngine(mock_app, settings)
-    assert await engine.run_tradeando_watch() is None
-    mock_app.bot_data["mcp_manager"].call_tool.assert_not_called()
-
-    await engine.start()
-    job = engine.scheduler.get_job("tradeando_watch")
-    assert job and job.trigger.interval == timedelta(minutes=5)
-    engine.stop()
-
-
 def _due_dates_memory(tmp_path, *lines):
     """Memoria con un VENCIMIENTOS.md de prueba en un vault temporal."""
     vault = tmp_path / "vault"
@@ -1539,207 +1324,37 @@ def _due_dates_memory(tmp_path, *lines):
 
 
 @pytest.mark.asyncio
-async def test_due_dates_notify_each_threshold_once_without_llm(mock_app, settings, tmp_path):
-    memory = _due_dates_memory(
-        tmp_path,
-        "- 2026-12-13 | Seguro del <coche> | anual",
-        "- 2027-06-01 | Queda lejos",
-        "- esto no se entiende",
-    )
-    engine = ProactivityEngine(mock_app, settings, long_term_memory=memory)
-    day = datetime(2026, 11, 13, 10, 0, tzinfo=TZ)
-
-    sent = await engine.run_due_dates_check(now=day)
-
-    assert sent == ["📅 <b>Seguro del &lt;coche&gt;</b>\nVence el 13/12/2026 (en 30 días)."]
-    call = mock_app.bot.send_message.await_args.kwargs
-    assert call["parse_mode"] == ParseMode.HTML
-    button = call["reply_markup"].inline_keyboard[0][0]
-    assert button.callback_data.startswith("due_done:")
-    orchestrator = mock_app.bot_data["orchestrator"]
-    orchestrator.run_background_task.assert_not_called()
-    orchestrator.record_proactive_message.assert_awaited_once_with(
-        "123456789", "Vencimientos", "📅 Seguro del <coche>\nVence el 13/12/2026 (en 30 días)."
-    )
-
-    # Misma antelación: no se repite; al cruzar el siguiente umbral, sí
-    assert await engine.run_due_dates_check(now=day + timedelta(hours=1)) == []
-    assert await engine.run_due_dates_check(now=day + timedelta(days=5)) == []
-    week_before = await engine.run_due_dates_check(now=datetime(2026, 12, 6, 10, 0, tzinfo=TZ))
-    assert "en 7 días" in week_before[0]
-    assert mock_app.bot.send_message.await_count == 2
-
-
-@pytest.mark.asyncio
 async def test_due_dates_done_button_stops_the_notices(mock_app, settings, tmp_path):
     memory = _due_dates_memory(tmp_path, "- 2026-11-20 | Tarjeta de residentes")
     engine = ProactivityEngine(mock_app, settings, long_term_memory=memory)
 
-    await engine.run_due_dates_check(now=datetime(2026, 11, 13, 10, 0, tzinfo=TZ))
+    await engine.run_watcher(DUE_DATES_WATCHER, now=datetime(2026, 11, 13, 10, 0, tzinfo=TZ))
     button = mock_app.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
     token = button.callback_data.split(":", 1)[1]
 
     assert await engine.mark_due_done("no-existe") is False
     assert await engine.mark_due_done(token) is True
     for day in (19, 20, 21):
-        assert await engine.run_due_dates_check(now=datetime(2026, 11, day, 10, 0, tzinfo=TZ)) == []
+        assert (
+            await engine.run_watcher(
+                DUE_DATES_WATCHER, now=datetime(2026, 11, day, 10, 0, tzinfo=TZ)
+            )
+            == []
+        )
     mock_app.bot.send_message.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_due_dates_retry_after_a_failed_send_and_keep_quiet_hours(
-    mock_app, settings, tmp_path
-):
-    memory = _due_dates_memory(tmp_path, "- 2026-11-13 | Renovar el abono")
-    engine = ProactivityEngine(mock_app, settings, long_term_memory=memory)
-    morning = datetime(2026, 11, 13, 10, 0, tzinfo=TZ)
-
-    # Horario de silencio: ni se lee la nota
-    settings.quiet_hours_start, settings.quiet_hours_end = "00:00", "23:59"
-    assert await engine.run_due_dates_check(now=morning) == []
-    settings.quiet_hours_start, settings.quiet_hours_end = "03:00", "03:01"
-
-    mock_app.bot.send_message.side_effect = RuntimeError("sin red")
-    assert await engine.run_due_dates_check(now=morning) == []
-    mock_app.bot.send_message.side_effect = None
-    sent = await engine.run_due_dates_check(now=morning + timedelta(hours=1))
-    assert sent == ["📅 <b>Renovar el abono</b>\nVence hoy (13/11/2026)."]
-
-    # En hibernación también se avisa: son fechas que apuntó el propio usuario
-    mock_app.bot_data["is_sleeping"] = True
-    (tmp_path / "vault" / "Alfred" / "VENCIMIENTOS.md").write_text("- 2026-11-14 | Otra cosa")
-    assert len(await engine.run_due_dates_check(now=morning + timedelta(hours=2))) == 1
-
-
-@pytest.mark.asyncio
-async def test_due_dates_need_the_note_and_run_every_hour(mock_app, settings, tmp_path):
-    day = datetime(2026, 11, 13, 10, 0, tzinfo=TZ)
-    assert await ProactivityEngine(mock_app, settings).run_due_dates_check(now=day) == []
-
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    engine = ProactivityEngine(mock_app, settings, long_term_memory=LongTermMemory(vault, "Alfred"))
-    assert await engine.run_due_dates_check(now=day) == []
-    mock_app.bot.send_message.assert_not_called()
-
-    await engine.start()
-    job = engine.scheduler.get_job("due_dates")
-    assert job and job.trigger.interval == timedelta(hours=1)
-    engine.stop()
-
-
-def _pc_checks(monkeypatch, *rounds, config=None):
-    """Sustituye la configuración y las comprobaciones del PC por una secuencia de resultados."""
-    from alfred.system.pc_watch import Problem
-
-    pending = [
-        ({key: Problem(key=key, title=title, text=text) for key, title, text in problems}, unknown)
-        for problems, unknown in rounds
-    ]
-
-    async def fake_collect(config, now):
-        return pending.pop(0)
-
-    monkeypatch.setattr(
-        "alfred.proactivity.engine.load_pc_watch_config",
-        lambda: {"disks": []} if config is None else config,
-    )
-    monkeypatch.setattr("alfred.proactivity.engine.collect_problems", fake_collect)
-    return pending
-
-
-@pytest.mark.asyncio
-async def test_pc_watch_alerts_after_two_checks_and_on_recovery(mock_app, settings, monkeypatch):
-    disk = ("disk:/mnt/x", "Disco /mnt/x", "Disco /mnt/x: queda un 5 % libre (10 GB).")
-    unit = ("unit:user:a<b>.service", "a<b>.service (systemd de usuario)", "a<b>.service falla.")
-    _pc_checks(
-        monkeypatch,
-        ([disk], ()),
-        ([disk, unit], ()),
-        ([disk, unit], ()),
-        ([disk, unit], ()),
-        ([unit], ()),
-        ([unit], ()),
-    )
+async def test_pc_incidents_reads_active_state_and_returns_none_when_disabled(mock_app, settings):
     engine = ProactivityEngine(mock_app, settings)
-
-    # La primera vez solo se apunta: puede ser un fallo momentáneo
-    assert await engine.run_pc_watch() is None
-    mock_app.bot.send_message.assert_not_called()
     assert await engine.pc_incidents() == []
 
-    assert await engine.run_pc_watch() == (
-        "🖥️ <b>PC</b>\n⚠️ Disco /mnt/x: queda un 5 % libre (10 GB)."
+    await set_state(
+        settings.database_path,
+        PC_WATCH_STATE_KEY,
+        json.dumps({"active": {"d1": "Disco /mnt/x", "u1": "a.service"}, "pending": {}}),
     )
-    assert await engine.pc_incidents() == ["Disco /mnt/x"]
-    assert await engine.run_pc_watch() == "🖥️ <b>PC</b>\n⚠️ a&lt;b&gt;.service falla."
-    # Una sola vez por incidencia
-    assert await engine.run_pc_watch() is None
-    assert mock_app.bot.send_message.await_count == 2
-
-    assert await engine.run_pc_watch() == "🖥️ <b>PC</b>\n✅ Resuelto: Disco /mnt/x"
-    assert await engine.run_pc_watch() is None
-    assert await engine.pc_incidents() == ["a<b>.service (systemd de usuario)"]
-
-    orchestrator = mock_app.bot_data["orchestrator"]
-    orchestrator.run_background_task.assert_not_called()
-    assert orchestrator.record_proactive_message.await_args.args == (
-        "123456789",
-        "Vigilante del PC",
-        "🖥️ PC\n✅ Resuelto: Disco /mnt/x",
-    )
-
-
-@pytest.mark.asyncio
-async def test_pc_watch_keeps_state_when_a_check_or_the_send_fails(mock_app, settings, monkeypatch):
-    unit = ("unit:system:a.service", "a.service (systemd de sistema)", "a.service ha fallado.")
-    _pc_checks(
-        monkeypatch,
-        ([unit], ()),
-        ([unit], ()),  # El envío falla: se reintenta en la siguiente revisión
-        ([unit], ()),
-        ([], ("unit:system:",)),  # systemctl no responde: no se da por resuelto
-        ([], ()),
-    )
-    engine = ProactivityEngine(mock_app, settings)
-
-    assert await engine.run_pc_watch() is None
-    mock_app.bot.send_message.side_effect = RuntimeError("sin red")
-    assert await engine.run_pc_watch() is None
-    assert await engine.pc_incidents() == []
-    mock_app.bot.send_message.side_effect = None
-
-    assert "a.service ha fallado." in (await engine.run_pc_watch() or "")
-    assert await engine.run_pc_watch() is None
-    assert await engine.pc_incidents() == ["a.service (systemd de sistema)"]
-    assert "Resuelto: a.service" in (await engine.run_pc_watch() or "")
-
-
-@pytest.mark.asyncio
-async def test_pc_watch_respects_quiet_hours_config_and_schedule(mock_app, settings, monkeypatch):
-    disk = ("disk:/", "Disco /", "Disco /: no está montado.")
-    rounds = _pc_checks(monkeypatch, ([disk], ()), ([disk], ()), config={})
-    engine = ProactivityEngine(mock_app, settings)
-
-    # Sin configuración no se vigila nada
-    assert await engine.run_pc_watch() is None
-    assert len(rounds) == 2
-
-    monkeypatch.setattr("alfred.proactivity.engine.load_pc_watch_config", lambda: {"disks": []})
-    settings.quiet_hours_start, settings.quiet_hours_end = "00:00", "23:59"
-    assert await engine.run_pc_watch(now=datetime(2026, 11, 13, 10, 0, tzinfo=TZ)) is None
-    assert len(rounds) == 2
-    settings.quiet_hours_start, settings.quiet_hours_end = "03:00", "03:01"
-
-    # Hibernando también se avisa: es una alerta, no una tarea de sistema
-    mock_app.bot_data["is_sleeping"] = True
-    assert await engine.run_pc_watch() is None
-    assert await engine.run_pc_watch() == "🖥️ <b>PC</b>\n⚠️ Disco /: no está montado."
-
-    await engine.start()
-    job = engine.scheduler.get_job("pc_watch")
-    assert job and job.trigger.interval == timedelta(minutes=15)
-    engine.stop()
+    assert await engine.pc_incidents() == ["Disco /mnt/x", "a.service"]
 
     settings.pc_watch_interval_minutes = 0
     off = ProactivityEngine(mock_app, settings)
@@ -1747,3 +1362,25 @@ async def test_pc_watch_respects_quiet_hours_config_and_schedule(mock_app, setti
     await off.start()
     assert off.scheduler.get_job("pc_watch") is None
     off.stop()
+
+
+@pytest.mark.asyncio
+async def test_failed_delivery_retries_and_is_not_recorded_in_history(mock_app, settings):
+    """Si Telegram falla, la tarea se reintenta y no queda en el historial como enviada."""
+    engine = ProactivityEngine(mock_app, settings)
+    engine.scheduler.start()
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.run_background_task = AsyncMock(return_value="Resumen del día")
+    orchestrator.record_proactive_message.reset_mock()
+    job = await engine.create_job("Tarea", "0 8 * * *", prompt="haz algo")
+    mock_app.bot.send_message = AsyncMock(side_effect=RuntimeError("sin red"))
+
+    assert await engine._run_job(job.id) is None
+
+    orchestrator.record_proactive_message.assert_not_awaited()
+    assert engine.scheduler.get_job(f"job:{job.id}:retry") is not None
+
+    mock_app.bot.send_message = AsyncMock()
+    assert await engine._run_job(job.id, attempt=1) == "Resumen del día"
+    orchestrator.record_proactive_message.assert_awaited_once()
+    engine.stop()

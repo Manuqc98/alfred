@@ -137,6 +137,7 @@ def main() -> None:
                     settings,
                     settings.deep_think_fallback_model.strip(),
                     fallback_chain=dt_fallbacks,
+                    timeout_ms=180_000,
                 )
             except Exception as e:
                 logger.warning(
@@ -160,7 +161,12 @@ def main() -> None:
                 settings,
                 orchestrator,
                 mcp_manager,
-                get_llm_provider(settings, settings.gym_planner_model, fallback_chain=fallbacks),
+                get_llm_provider(
+                    settings,
+                    settings.gym_planner_model,
+                    fallback_chain=fallbacks,
+                    timeout_ms=180_000,
+                ),
                 vault_writer,
             )
             logger.info("Planificador de gimnasio listo: %s", settings.gym_planner_model)

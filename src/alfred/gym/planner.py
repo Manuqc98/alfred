@@ -52,7 +52,8 @@ from alfred.health.summary import week_summary
 from alfred.llm.base import LLMProvider
 from alfred.llm.errors import describe_llm_error
 from alfred.llm.types import GenerateOptions, Message
-from alfred.memory.db import get_state, set_state
+from alfred.mcp.client import parse_mcp_json
+from alfred.memory.db import get_json_state, set_state
 from alfred.proactivity.hevy_week import plan_summary, week_folders, week_routines
 from alfred.security.permissions import PermissionLevel
 from alfred.vault.capture import VaultWriter
@@ -147,9 +148,9 @@ class GymPlanner:
             raise PlannerError(f"'{name}' no devolvió JSON.") from None
 
     async def _try_json(self, name: str, arguments: Dict[str, Any]) -> Any:
-        """Como _call_json, pero None si la herramienta falla."""
+        """Invoca una herramienta y devuelve su objeto JSON, o None si falla o indica error."""
         try:
-            return await self._call_json(name, arguments)
+            return parse_mcp_json(name, await self._call(name, arguments))
         except Exception as err:
             logger.warning("Planificador: '%s' falló (%s).", name, type(err).__name__)
             return None
@@ -211,26 +212,29 @@ class GymPlanner:
                 "Planificador: no se importaron entrenos nuevos (%s).", type(err).__name__
             )
 
-        catalog = parse_catalog(await self._call_json("hevy_exercise_catalog", {}))
+        catalog_raw, history_data, folders, routines, calendar = await asyncio.gather(
+            self._call_json("hevy_exercise_catalog", {}),
+            self._call_json(
+                "hevy_query_sql", {"sql_query": history_sql(today - timedelta(days=HISTORY_DAYS))}
+            ),
+            self._call_json("hevy_get_folders", {}),
+            self._call_json("hevy_list_routines", {}),
+            self._call_json(
+                "gcal_list_events",
+                {
+                    "days_behind": max(0, (today - monday).days),
+                    "days_ahead": max(1, (sunday - today).days + 1),
+                },
+            ),
+        )
+        catalog = parse_catalog(catalog_raw)
         if not catalog:
             raise PlannerError("El catálogo de ejercicios está vacío.")
-        history_data = await self._call_json(
-            "hevy_query_sql", {"sql_query": history_sql(today - timedelta(days=HISTORY_DAYS))}
-        )
         rows = items(history_data, "rows")
-        folders = await self._call_json("hevy_get_folders", {})
-        routines = await self._call_json("hevy_list_routines", {})
-        calendar = await self._call_json(
-            "gcal_list_events",
-            {
-                "days_behind": max(0, (today - monday).days),
-                "days_ahead": max(1, (sunday - today).days + 1),
-            },
-        )
         events = [e for e in parse_events(calendar, self.tz) if monday <= e.day <= sunday]
 
-        previous: Dict[str, Any] = json.loads(
-            await get_state(self.orchestrator.db_path, STATE_PREFIX + monday.isoformat()) or "{}"
+        previous: Dict[str, Any] = await get_json_state(
+            self.orchestrator.db_path, STATE_PREFIX + monday.isoformat(), {}
         )
         # La semana se rehace entera: su carpeta «Semana …» (sea de quien sea) y lo que creó
         # el planificador. El resto de rutinas ocupa sitio en Hevy
@@ -328,45 +332,89 @@ class GymPlanner:
     # Creación
     # ------------------------------------------------------------------------------------
 
-    async def _remove_previous(self, monday: date, data: _WeekData) -> List[str]:
+    async def _remove_previous(
+        self, monday: date, data: _WeekData
+    ) -> Tuple[List[str], Dict[str, Any]]:
         """Borra lo que el planificador creó para esa semana y su carpeta «Semana …» (ADR-022)."""
         problems: List[str] = []
-        failed_events = 0
-        for event_id in data.previous.get("events", {}).values():
+        remaining_events: Dict[str, str] = {}
+        for key, event_id in data.previous.get("events", {}).items():
             if not _status_ok(
                 await self._try_json("gcal_delete_event", {"event_id": str(event_id)})
             ):
-                failed_events += 1
-        failed_routines = 0
-        for routine in data.replace_routines:
-            result = await self._try_json("hevy_delete_routine", {"routine_id": str(routine["id"])})
+                remaining_events[
+                    f"prev_{key}" if not str(key).startswith("prev_") else str(key)
+                ] = str(event_id)
+
+        remaining_routines: Dict[str, str] = {}
+        failed_folder_ids: set[Any] = set()
+        for idx, routine in enumerate(data.replace_routines):
+            rid = str(routine["id"])
+            result = await self._try_json("hevy_delete_routine", {"routine_id": rid})
             if not _status_ok(result):
-                failed_routines += 1
+                remaining_routines[f"prev_{idx}"] = rid
+                if routine.get("folder_id") is not None:
+                    failed_folder_ids.add(routine.get("folder_id"))
+
+        remaining_folder_id: Optional[Any] = None
         for folder_id in data.replace_folder_ids:
-            if folder_id is not None:
+            if folder_id is None:
+                continue
+            if folder_id in failed_folder_ids:
+                remaining_folder_id = folder_id
+                continue
+            if not _status_ok(
                 await self._try_json("hevy_delete_folder", {"folder_id": int(folder_id)})
-        await set_state(self.orchestrator.db_path, STATE_PREFIX + monday.isoformat(), "")
-        if failed_events:
-            problems.append(f"No he podido borrar {failed_events} eventos del plan anterior.")
-        if failed_routines:
-            problems.append(f"No he podido borrar {failed_routines} rutinas del plan anterior.")
+            ):
+                remaining_folder_id = folder_id
+
+        leftover: Dict[str, Any] = {
+            "folder_id": remaining_folder_id,
+            "routines": remaining_routines,
+            "events": remaining_events,
+        }
+        has_leftover = bool(
+            remaining_events or remaining_routines or remaining_folder_id is not None
+        )
+        await set_state(
+            self.orchestrator.db_path,
+            STATE_PREFIX + monday.isoformat(),
+            json.dumps(leftover) if has_leftover else "",
+        )
+        if remaining_events:
+            problems.append(
+                f"No he podido borrar {len(remaining_events)} eventos del plan anterior."
+            )
+        if remaining_routines:
+            problems.append(
+                f"No he podido borrar {len(remaining_routines)} rutinas del plan anterior."
+            )
         logger.info(
             "Planificador: plan anterior retirado (%d eventos, %d rutinas, %d carpetas; %d fallos).",
             len(data.previous.get("events", {})),
             len(data.replace_routines),
             len(data.replace_folder_ids),
-            failed_events + failed_routines,
+            len(remaining_events) + len(remaining_routines),
         )
-        return problems
+        return problems, leftover
 
     async def _apply(self, plan: WeekPlan, monday: date, data: _WeekData) -> Dict[str, Any]:
-        created: Dict[str, Any] = {"folder_id": None, "routines": {}, "events": {}, "errors": []}
-        created["errors"] += await self._remove_previous(monday, data)
+        problems, leftover = await self._remove_previous(monday, data)
+        created: Dict[str, Any] = {
+            "folder_id": None,
+            "routines": dict(leftover["routines"]),
+            "events": dict(leftover["events"]),
+            "errors": problems,
+        }
         state_key = STATE_PREFIX + monday.isoformat()
 
         async def save() -> None:
-            # Tras cada paso: si algo falla a medias, «Rehacer» sabe qué borrar
-            state = {k: created[k] for k in ("folder_id", "routines", "events")}
+            # Tras cada paso: si algo falla a medias, «Rehacer» sabe qué borrar (y conserva fallos previos)
+            state = {
+                "folder_id": created["folder_id"] or leftover["folder_id"],
+                "routines": created["routines"],
+                "events": created["events"],
+            }
             await set_state(self.orchestrator.db_path, state_key, json.dumps(state))
 
         folder = await self._try_json("hevy_create_folder", {"title": folder_title(plan, monday)})
