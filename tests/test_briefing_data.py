@@ -299,3 +299,65 @@ def test_hevy_week_deterministic_workouts_and_strict_prs():
         == "- **Bench Press (Barbell)**: 1RM est. 93,3 kg (+3,3 kg sobre 90,0 kg; máx. 80 kg)"
     )
     assert format_new_records([]) == "- Sin nuevos récords esta semana."
+
+
+def test_weekly_review_deduplicates_day_prefix_agenda_error_and_focuses_heading():
+    from alfred.proactivity.briefing_data import assemble_weekly_review
+    from alfred.proactivity.hevy_week import format_week_workouts
+
+    workouts = [
+        {
+            "workout_date": "2026-11-23",
+            "title": "Lunes 23/11 — Fuerza de pierna",
+            "duration_minutes": 60,
+            "total_sets": 18,
+            "total_volume_kg": 4508,
+        },
+        {
+            "workout_date": "2026-11-24",
+            "title": "mar 24/11 — Tren superior",
+            "duration_minutes": 40,
+            "total_sets": 16,
+            "total_volume_kg": 3200,
+        },
+    ]
+    workouts_md = format_week_workouts(workouts)
+    assert workouts_md == (
+        "- **lun 23/11 — Fuerza de pierna**: 60 min · 18 series · 4.508 kg\n"
+        "- **mar 24/11 — Tren superior**: 40 min · 16 series · 3.200 kg"
+    )
+
+    err = "- ⚠️ Google Calendar no disponible."
+    review = assemble_weekly_review(
+        date(2026, 11, 23),
+        date(2026, 11, 29),
+        workouts_section=workouts_md,
+        past_events_section=err,
+        next_events_section=err,
+        tasks_section="- Sin tareas.",
+        inbox_section="- Sin notas.",
+        focuses_text=(
+            "🎩 **Focos Estratégicos para la Próxima Semana**\n\n"
+            "1. Cerrar gestiones pendientes.\n"
+            "2. Mantener tres sesiones de fuerza.\n"
+            "3. Vaciar el inbox."
+        ),
+    )
+    assert review.count("Google Calendar no disponible") == 1
+    assert "**Esta semana:**" not in review
+    assert "**Próxima semana:**" not in review
+    assert "Focos Estratégicos" not in review
+    assert "🎯 **Focos para la próxima semana**\n1. Cerrar gestiones pendientes." in review
+
+    fallback = assemble_weekly_review(
+        date(2026, 11, 23),
+        date(2026, 11, 29),
+        workouts_section=workouts_md,
+        past_events_section="- lun 23/11: Reunión",
+        next_events_section="- mar 01/12: Dentista",
+        tasks_section="- Sin tareas.",
+        inbox_section="- Sin notas.",
+        focuses_text="⚠️ No he podido generar los focos con IA (cuota agotada).",
+    )
+    assert "**Esta semana:**" in fallback and "**Próxima semana:**" in fallback
+    assert "⚠️ No he podido generar los focos con IA (cuota agotada)." in fallback

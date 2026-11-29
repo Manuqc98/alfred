@@ -39,6 +39,7 @@ WEEKLY_REVIEW_PROMPT = """A partir de este resumen factual ya calculado de la se
 </datos>
 
 Reglas:
+- Empieza directamente por "1.", sin título, encabezado ni introducción previa.
 - No repitas los listados de entrenos, eventos, tareas ni notas: ya se muestran antes en el mensaje.
 - Apóyate solo en los datos de arriba (carga de entrenamiento, agenda próxima, tareas pendientes o vencidas y notas del inbox). No inventes datos."""
 

@@ -621,6 +621,18 @@ def assemble_morning_briefing(
     return "\n\n".join(sections)
 
 
+_NUMBERED_ITEM_RE = re.compile(r"^\s*1[.)]\s", re.MULTILINE)
+
+
+def _strip_leading_heading(text: str) -> str:
+    """Quita encabezados o introducciones previas a una lista numerada ya titulada por código."""
+    stripped = text.strip()
+    match = _NUMBERED_ITEM_RE.search(stripped)
+    if match and match.start() > 0:
+        return stripped[match.start() :].strip()
+    return stripped
+
+
 def assemble_weekly_review(
     week_start: date,
     today: date,
@@ -633,13 +645,21 @@ def assemble_weekly_review(
     focuses_text: Optional[str],
 ) -> str:
     """Ensambla la Revisión Semanal híbrida: hechos en código + 3 focos de IA."""
+    if past_events_section.strip() == next_events_section.strip() and "⚠️" in past_events_section:
+        agenda_section = f"📅 **Agenda**\n{past_events_section.strip()}"
+    else:
+        agenda_section = (
+            f"📅 **Agenda**\n**Esta semana:**\n{past_events_section}\n"
+            f"**Próxima semana:**\n{next_events_section}"
+        )
     sections = [
         f"🗓️ **Revisión Semanal — semana del {week_start:%d/%m} al {today:%d/%m}**",
         f"🏋️ **Entrenos (últimos 7 días)**\n{workouts_section}",
-        f"📅 **Agenda**\n**Esta semana:**\n{past_events_section}\n**Próxima semana:**\n{next_events_section}",
+        agenda_section,
         f"✅ **Tareas**\n{tasks_section}",
         f"📥 **Inbox de la semana**\n{inbox_section}",
     ]
     if focuses_text and focuses_text.strip():
-        sections.append(f"🎯 **Focos para la próxima semana**\n{focuses_text.strip()}")
+        clean_focuses = _strip_leading_heading(focuses_text)
+        sections.append(f"🎯 **Focos para la próxima semana**\n{clean_focuses}")
     return "\n\n".join(sections)

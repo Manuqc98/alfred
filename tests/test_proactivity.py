@@ -47,7 +47,7 @@ def _tool_res(name: str, payload, *, is_error: bool = False) -> ToolResult:
     return ToolResult(call_id=f"prefetch_{name}", name=name, content=wrapped, is_error=is_error)
 
 
-def _default_collect_results(calls):
+def _default_collect_results(calls, **_kwargs):
     results = []
     for name, _ in calls:
         if name == "gcal_list_events":
@@ -727,7 +727,7 @@ async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, 
     assert "❌ **No realizada:** Jueves — Torso" in review.args[0]
     # Entrenos, récords y cruce plan vs hecho salen calculados en código en el informe final
     assert text.startswith("🏋️ **Entrenos realizados**")
-    assert "Lunes — Pierna**: 62 min · 16 series · 7.500 kg" in text
+    assert "- **lun 23/11 — Pierna**: 62 min · 16 series · 7.500 kg" in text
     assert "Squat (Barbell)**: 1RM est. 116,7 kg (+4,7 kg sobre 112,0 kg; máx. 100 kg)" in text
     assert "Curl de bíceps" not in text  # Primera vez (mejor_1rm_antes=None) no cuenta como récord
     assert "📋 **Plan frente a lo hecho**" in text

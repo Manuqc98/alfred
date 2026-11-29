@@ -719,7 +719,9 @@ class ProactivityEngine:
                     "Revisión Semanal: no se pudieron importar entrenos nuevos (%s).",
                     type(err).__name__,
                 )
-        results = await orchestrator.collect_tool_results(self._weekly_review_sources(week_start))
+        results = await orchestrator.collect_tool_results(
+            self._weekly_review_sources(week_start), max_output_chars=60000
+        )
 
         workouts_rows = parse_sql_rows(tool_result_text(results, "hevy_query_sql"))
         workouts_section = format_week_workouts(

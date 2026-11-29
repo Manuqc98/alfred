@@ -32,7 +32,8 @@ _DAY_NAMES: Dict[str, int] = {
     "dom": 6,
 }
 _DAY_PREFIX_RE = re.compile(
-    r"^(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)"
+    r"^(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo"
+    r"|lun|mar|mi[eé]|jue|vie|s[aá]b|dom)"
     r"(?:\s+\d{1,2}/\d{1,2})?\s*[—–\-:]\s*",
     re.IGNORECASE,
 )
@@ -198,6 +199,17 @@ def _format_day_label(raw_date: Any) -> str:
     return f"{WEEKDAYS_SHORT[day.weekday()]} {day:%d/%m}"
 
 
+def _strip_day_prefixes(text: Any) -> str:
+    """Elimina prefijos de día/fecha al inicio del título conservando el formato original."""
+    cleaned = _dedup_title(text)
+    while True:
+        stripped = _DAY_PREFIX_RE.sub("", cleaned, count=1).strip()
+        if stripped == cleaned or not stripped:
+            break
+        cleaned = stripped
+    return cleaned
+
+
 def format_week_workouts(
     rows: Optional[List[Dict[str, Any]]],
     *,
@@ -212,7 +224,7 @@ def format_week_workouts(
     lines: List[str] = []
     for row in rows:
         day_label = _format_day_label(row.get("workout_date"))
-        title = _dedup_title(row.get("title") or "Entreno")
+        title = _strip_day_prefixes(row.get("title") or "Entreno")
         stats: List[str] = []
         duration = _as_float(row.get("duration_minutes"))
         if duration is not None and duration > 0:
@@ -237,13 +249,7 @@ def _routine_weekday(title: str) -> Optional[int]:
 
 def _core_title(title: str) -> str:
     """Título sin prefijos de día/fecha para comparar rutinas y entrenos."""
-    cleaned = _dedup_title(title)
-    while True:
-        stripped = _DAY_PREFIX_RE.sub("", cleaned, count=1).strip()
-        if stripped == cleaned or not stripped:
-            break
-        cleaned = stripped
-    return _fold(cleaned)
+    return _fold(_strip_day_prefixes(title))
 
 
 def _fmt_kg(value: float) -> str:
