@@ -61,7 +61,7 @@ Responde solo con un objeto JSON con esta forma:
       "date": "AAAA-MM-DD",
       "start": "HH:MM",
       "end": "HH:MM",
-      "title": "lo que se entrena",
+      "title": "lo que se entrena (sin repetir el día ni la fecha)",
       "focus": "pierna | torso | mixto",
       "notes": "objetivo de la sesión y bloques sin ejercicio en el catálogo",
       "exercises": [

@@ -659,7 +659,8 @@ async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, 
     mcp = _hevy_mcp(delete_fails=frozenset({"b"}))
     mock_app.bot_data["mcp_manager"] = mcp
     orchestrator = mock_app.bot_data["orchestrator"]
-    monday = datetime.now(TZ).date() - timedelta(days=datetime.now(TZ).weekday())
+    friday = datetime(2026, 11, 27, 10, 0, tzinfo=TZ)
+    monday = friday.date() - timedelta(days=friday.weekday())
     orchestrator.collect_tool_results = AsyncMock(
         return_value=[
             _tool_res(
@@ -704,7 +705,7 @@ async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, 
     )
     engine = ProactivityEngine(mock_app, settings)
 
-    text = await engine.run_hevy_weekly()
+    text = await engine.run_hevy_weekly(now=friday)
 
     calls = [c.args for c in mcp.call_tool.await_args_list]
     assert calls[0] == ("hevy_sync_incremental", {})  # Primero importa los entrenos nuevos
@@ -718,19 +719,233 @@ async def test_hevy_weekly_reviews_with_ai_then_deletes_week_routines(mock_app, 
     # Si falló una rutina de la carpeta 1, la carpeta 1 no se intenta borrar
     assert not [a for n, a in calls if n == "hevy_delete_folder"]
     sql = [c[1]["sql_query"] for c in orchestrator.collect_tool_results.await_args.args[0]]
-    assert all(monday.isoformat() in q for q in sql)
+    assert len(sql) == 3 and all(monday.isoformat() in q for q in sql)
     review = orchestrator.run_background_task.await_args
     assert review.kwargs["include_tools"] == frozenset()
     assert "Análisis conciso" in review.args[0]
-    assert "[hevy_rutinas] - Lunes — Pierna" in review.args[0]
-    assert "Plan frente a lo hecho" in review.args[0]
-    # Entrenos y récords salen calculados en código en el informe final
+    assert "[hevy_plan]" in review.args[0]
+    assert "❌ **No realizada:** Jueves — Torso" in review.args[0]
+    # Entrenos, récords y cruce plan vs hecho salen calculados en código en el informe final
     assert text.startswith("🏋️ **Entrenos realizados**")
     assert "Lunes — Pierna**: 62 min · 16 series · 7.500 kg" in text
     assert "Squat (Barbell)**: 1RM est. 116,7 kg (+4,7 kg sobre 112,0 kg; máx. 100 kg)" in text
     assert "Curl de bíceps" not in text  # Primera vez (mejor_1rm_antes=None) no cuenta como récord
+    assert "📋 **Plan frente a lo hecho**" in text
+    assert "✅ **Completada según plan:** Lunes — Pierna" in text
+    assert "❌ **No realizada:** Jueves — Torso" in text
     assert "Buena progresión en pierna." in text
     assert "• Lunes — Pierna" in text and "No he podido borrar rutinas:** Jueves — Torso" in text
+
+
+def test_hevy_weekly_regression_27_nov_missed_thursday_and_exercise_deviations():
+    """Regresión 2026-11-27: el jueves no se entrenó y hubo desviaciones en lunes y martes."""
+    from alfred.proactivity.hevy_week import format_plan_vs_actual, format_week_workouts
+
+    monday = date(2026, 11, 23)
+    planned = [
+        {
+            "id": "r_thu",
+            "title": "Jueves 26/11 — Jueves 26/11 — Plio, isométrico, potencia y tracciones",
+            "folder_id": 1,
+            "exercises": [
+                {
+                    "title": "Hang Clean",
+                    "es_title": "Cargada Colgante",
+                    "sets": [{"indicator": "normal", "weight_kg": 67.5, "reps": 2}] * 2,
+                }
+            ],
+        },
+        {
+            "id": "r_mon",
+            "title": "Lunes 23/11 — Lunes 23/11 — Fuerza de pierna + potencia y plio (ATG)",
+            "folder_id": 1,
+            "exercises": [
+                {
+                    "title": "Air Bike",
+                    "es_title": "Bicicleta de Aire",
+                    "sets": [{"indicator": "warmup", "duration_seconds": 240}],
+                },
+                {
+                    "title": "Hang Clean",
+                    "es_title": "Cargada Colgante",
+                    "sets": [{"indicator": "normal", "weight_kg": 67.5, "reps": 2}] * 2,
+                },
+                {
+                    "title": "Squat (Barbell)",
+                    "es_title": "Sentadilla (Barra)",
+                    "sets": [{"indicator": "normal", "weight_kg": 90.0, "reps": 5}] * 3,
+                },
+                {
+                    "title": "Press Pierna Gym 80 Unilateral",
+                    "es_title": "Press Pierna Gym 80 Unilateral",
+                    "sets": [{"indicator": "normal", "weight_kg": 52.5, "reps": 8}],
+                },
+            ],
+        },
+        {
+            "id": "r_tue",
+            "title": "Martes 24/11 — Martes 24/11 — Tren superior e isométrico pre-pista",
+            "folder_id": 1,
+            "exercises": [
+                {
+                    "title": "Extensión De Cuádriceps Unilateral (Isométrico)",
+                    "es_title": "Extensión De Cuádriceps Unilateral (Isométrico)",
+                    "sets": [{"indicator": "normal", "weight_kg": 35.0, "duration_seconds": 45}]
+                    * 2,
+                },
+                {
+                    "title": "Bench Press (Barbell)",
+                    "es_title": "Press de Banca (Barra)",
+                    "sets": [{"indicator": "normal", "weight_kg": 72.5, "reps": 6}] * 3,
+                },
+            ],
+        },
+    ]
+    workouts = [
+        {
+            "workout_date": "2026-11-23",
+            "title": "Lunes 23/11 — Lunes 23/11 — Fuerza de pierna + potencia y plio (ATG)",
+            "duration_minutes": 72,
+            "total_sets": 23,
+            "total_volume_kg": 4507.5,
+        },
+        {
+            "workout_date": "2026-11-24",
+            "title": "Martes 24/11 — Martes 24/11 — Tren superior e isométrico pre-pista",
+            "duration_minutes": 34,
+            "total_sets": 20,
+            "total_volume_kg": 3633.0,
+        },
+    ]
+    sets = [
+        {
+            "workout_date": "2026-11-23",
+            "workout_title": workouts[0]["title"],
+            "exercise_title": "Hang Clean",
+            "set_type": "normal",
+            "weight_kg": 67.5,
+            "reps": 2,
+            "duration_seconds": None,
+        },
+        {
+            "workout_date": "2026-11-23",
+            "workout_title": workouts[0]["title"],
+            "exercise_title": "Hang Clean",
+            "set_type": "normal",
+            "weight_kg": 67.5,
+            "reps": 1,
+            "duration_seconds": None,
+        },
+        {
+            "workout_date": "2026-11-23",
+            "workout_title": workouts[0]["title"],
+            "exercise_title": "Squat (Barbell)",
+            "set_type": "normal",
+            "weight_kg": 90.0,
+            "reps": 5,
+            "duration_seconds": None,
+        },
+        {
+            "workout_date": "2026-11-23",
+            "workout_title": workouts[0]["title"],
+            "exercise_title": "Squat (Barbell)",
+            "set_type": "normal",
+            "weight_kg": 90.0,
+            "reps": 5,
+            "duration_seconds": None,
+        },
+        {
+            "workout_date": "2026-11-23",
+            "workout_title": workouts[0]["title"],
+            "exercise_title": "Squat (Barbell)",
+            "set_type": "normal",
+            "weight_kg": 90.0,
+            "reps": 5,
+            "duration_seconds": None,
+        },
+        {
+            "workout_date": "2026-11-23",
+            "workout_title": workouts[0]["title"],
+            "exercise_title": "Press Pierna Gym 80 Unilateral",
+            "set_type": "normal",
+            "weight_kg": 52.5,
+            "reps": 4,
+            "duration_seconds": None,
+        },
+        {
+            "workout_date": "2026-11-24",
+            "workout_title": workouts[1]["title"],
+            "exercise_title": "Extensión De Cuádriceps Unilateral (Isométrico)",
+            "set_type": "normal",
+            "weight_kg": 20.0,
+            "reps": None,
+            "duration_seconds": 40,
+        },
+        {
+            "workout_date": "2026-11-24",
+            "workout_title": workouts[1]["title"],
+            "exercise_title": "Extensión De Cuádriceps Unilateral (Isométrico)",
+            "set_type": "normal",
+            "weight_kg": 20.0,
+            "reps": None,
+            "duration_seconds": 40,
+        },
+        {
+            "workout_date": "2026-11-24",
+            "workout_title": workouts[1]["title"],
+            "exercise_title": "Bench Press (Barbell)",
+            "set_type": "normal",
+            "weight_kg": 72.5,
+            "reps": 6,
+            "duration_seconds": None,
+        },
+        {
+            "workout_date": "2026-11-24",
+            "workout_title": workouts[1]["title"],
+            "exercise_title": "Bench Press (Barbell)",
+            "set_type": "normal",
+            "weight_kg": 72.5,
+            "reps": 6,
+            "duration_seconds": None,
+        },
+        {
+            "workout_date": "2026-11-24",
+            "workout_title": workouts[1]["title"],
+            "exercise_title": "Bench Press (Barbell)",
+            "set_type": "normal",
+            "weight_kg": 72.5,
+            "reps": 6,
+            "duration_seconds": None,
+        },
+    ]
+
+    workouts_md = format_week_workouts(workouts)
+    assert "Lunes 23/11 — Lunes 23/11" not in workouts_md
+    assert "Martes 24/11 — Martes 24/11" not in workouts_md
+
+    comparison = format_plan_vs_actual(planned, workouts, sets, monday)
+    assert comparison is not None
+    assert (
+        "❌ **No realizada:** Jueves 26/11 — Plio, isométrico, potencia y tracciones" in comparison
+    )
+    assert "Cargada Colgante (2+1 reps frente a 4 planificadas)" in comparison
+    assert "Press Pierna Gym 80 Unilateral (4 reps frente a 8 planificadas)" in comparison
+    assert "Extensión De Cuádriceps Unilateral (Isométrico) (20 kg frente a 35 kg)" in comparison
+    assert "Sentadilla" not in comparison and "Press de Banca" not in comparison
+
+    # Sesiones de sábado/domingo el viernes salen como «Pendiente», no «No realizada», y dos
+    # rutinas con el mismo título base no se roban el entreno de otro día
+    same_title = [
+        {"id": "1", "title": "Lunes 23/11 — Fuerza", "folder_id": 1, "exercises": []},
+        {"id": "2", "title": "Jueves 26/11 — Fuerza", "folder_id": 1, "exercises": []},
+        {"id": "3", "title": "Sábado 28/11 — Movilidad", "folder_id": 1, "exercises": []},
+    ]
+    only_thursday = [{"workout_date": "2026-11-26", "title": "Jueves 26/11 — Fuerza"}]
+    comp2 = format_plan_vs_actual(same_title, only_thursday, [], monday, today=date(2026, 11, 27))
+    assert comp2 is not None
+    assert "✅ **Completada según plan:** Jueves 26/11 — Fuerza" in comp2
+    assert "❌ **No realizada:** Lunes 23/11 — Fuerza" in comp2
+    assert "⏳ **Pendiente:** Sábado 28/11 — Movilidad" in comp2
 
 
 @pytest.mark.asyncio
@@ -825,6 +1040,7 @@ async def test_hevy_weekly_job_plans_next_week_after_the_review(mock_app, settin
     assert order[-1] == "plan" and "repaso" in order
     bot, chat_id, monday = planner.run_and_deliver.await_args.args
     assert chat_id == 123456789 and monday == next_monday(datetime.now(TZ).date())
+    assert planner.run_and_deliver.await_args.kwargs.get("skip_sync") is True
 
     # Si el planificador falla, la revisión no se repite ni falla
     planner.run_and_deliver = AsyncMock(side_effect=RuntimeError("caído"))
@@ -934,8 +1150,12 @@ async def test_weekly_review_job_prefetches_facts_and_uses_the_watch_week(mock_a
         "123456789", "Revisión Semanal", text
     )
 
+    # Si `hevy_sync_incremental` está disponible en MCP, el domingo sincroniza antes de leer SQL
+    sync_mcp = _briefing_manager("hevy_sync_incremental")
+    mock_app.bot_data["mcp_manager"] = sync_mcp
     await _ingest_days(settings.database_path, {"date": "2026-11-22", "steps": 9000})
     await engine.generate_weekly_review("123456789", title=job.title, now=sunday)
+    sync_mcp.call_tool.assert_awaited_once_with("hevy_sync_incremental", {})
     prompt = orchestrator.run_background_task.call_args.args[0]
     assert "<salud>\n[salud] Semana del" in prompt and "No hagas un apartado" in prompt
     assert "3 focos concretos para la próxima semana" in prompt

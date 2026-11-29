@@ -302,6 +302,17 @@ async def test_run_and_deliver_sends_the_plan_with_a_redo_button(setup):
     orchestrator.record_proactive_message.assert_awaited_once()
 
 
+async def test_skip_sync_avoids_duplicate_hevy_sync_after_weekly_review(setup):
+    build, _, _, _ = setup
+    mcp = FakeHevyAndCalendar()
+    result = await build(mcp, Scripted(_plan())).plan_week(
+        datetime(2026, 11, 23).date(), skip_sync=True
+    )
+
+    assert result.ok
+    assert "hevy_sync_incremental" not in mcp.names()
+
+
 def test_default_fallbacks_never_reach_flash_lite():
     settings = Settings(telegram_bot_token="t", telegram_allowed_user_id=1)
     assert settings.gym_planner_model == "gemini-4-argon"

@@ -388,3 +388,59 @@ def test_extract_section():
     )
     assert extract_section(text, "9.") == "## 9. Principios\nRIR 2"
     assert extract_section(text, "no existe") == ""
+
+
+def test_parse_plan_strips_duplicate_day_prefixes_and_formats_warmup_only_exercises():
+    """Regresión: evita «Lunes 30/11 — Lunes 30/11» y «Bicicleta de Aire:  (+1 calentamiento)»."""
+    from alfred.gym.plan import PlanExercise, PlanSet, routine_title
+
+    raw = _good_plan()
+    raw["sessions"][0]["title"] = "Lunes 23/11 — Lunes 23/11 — Pierna y potencia"
+    plan = parse_plan(raw)
+
+    assert plan.sessions[0].title == "Pierna y potencia"
+    assert routine_title(plan.sessions[0]) == "Lunes 23/11 — Pierna y potencia"
+
+    bike_warmup = PlanExercise(
+        template_id="BIKE",
+        sets=[PlanSet(indicator="warmup", duration_seconds=240)],
+    )
+    assert sets_text(bike_warmup) == "240 s (calentamiento)"
+
+
+def test_weight_duration_enforces_load_range():
+    """Los ejercicios `weight_duration` (p. ej. isométrico con carga) también validan el salto de peso."""
+    iso_catalog = {
+        **CATALOG,
+        "ISO": parse_catalog(
+            {
+                "exercises": [
+                    {
+                        "id": "ISO",
+                        "title": "Isometric Quad",
+                        "es_title": "Cuádriceps isométrico",
+                        "muscle_group": "quadriceps",
+                        "exercise_type": "weight_duration",
+                        "equipment": "machine",
+                    }
+                ]
+            }
+        )["ISO"],
+    }
+    iso_history = HISTORY_ROWS + [
+        {
+            "workout_date": "2026-11-16",
+            "start_time": "2026-11-16T19:00:00",
+            "workout_title": "Pierna",
+            "exercise_title": "Isometric Quad",
+            "set_type": "normal",
+            "weight_kg": 20.0,
+            "reps": None,
+        }
+    ]
+    raw = _good_plan()
+    raw["sessions"][0]["exercises"][1] = _exercise("ISO", 35, None, 4, seconds=45)
+    errors = validate_plan(
+        parse_plan(raw), _ctx(catalog=iso_catalog, history=parse_history(iso_history))
+    )
+    assert any("«Cuádriceps isométrico» a 35 kg" in e for e in errors)

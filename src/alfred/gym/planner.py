@@ -202,15 +202,18 @@ class GymPlanner:
         text = f"{memory.read('user').strip()}\n\n{memory.read('memory').strip()}".strip()
         return text[:PROFILE_CHARS] or "(sin perfil)"
 
-    async def _gather(self, monday: date, instructions: str) -> _WeekData:
+    async def _gather(
+        self, monday: date, instructions: str, *, skip_sync: bool = False
+    ) -> _WeekData:
         today = self._now().date()
         sunday = monday + timedelta(days=6)
-        try:
-            await self._call("hevy_sync_incremental", {})
-        except Exception as err:
-            logger.warning(
-                "Planificador: no se importaron entrenos nuevos (%s).", type(err).__name__
-            )
+        if not skip_sync:
+            try:
+                await self._call("hevy_sync_incremental", {})
+            except Exception as err:
+                logger.warning(
+                    "Planificador: no se importaron entrenos nuevos (%s).", type(err).__name__
+                )
 
         catalog_raw, history_data, folders, routines, calendar = await asyncio.gather(
             self._call_json("hevy_exercise_catalog", {}),
@@ -317,8 +320,12 @@ class GymPlanner:
                 errors = [str(err)]
             if plan is not None and not errors:
                 return plan, []
+            summary = "; ".join(" ".join(e.split())[:80] for e in errors[:3])
             logger.info(
-                "Planificador: el plan tiene %d errores (intento %d).", len(errors), attempt
+                "Planificador: el plan tiene %d errores (intento %d): %s",
+                len(errors),
+                attempt,
+                summary,
             )
             messages += [
                 Message.assistant(raw),
@@ -490,10 +497,12 @@ class GymPlanner:
     # Entrada
     # ------------------------------------------------------------------------------------
 
-    async def plan_week(self, monday: date, instructions: str = "") -> PlanResult:
+    async def plan_week(
+        self, monday: date, instructions: str = "", *, skip_sync: bool = False
+    ) -> PlanResult:
         async with self._lock:
             try:
-                data = await self._gather(monday, instructions)
+                data = await self._gather(monday, instructions, skip_sync=skip_sync)
             except Exception as err:
                 logger.warning(
                     "Planificador: no se pudieron reunir los datos (%s).", type(err).__name__
@@ -545,10 +554,16 @@ class GymPlanner:
             return PlanResult(True, plan_message(plan, monday, data.ctx.catalog, created), monday)
 
     async def run_and_deliver(
-        self, bot: Any, chat_id: int, monday: date, instructions: str = ""
+        self,
+        bot: Any,
+        chat_id: int,
+        monday: date,
+        instructions: str = "",
+        *,
+        skip_sync: bool = False,
     ) -> PlanResult:
         """Planifica, envía el resultado con el botón «Rehacer» y lo guarda en la conversación."""
-        result = await self.plan_week(monday, instructions)
+        result = await self.plan_week(monday, instructions, skip_sync=skip_sync)
         keyboard = InlineKeyboardMarkup(
             [
                 [

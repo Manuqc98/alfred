@@ -74,9 +74,10 @@ from alfred.proactivity.hevy_week import (
     exercises_sql,
     format_hevy_weekly_report,
     format_new_records,
+    format_plan_vs_actual,
     format_week_workouts,
     parse_sql_rows,
-    plan_summary,
+    sets_sql,
     week_folders,
     week_routines,
     workouts_sql,
@@ -709,6 +710,15 @@ class ProactivityEngine:
         now = now or datetime.now(self.tz)
         today = now.date()
         week_start = today - timedelta(days=6)
+        mcp_manager = self.app.bot_data.get("mcp_manager")
+        if mcp_manager and mcp_manager.has_tool("hevy_sync_incremental"):
+            try:
+                await mcp_manager.call_tool("hevy_sync_incremental", {})
+            except Exception as err:
+                logger.warning(
+                    "Revisión Semanal: no se pudieron importar entrenos nuevos (%s).",
+                    type(err).__name__,
+                )
         results = await orchestrator.collect_tool_results(self._weekly_review_sources(week_start))
 
         workouts_rows = parse_sql_rows(tool_result_text(results, "hevy_query_sql"))
@@ -907,7 +917,7 @@ class ProactivityEngine:
         active = state.get("active")
         return sorted(active.values()) if isinstance(active, dict) else []
 
-    async def run_hevy_weekly(self) -> str:
+    async def run_hevy_weekly(self, *, now: Optional[datetime] = None) -> str:
         """Repaso semanal de Hevy con IA y borrado de rutinas y carpetas «Semana …».
 
         El borrado lo hace este código, no el LLM, por decisión del usuario (ADR-017): deja
@@ -917,7 +927,7 @@ class ProactivityEngine:
         mcp_manager = self.app.bot_data.get("mcp_manager")
         if not mcp_manager or not orchestrator:
             return "🏋️ No he podido hacer la revisión de Hevy: herramientas no disponibles."
-        today = datetime.now(self.tz).date()
+        today = (now or datetime.now(self.tz)).date()
         monday = today - timedelta(days=today.weekday())
 
         try:
@@ -940,22 +950,34 @@ class ProactivityEngine:
 
         workouts_rows: Optional[List[Dict[str, Any]]] = None
         exercises_rows: Optional[List[Dict[str, Any]]] = None
+        sets_rows: Optional[List[Dict[str, Any]]] = None
         try:
             sql_results = await orchestrator.collect_tool_results(
                 [
                     ("hevy_query_sql", {"sql_query": workouts_sql(monday)}),
                     ("hevy_query_sql", {"sql_query": exercises_sql(monday)}),
+                    ("hevy_query_sql", {"sql_query": sets_sql(monday)}),
                 ]
             )
             if len(sql_results) > 0 and not getattr(sql_results[0], "is_error", False):
                 workouts_rows = parse_sql_rows(str(sql_results[0].content))
             if len(sql_results) > 1 and not getattr(sql_results[1], "is_error", False):
                 exercises_rows = parse_sql_rows(str(sql_results[1].content))
+            if len(sql_results) > 2 and not getattr(sql_results[2], "is_error", False):
+                sets_rows = parse_sql_rows(str(sql_results[2].content))
         except Exception as err:
             logger.warning("Revisión de Hevy: consultas SQL fallidas (%s).", type(err).__name__)
 
         workouts_md = format_week_workouts(workouts_rows)
         records_md = format_new_records(exercises_rows)
+        plan_vs_actual = format_plan_vs_actual(
+            planned, workouts_rows, sets_rows, monday, today=today
+        )
+        plan_prompt_text = (
+            "(no disponibles)"
+            if plan_vs_actual is None
+            else (plan_vs_actual or "(sin rutinas planificadas en carpetas «Semana …»)")
+        )
         analysis: Optional[str] = None
         try:
             analysis = await orchestrator.run_background_task(
@@ -963,11 +985,8 @@ class ProactivityEngine:
                     monday=f"{monday:%d/%m/%Y}",
                     workouts=orchestrator.external_block("hevy_entrenos", workouts_md),
                     records=orchestrator.external_block("hevy_records", records_md),
+                    plan_comparison=orchestrator.external_block("hevy_plan", plan_prompt_text),
                     health=await self._health_block(week_summary, today) or "(sin datos del reloj)",
-                    plan=orchestrator.external_block(
-                        "hevy_rutinas",
-                        plan_summary(planned) if planned is not None else "(no disponibles)",
-                    ),
                 ),
                 tone=tone,
                 title="Revisión semanal de Hevy",
@@ -982,7 +1001,12 @@ class ProactivityEngine:
 
         cleanup = await self._delete_week_routines(mcp_manager, planned, folders)
         return format_hevy_weekly_report(
-            workouts_rows, exercises_rows, analysis, cleanup, vault_notes
+            workouts_rows,
+            exercises_rows,
+            analysis,
+            cleanup,
+            vault_notes,
+            plan_vs_actual=plan_vs_actual,
         )
 
     async def _regenerate_gym_notes(self, mcp_manager: Any) -> str:
@@ -1011,7 +1035,7 @@ class ProactivityEngine:
             return
         try:
             today = datetime.now(self.tz).date()
-            await planner.run_and_deliver(self.app.bot, user_id, next_monday(today))
+            await planner.run_and_deliver(self.app.bot, user_id, next_monday(today), skip_sync=True)
         except Exception as err:
             logger.warning(
                 "Planificador de gimnasio fallido tras la revisión (%s).", type(err).__name__

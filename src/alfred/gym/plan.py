@@ -4,6 +4,7 @@ El modelo devuelve el plan en JSON y nada se crea en Hevy ni en Calendar sin pas
 por `validate_plan`. Todo lo que ve el usuario (mensaje y nota) sale del plan validado.
 """
 
+import re
 import statistics
 import unicodedata
 from dataclasses import dataclass, field
@@ -31,6 +32,21 @@ SETS_PER_EXERCISE = (1, 8)
 SESSION_MINUTES = (30, 150)
 MAX_TEXT = {"title": 60, "notes": 300, "folder_focus": 50}
 GYM_COLOR_ID = "1"
+_SESSION_DAY_PREFIX = re.compile(
+    r"^(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)"
+    r"(?:\s+\d{1,2}/\d{1,2})?\s*[—–\-:]\s*",
+    re.IGNORECASE,
+)
+
+
+def _strip_day_prefix(title: str) -> str:
+    """Quita prefijos de día/fecha repetidos («Lunes 30/11 — Fuerza» → «Fuerza»)."""
+    cleaned = title.strip()
+    while True:
+        stripped = _SESSION_DAY_PREFIX.sub("", cleaned, count=1).strip()
+        if stripped == cleaned or not stripped:
+            return cleaned
+        cleaned = stripped
 
 
 class PlanError(ValueError):
@@ -223,7 +239,9 @@ def parse_plan(data: Any) -> WeekPlan:
                 date=day,
                 start=_clock(raw.get("start"), f"{where}, start"),
                 end=_clock(raw.get("end"), f"{where}, end"),
-                title=_text(raw.get("title"), f"{where}, title", MAX_TEXT["title"]),
+                title=_strip_day_prefix(
+                    _text(raw.get("title"), f"{where}, title", MAX_TEXT["title"])
+                ),
                 focus=focus,
                 exercises=exercises,
                 notes=_text(raw.get("notes"), f"{where}, notes", MAX_TEXT["notes"]),
@@ -408,7 +426,7 @@ def validate_plan(plan: WeekPlan, ctx: PlanningContext) -> List[str]:
                 upper += len(work)
             best = bests.get(entry.title)
             weights = [s.weight_kg for s in work if s.weight_kg]
-            if entry.exercise_type == "weight_reps" and best and weights:
+            if entry.exercise_type in ("weight_reps", "weight_duration") and best and weights:
                 top = max(weights)
                 low, high = LOAD_RANGE
                 if not low * best <= top <= high * best:
@@ -510,21 +528,31 @@ def _set_text(plan_set: PlanSet) -> str:
     return " ".join(parts).replace(" ×", "×")
 
 
-def sets_text(exercise: PlanExercise) -> str:
-    """«3×5 @ 87,5 kg (+1 calentamiento)» o la lista de series si no son iguales."""
-    work = working_sets(exercise)
-    warmups = len(exercise.sets) - len(work)
-    texts = [_set_text(s) for s in work]
-    if texts and len(set(texts)) == 1:
-        first = work[0]
+def _format_set_group(sets: Sequence[PlanSet]) -> str:
+    texts = [_set_text(s) for s in sets if _set_text(s)]
+    if not texts:
+        return ""
+    if len(set(texts)) == 1:
+        first = sets[0]
         if first.weight_kg and first.reps:
-            body = f"{len(work)}×{first.reps} @ {_fmt_kg(first.weight_kg)} kg"
-        else:
-            body = f"{len(work)} × {texts[0]}"
-    else:
-        body = " · ".join(texts)
+            return f"{len(sets)}×{first.reps} @ {_fmt_kg(first.weight_kg)} kg"
+        return f"{len(sets)} × {texts[0]}" if len(sets) > 1 else texts[0]
+    return " · ".join(texts)
+
+
+def sets_text(exercise: PlanExercise) -> str:
+    """«3×5 @ 87,5 kg (+1 calentamiento)» o las series de calentamiento si no hay efectivas."""
+    work = working_sets(exercise)
+    warmups = [s for s in exercise.sets if s.indicator == "warmup"]
+    if not work:
+        warm_body = _format_set_group(warmups)
+        tag = f"calentamiento{'s' if len(warmups) > 1 else ''}"
+        return f"{warm_body} ({tag})" if warm_body else f"{len(warmups)} {tag}"
+    body = _format_set_group(work)
+    if len(work) == 1 and not (work[0].weight_kg and work[0].reps):
+        body = f"1 × {body}" if body else body
     if warmups:
-        body += f" (+{warmups} calentamiento{'s' if warmups > 1 else ''})"
+        body += f" (+{len(warmups)} calentamiento{'s' if len(warmups) > 1 else ''})"
     return body
 
 
