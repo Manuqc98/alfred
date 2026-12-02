@@ -10,6 +10,8 @@ from alfred.proactivity.termo_showers import (
     briefing_note,
     first_matching_event,
     handled_today,
+    off_briefing_note,
+    off_night_warning,
     parse_keywords,
     showers_to_skip,
 )
@@ -111,3 +113,46 @@ def test_briefing_note_only_for_the_day_of_the_omission():
 def test_unreadable_state_is_ignored_instead_of_failing(state):
     assert briefing_note(state, DAY) is None
     assert not handled_today(state, DAY)
+
+
+def test_off_briefing_note_handles_auto_timed_off_and_indefinite_off():
+    assert off_briefing_note({"modo": "auto"}, TZ) is None
+    timed = off_briefing_note({"modo": "off", "modo_hasta": "2026-11-23T18:00:00+01:00"}, TZ)
+    assert timed and "modo OFF hasta el 23/11 18:00" in timed
+    indefinite = off_briefing_note({"modo": "off", "modo_hasta": None}, TZ)
+    assert indefinite and "modo OFF sin fecha de fin" in indefinite
+
+
+def test_off_night_warning_triggers_on_indefinite_off_or_blocked_morning_window():
+    window = {
+        "tramo": "ducha 10:00",
+        "inicio": "2026-11-22T06:45:00+01:00",
+        "fin": "2026-11-22T10:00:00+01:00",
+    }
+    afternoon = datetime(2026, 11, 21, 15, 0, tzinfo=TZ)
+    evening = datetime(2026, 11, 21, 21, 15, tzinfo=TZ)
+
+    # Sin fecha de fin: avisa incluso por la tarde
+    warn_indef = off_night_warning(
+        {"modo": "off", "modo_hasta": None, "ventanas": [window]}, afternoon, TZ
+    )
+    assert warn_indef and "sin fecha de fin" in warn_indef
+
+    # Con fecha de fin: silencio por la tarde, aviso por la noche si bloquea la ventana
+    timed = {
+        "modo": "off",
+        "modo_hasta": "2026-11-22T12:00:00+01:00",
+        "ventanas": [window],
+    }
+    assert off_night_warning(timed, afternoon, TZ) is None
+    warn_night = off_night_warning(timed, evening, TZ)
+    assert warn_night and "22/11 12:00" in warn_night and "06:45–10:00" in warn_night
+
+    # Si termina antes de que empiece la ventana, no la bloquea
+    expires_before = {
+        "modo": "off",
+        "modo_hasta": "2026-11-22T06:00:00+01:00",
+        "ventanas": [window],
+    }
+    assert off_night_warning(expires_before, evening, TZ) is None
+    assert off_night_warning({"modo": "auto", "ventanas": [window]}, evening, TZ) is None

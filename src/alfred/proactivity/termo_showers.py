@@ -112,3 +112,85 @@ def briefing_note(state: Optional[str], day: date) -> Optional[str]:
         "un entreno o un partido en el calendario. Si cambian los planes, el usuario puede pedir "
         "que la recupere."
     )
+
+
+def _parse_iso(raw: Any, tz: ZoneInfo) -> Optional[datetime]:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        moment = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return (moment if moment.tzinfo else moment.replace(tzinfo=tz)).astimezone(tz)
+
+
+def off_briefing_note(status: Dict[str, Any], tz: ZoneInfo) -> Optional[str]:
+    """Aviso para el briefing si el termo está en modo OFF, o None."""
+    if not isinstance(status, dict) or status.get("modo") != "off":
+        return None
+    until = _parse_iso(status.get("modo_hasta"), tz)
+    if until is not None:
+        return (
+            f"Termo: ⚠️ está en modo OFF hasta el {until:%d/%m %H:%M}, así que no calienta "
+            "para las duchas hasta entonces."
+        )
+    return (
+        "Termo: ⚠️ está en modo OFF sin fecha de fin, así que no ha calentado esta mañana "
+        "ni calentará hasta volver a auto."
+    )
+
+
+def off_night_warning(
+    status: Dict[str, Any],
+    now: datetime,
+    tz: ZoneInfo,
+    *,
+    evening_hour: int = 21,
+    horizon_hours: int = 16,
+) -> Optional[str]:
+    """Aviso proactivo si el modo OFF va a impedir calentar para la próxima ducha.
+
+    Sin fecha de fin (`modo_hasta` ausente) avisa cuanto antes; con fecha de fin, avisa por la
+    noche (a partir de `evening_hour`) si bloquea una ventana prevista en las próximas horas.
+    """
+    if not isinstance(status, dict) or status.get("modo") != "off":
+        return None
+    local_now = now.astimezone(tz)
+    until = _parse_iso(status.get("modo_hasta"), tz)
+
+    blocked: Optional[Tuple[datetime, datetime, str]] = None
+    for window in status.get("ventanas") or []:
+        if not isinstance(window, dict):
+            continue
+        start = _parse_iso(window.get("inicio"), tz)
+        end = _parse_iso(window.get("fin"), tz)
+        if start is None or end is None or end <= local_now:
+            continue
+        if until is not None and until <= start:
+            continue
+        tramo = str(window.get("tramo") or "la próxima ducha")
+        if blocked is None or start < blocked[0]:
+            blocked = (start, end, tramo)
+
+    if until is None:
+        if blocked is not None:
+            start, end, tramo = blocked
+            return (
+                f"⚠️ El termo está en modo OFF sin fecha de fin y no calentará para {tramo} "
+                f"({start:%H:%M}–{end:%H:%M}). Si quieres agua caliente, pásalo a auto."
+            )
+        return (
+            "⚠️ El termo está en modo OFF sin fecha de fin y no calentará para las duchas. "
+            "Si quieres agua caliente, pásalo a auto."
+        )
+
+    if local_now.hour < evening_hour or blocked is None:
+        return None
+    start, end, tramo = blocked
+    if (start - local_now).total_seconds() > horizon_hours * 3600:
+        return None
+    return (
+        f"⚠️ Recordatorio: el termo está en modo OFF hasta el {until:%d/%m %H:%M} y no "
+        f"calentará para {tramo} ({start:%H:%M}–{end:%H:%M}). Si necesitas agua caliente "
+        "mañana, pásalo a auto."
+    )

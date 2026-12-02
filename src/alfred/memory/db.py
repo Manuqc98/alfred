@@ -1,19 +1,38 @@
 """Gestión de memoria conversacional y auditoría en SQLite local con aiosqlite."""
 
+import copy
 import json
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Mapping, Optional, Sequence, TypeVar
 
 import aiosqlite
 
 from alfred.llm.types import Message, Role, ToolCall, ToolResult
 
+SQLITE_TIMEOUT_SECONDS = 15.0
+_T = TypeVar("_T")
+
+
+@asynccontextmanager
+async def connect_db(
+    db_path: Path, *, row_factory: Any = None
+) -> AsyncIterator[aiosqlite.Connection]:
+    """Abre una conexión SQLite tolerante a escrituras concurrentes (`timeout` + `busy_timeout`)."""
+    async with aiosqlite.connect(db_path, timeout=SQLITE_TIMEOUT_SECONDS) as db:
+        await db.execute(f"PRAGMA busy_timeout = {int(SQLITE_TIMEOUT_SECONDS * 1000)};")
+        if row_factory is not None:
+            db.row_factory = row_factory
+        yield db
+
 
 async def init_db(db_path: Path) -> None:
-    """Inicializa el esquema de la base de datos si no existe."""
-    async with aiosqlite.connect(db_path) as db:
+    """Inicializa el esquema de la base de datos si no existe y activa WAL."""
+    async with connect_db(db_path) as db:
+        await db.execute("PRAGMA journal_mode=WAL;")
+        await db.execute("PRAGMA synchronous=NORMAL;")
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS messages (
@@ -169,7 +188,7 @@ async def save_message(
 
     created_at_iso = message.created_at.isoformat()
 
-    async with aiosqlite.connect(db_path) as db:
+    async with connect_db(db_path) as db:
         await db.execute(
             """
             INSERT INTO messages (
@@ -197,8 +216,7 @@ async def get_recent_messages(
     """Recupera los últimos 'limit' mensajes en orden cronológico."""
     messages: List[Message] = []
 
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
+    async with connect_db(db_path, row_factory=aiosqlite.Row) as db:
         cursor = await db.execute(
             """
             SELECT role, content, tool_calls, tool_results, provider_meta, created_at
@@ -272,7 +290,7 @@ async def get_recent_messages(
 async def clear_history(db_path: Path, session_id: str = "default") -> int:
     """Archiva la sesión activa renombrando session_id para no perder datos históricos."""
     archive_id = f"archived_{session_id}_{int(datetime.now(timezone.utc).timestamp())}"
-    async with aiosqlite.connect(db_path) as db:
+    async with connect_db(db_path) as db:
         cursor = await db.execute(
             """
             UPDATE messages
@@ -287,21 +305,62 @@ async def clear_history(db_path: Path, session_id: str = "default") -> int:
 
 async def get_state(db_path: Path, key: str) -> Optional[str]:
     """Lee un valor persistente del almacén clave-valor."""
-    async with aiosqlite.connect(db_path) as db:
+    async with connect_db(db_path) as db:
         cursor = await db.execute("SELECT value FROM kv_state WHERE key = ?;", (key,))
         row = await cursor.fetchone()
     return row[0] if row else None
 
 
+async def get_states(db_path: Path, keys: Sequence[str]) -> Dict[str, str]:
+    """Lee varias claves de `kv_state` en una sola conexión (vacío para las ausentes)."""
+    unique_keys = list(dict.fromkeys(keys))
+    if not unique_keys:
+        return {}
+    placeholders = ", ".join("?" for _ in unique_keys)
+    async with connect_db(db_path) as db:
+        cursor = await db.execute(
+            f"SELECT key, value FROM kv_state WHERE key IN ({placeholders});",
+            tuple(unique_keys),
+        )
+        rows = await cursor.fetchall()
+    found = {row[0]: row[1] or "" for row in rows}
+    return {key: found.get(key, "") for key in unique_keys}
+
+
+async def get_json_state(db_path: Path, key: str, default: _T) -> _T:
+    """Lee un valor JSON de `kv_state` y devuelve una copia de `default` si falta o está corrupto."""
+    raw = await get_state(db_path, key)
+    if raw:
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            data = None
+        if isinstance(data, type(default)) and not (
+            isinstance(data, bool) and type(default) is int
+        ):
+            return data
+    if isinstance(default, (dict, list)):
+        return copy.deepcopy(default)
+    return default
+
+
 async def set_state(db_path: Path, key: str, value: str) -> None:
     """Guarda (o sobrescribe) un valor persistente en el almacén clave-valor."""
-    async with aiosqlite.connect(db_path) as db:
-        await db.execute(
+    await set_states(db_path, {key: value})
+
+
+async def set_states(db_path: Path, values: Mapping[str, str]) -> None:
+    """Guarda varias claves en `kv_state` en una sola conexión y transacción."""
+    if not values:
+        return
+    now = datetime.now(timezone.utc).isoformat()
+    async with connect_db(db_path) as db:
+        await db.executemany(
             """
             INSERT INTO kv_state (key, value, updated_at) VALUES (?, ?, ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
             """,
-            (key, value, datetime.now(timezone.utc).isoformat()),
+            [(key, value, now) for key, value in values.items()],
         )
         await db.commit()
 
@@ -318,8 +377,7 @@ async def search_messages(db_path: Path, query: str, limit: int = 8) -> List[Dic
     if not fts_query:
         return []
 
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
+    async with connect_db(db_path, row_factory=aiosqlite.Row) as db:
         cursor = await db.execute(
             """
             SELECT m.created_at, m.role, m.session_id,

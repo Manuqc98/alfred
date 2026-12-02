@@ -1,10 +1,12 @@
 """Orquestador conversacional principal de Alfred con integración MCP y Permission Gate."""
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
 from alfred.agent.budget import BudgetMonitor
 from alfred.agent.prompt import CONSOLIDATION_PROMPT, build_system_prompt, current_time_note
@@ -20,17 +22,18 @@ from alfred.llm.types import (
     ToolResult,
     ToolSpec,
 )
-from alfred.mcp.client import MCPManager
+from alfred.mcp.client import MCPManager, MCPToolError
 from alfred.memory.db import get_recent_messages, save_message
-from alfred.memory.longterm import LongTermMemory
-from alfred.security.approval import ActionRegistry, PendingAction
+from alfred.memory.longterm import MEMORY_FILES, LongTermMemory
+from alfred.security.actions import format_approved_result, requires_memory_confirmation
+from alfred.security.approval import ActionRegistry, MemoryUndoRegistry, PendingAction
 from alfred.security.permissions import PermissionGate, PermissionLevel
 from alfred.security.redaction import parse_allowlist, redact_sensitive_data
 from alfred.tools.registry import LocalToolRegistry
 
 logger = logging.getLogger("alfred.agent.loop")
 
-MAX_TOOL_OUTPUT_CHARS: int = 4000
+MAX_TOOL_OUTPUT_CHARS: int = 12000
 SILENT_TOKEN = "[SILENT]"
 STEP_LIMIT_REPLY = "He completado las consultas pero alcancé el límite de pasos operativos."
 
@@ -43,7 +46,15 @@ AUTO_DELETE_TOOLS: FrozenSet[str] = frozenset(
 # Herramientas que una tarea de fondo no debe usar por su cuenta (evita tareas que se
 # reprograman a sí mismas, que reescriben la memoria o que borran sin que el usuario esté presente).
 BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = (
-    MEMORY_TOOLS | AUTO_DELETE_TOOLS | {"schedule_create", "schedule_cancel"}
+    MEMORY_TOOLS
+    | AUTO_DELETE_TOOLS
+    | {
+        "schedule_create",
+        "schedule_cancel",
+        # El planificador de gimnasio crea y borra rutinas y eventos: solo a petición del usuario
+        # o desde la revisión del viernes, en código (ADR-022)
+        "gym_plan_week",
+    }
 )
 
 _UNFULFILLED_ACTION_RE = re.compile(
@@ -62,6 +73,23 @@ _UNFULFILLED_ACTION_NUDGE = (
     "Ejecuta AHORA mediante llamadas a herramientas todo lo que acabas de anunciar y "
     "responde al usuario únicamente cuando los cambios estén ya hechos y verificados.]"
 )
+_UNVERIFIED_MUTATION_RE = re.compile(
+    r"(?i)\b(?:"
+    r"he\s+(?:apagado|encendido|activado|desactivado|puesto|cambiado|creado|recreado|"
+    r"borrado|eliminado|actualizado|modificado|omitido|recuperado|programado|cancelado|"
+    r"guardado|anotado|reservado)\b|"
+    r"queda\s+(?:anotado|guardado|apagado|encendido|programado|eliminado|borrado|creado)\b"
+    r")"
+)
+_UNVERIFIED_NEGATION_RE = re.compile(
+    r"(?i)(?:\?|\bno\s+he\b|\bno\s+(?:puedo|pude|es\s+posible|tengo|hay)\b|\bsin\s+haber\b|"
+    r"\bantes\s+de\b|\bnecesito\s+que\b|\bconfirma)"
+)
+_UNVERIFIED_MUTATION_NUDGE = (
+    "[Sistema: Has afirmado haber realizado una acción o cambio sin haber ejecutado ninguna "
+    "herramienta en este turno. Ejecuta AHORA la herramienta correspondiente o corrige tu "
+    "respuesta indicando con honestidad que el cambio no se ha aplicado.]"
+)
 
 
 def _looks_like_unfulfilled_action(text: str) -> bool:
@@ -69,10 +97,17 @@ def _looks_like_unfulfilled_action(text: str) -> bool:
     return bool(_UNFULFILLED_ACTION_RE.search(text)) and not _DEFERRAL_GUARD_RE.search(text)
 
 
+def _looks_like_unverified_mutation(text: str) -> bool:
+    """Detecta afirmaciones en pasado de haber aplicado un cambio sin ejecutar herramientas."""
+    return bool(_UNVERIFIED_MUTATION_RE.search(text)) and not _UNVERIFIED_NEGATION_RE.search(text)
+
+
 # Historial que se envía al LLM: los resultados de herramientas de turnos anteriores a estos
 # últimos se recortan (la base de datos conserva el resultado completo)
 FULL_TOOL_RESULT_TURNS = 2
 OLD_TOOL_RESULT_CHARS = 500
+PROACTIVE_PREFIX = "[Mensaje automático de Alfred — "
+MAX_PROACTIVE_HISTORY_PAIRS = 2
 CONVERSATION_TASK = "Conversación"
 
 _WRAPPED_CONTENT = re.compile(
@@ -100,6 +135,42 @@ def _trim_to_turn_boundary(history: List[Message]) -> List[Message]:
         if msg.role == Role.USER:
             return history[i:]
     return []
+
+
+def _prune_proactive_noise(
+    history: List[Message], keep_recent: int = MAX_PROACTIVE_HISTORY_PAIRS
+) -> List[Message]:
+    """Conserva solo los últimos `keep_recent` intercambios proactivos en la ventana del LLM.
+
+    Los briefings, alertas de cuotas o heartbeats antiguos siguen en SQLite y FTS5 para
+    `conversation_search`, pero no saturan ni distraen la conversación activa.
+    """
+    proactive_spans: List[Tuple[int, int]] = []
+    i = 0
+    while i < len(history):
+        msg = history[i]
+        if msg.role == Role.USER and (msg.content or "").startswith(PROACTIVE_PREFIX):
+            end = i + 1
+            if (
+                end < len(history)
+                and history[end].role == Role.ASSISTANT
+                and not history[end].tool_calls
+            ):
+                end += 1
+            proactive_spans.append((i, end))
+            i = end
+            continue
+        i += 1
+
+    if len(proactive_spans) <= keep_recent:
+        return history
+
+    drop_indices = {
+        idx
+        for start, end in proactive_spans[: len(proactive_spans) - keep_recent]
+        for idx in range(start, end)
+    }
+    return [msg for idx, msg in enumerate(history) if idx not in drop_indices]
 
 
 def _wrap_untrusted(source: str, body: str, extra_attrs: str = "") -> str:
@@ -164,6 +235,10 @@ class ProcessResult:
     executed_calls: List[ToolCall] = field(default_factory=list)
     # Resultados (ya enmascarados y encapsulados) de las herramientas ejecutadas en el turno
     tool_results: List[ToolResult] = field(default_factory=list)
+    # Instantánea previa de USER.md / MEMORY.md para el botón «Deshacer» (ADR-025)
+    memory_undo_id: Optional[str] = None
+    # Modelo real que generó la respuesta (p. ej. tras conmutación en la cadena de respaldo)
+    model_name: Optional[str] = None
 
     @property
     def requires_approval(self) -> bool:
@@ -194,15 +269,25 @@ class AgentOrchestrator:
         self.mcp_manager = mcp_manager
         self.permission_gate = permission_gate or PermissionGate()
         self.action_registry = action_registry or ActionRegistry()
+        self.memory_undo_registry = MemoryUndoRegistry()
         self.local_tools = local_tools or LocalToolRegistry()
         self.long_term_memory = long_term_memory
         self.db_path = db_path or settings.database_path
         self.max_tool_iterations = max_tool_iterations or settings.max_tool_iterations
         self._redaction_allowlist = parse_allowlist(settings.redaction_allowlist)
+        self._session_locks: Dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------
     # Utilidades internas
     # ------------------------------------------------------------------
+
+    def session_lock(self, session_id: str) -> asyncio.Lock:
+        """Bloqueo por sesión: evita que tareas de fondo intercalen turnos a mitad de un ciclo."""
+        lock = self._session_locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._session_locks[session_id] = lock
+        return lock
 
     def redact(self, text: str) -> str:
         return redact_sensitive_data(text, self._redaction_allowlist)
@@ -247,7 +332,7 @@ class AgentOrchestrator:
             limit=self.settings.memory_window_size,
             session_id=session_id,
         )
-        return _compact_old_tool_results(_trim_to_turn_boundary(history))
+        return _compact_old_tool_results(_prune_proactive_noise(_trim_to_turn_boundary(history)))
 
     async def _close_orphan_calls(self, history: List[Message], session_id: str) -> None:
         """Invariante de Tool Calling: cierra llamadas sin resultado del turno previo.
@@ -303,8 +388,12 @@ class AgentOrchestrator:
             else:
                 raw_output = "Error: Gestor MCP no inicializado."
                 is_error = True
+        except MCPToolError as e:
+            logger.warning("La herramienta MCP '%s' devolvió isError=True.", call.name)
+            raw_output = e.content or str(e)
+            is_error = True
         except Exception as e:
-            logger.error("Error al ejecutar '%s': %s", call.name, e)
+            logger.error("Error al ejecutar '%s' (%s).", call.name, type(e).__name__)
             raw_output = f"Error de ejecución: {e}"
             is_error = True
 
@@ -325,14 +414,42 @@ class AgentOrchestrator:
         """Enmascara y encapsula datos externos obtenidos sin herramienta (p. ej. del vault)."""
         return _wrap_untrusted(source, self.redact(text))
 
-    async def _track_usage(self, response: LLMResponse, task: str, llm: LLMProvider) -> None:
+    async def track_usage(self, response: LLMResponse, task: str, llm: LLMProvider) -> None:
         if not self.budget:
             return
         model = str(response.provider_meta.get("model") or llm.model_name)
         try:
             await self.budget.track(model, task, response.usage)
         except Exception as err:
-            logger.warning("No se pudo registrar el consumo del LLM: %s", err)
+            logger.warning("No se pudo registrar el consumo del LLM (%s).", type(err).__name__)
+
+    async def collect_tool_results(
+        self,
+        calls: Sequence[Tuple[str, Dict[str, Any]]],
+        max_output_chars: Optional[int] = None,
+    ) -> List[ToolResult]:
+        """Ejecuta herramientas AUTO en paralelo sin pasar por el LLM y devuelve sus resultados enmascarados."""
+        allowed_calls: List[ToolCall] = []
+        for idx, (name, arguments) in enumerate(calls):
+            if (
+                self.permission_gate.get_level(name) != PermissionLevel.AUTO
+                or name in BACKGROUND_EXCLUDED_TOOLS
+            ):
+                logger.warning("Precarga de contexto: '%s' no está permitida, se omite.", name)
+                continue
+            allowed_calls.append(
+                ToolCall(id=f"prefetch_{name}_{idx}", name=name, arguments=dict(arguments))
+            )
+        if not allowed_calls:
+            return []
+        return list(
+            await asyncio.gather(
+                *(
+                    self._execute_call(call, max_output_chars=max_output_chars)
+                    for call in allowed_calls
+                )
+            )
+        )
 
     async def collect_tool_context(
         self,
@@ -344,20 +461,8 @@ class AgentOrchestrator:
         Lo usan las tareas de fondo para entregar los datos en el prompt en vez de confiar
         en que el modelo decida consultarlos.
         """
-        blocks: List[str] = []
-        for name, arguments in calls:
-            if (
-                self.permission_gate.get_level(name) != PermissionLevel.AUTO
-                or name in BACKGROUND_EXCLUDED_TOOLS
-            ):
-                logger.warning("Precarga de contexto: '%s' no está permitida, se omite.", name)
-                continue
-            result = await self._execute_call(
-                ToolCall(id=f"prefetch_{name}", name=name, arguments=dict(arguments)),
-                max_output_chars=max_output_chars,
-            )
-            blocks.append(result.content)
-        return "\n\n".join(blocks)
+        results = await self.collect_tool_results(calls, max_output_chars=max_output_chars)
+        return "\n\n".join(result.content for result in results)
 
     # ------------------------------------------------------------------
     # Turnos conversacionales
@@ -372,24 +477,27 @@ class AgentOrchestrator:
         progress: Optional[ProgressCallback] = None,
     ) -> ProcessResult:
         """Procesa un mensaje de usuario recuperando contexto, evaluando herramientas y permisos."""
-        history = await self._load_history(session_id)
-        await self._close_orphan_calls(history, session_id)
+        async with self.session_lock(session_id):
+            history = await self._load_history(session_id)
+            await self._close_orphan_calls(history, session_id)
 
-        # Los adjuntos se envían al LLM en este turno pero solo el texto se persiste
-        user_msg = Message.user(text, attachments=attachments)
-        await save_message(self.db_path, user_msg, session_id=session_id)
+            # Los adjuntos se envían al LLM en este turno pero solo el texto se persiste
+            user_msg = Message.user(text, attachments=attachments)
+            await save_message(self.db_path, user_msg, session_id=session_id)
 
-        active_tone = self._resolve_tone(tone)
-        messages_to_send = [Message.system(self._system_prompt(active_tone))] + history + [user_msg]
+            active_tone = self._resolve_tone(tone)
+            messages_to_send = (
+                [Message.system(self._system_prompt(active_tone))] + history + [user_msg]
+            )
 
-        return await self._run_tool_loop(
-            messages_to_send=messages_to_send,
-            available_tools=self._available_tools(),
-            session_id=session_id,
-            active_tone=active_tone,
-            progress=progress,
-            thinking_level=self.settings.llm_thinking_level,
-        )
+            return await self._run_tool_loop(
+                messages_to_send=messages_to_send,
+                available_tools=self._available_tools(),
+                session_id=session_id,
+                active_tone=active_tone,
+                progress=progress,
+                thinking_level=self.settings.llm_thinking_level,
+            )
 
     async def _run_tool_loop(
         self,
@@ -404,6 +512,9 @@ class AgentOrchestrator:
         provider: Optional[LLMProvider] = None,
         task: str = CONVERSATION_TASK,
         thinking_level: Optional[str] = None,
+        already_executed: bool = False,
+        response_mime_type: Optional[str] = None,
+        temperature: Optional[float] = None,
     ) -> ProcessResult:
         """Ejecuta el ciclo de razonamiento y despacho de herramientas hasta respuesta final o confirmación.
 
@@ -413,16 +524,31 @@ class AgentOrchestrator:
         """
         llm = provider or self.provider
         options = GenerateOptions(
-            temperature=self.settings.llm_temperature,
+            temperature=self.settings.llm_temperature if temperature is None else temperature,
             thinking_level=thinking_level,
+            response_mime_type=response_mime_type,
         )
         offered = {t.name for t in available_tools}
         executed: List[ToolCall] = []
         gathered: List[ToolResult] = []
+        memory_snapshots: Dict[str, str] = {}
+        last_model: Optional[str] = None
         nudged = False
         messages_to_send = _stamp_current_time(
             messages_to_send, current_time_note(self.settings.timezone)
         )
+
+        def _finalize_memory_undo() -> Optional[str]:
+            if not interactive or not self.long_term_memory or not memory_snapshots:
+                return None
+            changed = {
+                file_key: prev
+                for file_key, prev in memory_snapshots.items()
+                if self.long_term_memory.read(file_key) != prev
+            }
+            if not changed:
+                return None
+            return self.memory_undo_registry.register(session_id, changed).id
 
         for iteration in range(1, self.max_tool_iterations + 1):
             logger.info(
@@ -436,28 +562,42 @@ class AgentOrchestrator:
                 tools=available_tools if available_tools else None,
                 options=options,
             )
-            await self._track_usage(response, task, llm)
+            last_model = str(response.provider_meta.get("model") or llm.model_name)
+            await self.track_usage(response, task, llm)
 
-            # Si el modelo no pide herramientas, comprobar antes si prometió ejecutar ahora algo pendiente
+            # Si el modelo no pide herramientas, comprobar antes si prometió ejecutar algo o
+            # afirmó haber aplicado un cambio sin ejecutar ninguna herramienta en este turno
             if not response.has_tool_calls:
+                nudge: Optional[str] = None
                 if (
                     interactive
                     and available_tools
                     and not nudged
                     and iteration < self.max_tool_iterations
                     and response.content
-                    and _looks_like_unfulfilled_action(response.content)
                 ):
+                    if _looks_like_unfulfilled_action(response.content):
+                        nudge = _UNFULFILLED_ACTION_NUDGE
+                        logger.warning(
+                            "El LLM anunció acciones inmediatas sin llamar herramientas; reintentando."
+                        )
+                    elif (
+                        not executed
+                        and not already_executed
+                        and _looks_like_unverified_mutation(response.content)
+                    ):
+                        nudge = _UNVERIFIED_MUTATION_NUDGE
+                        logger.warning(
+                            "El LLM afirmó haber aplicado cambios sin ejecutar herramientas; reintentando."
+                        )
+                if nudge is not None:
                     nudged = True
-                    logger.warning(
-                        "El LLM anunció acciones inmediatas sin llamar herramientas; reintentando."
-                    )
                     messages_to_send.extend(
                         [
                             Message.assistant(
                                 text=response.content, provider_meta=response.provider_meta
                             ),
-                            Message.user(_UNFULFILLED_ACTION_NUDGE),
+                            Message.user(nudge),
                         ]
                     )
                     continue
@@ -470,7 +610,11 @@ class AgentOrchestrator:
                         session_id=session_id,
                     )
                 return ProcessResult(
-                    text=reply_text, executed_calls=executed, tool_results=gathered
+                    text=reply_text,
+                    executed_calls=executed,
+                    tool_results=gathered,
+                    memory_undo_id=_finalize_memory_undo(),
+                    model_name=last_model,
                 )
 
             logger.info("El LLM solicitó %d llamadas a herramientas.", len(response.tool_calls))
@@ -486,6 +630,11 @@ class AgentOrchestrator:
             tool_results: List[ToolResult] = []
             for i, call in enumerate(response.tool_calls):
                 level = self.permission_gate.get_level(call.name)
+                escalated_memory = level == PermissionLevel.AUTO and requires_memory_confirmation(
+                    call
+                )
+                if escalated_memory:
+                    level = PermissionLevel.CONFIRM
                 logger.info("Herramienta solicitada: '%s' (Nivel: %s)", call.name, level.value)
 
                 # S1: Si es DENY (o no se ofreció en una tarea de fondo), bloquear la ejecución
@@ -496,11 +645,16 @@ class AgentOrchestrator:
                 # B1: Si requiere confirmación interactiva (🟡 o 🟠):
                 if level in (PermissionLevel.CONFIRM, PermissionLevel.CONFIRM_DESTRUCTIVE):
                     if not interactive:
+                        err_msg = (
+                            "Error: MEMORY.md solo guarda hechos duraderos, no automatismos periódicos."
+                            if escalated_memory
+                            else "Error: esta acción requiere confirmación del usuario y no está disponible en tareas de segundo plano."
+                        )
                         tool_results.append(
                             ToolResult(
                                 call_id=call.id,
                                 name=call.name,
-                                content="Error: esta acción requiere confirmación del usuario y no está disponible en tareas de segundo plano.",
+                                content=err_msg,
                                 is_error=True,
                             )
                         )
@@ -519,6 +673,8 @@ class AgentOrchestrator:
                         pending_action=action,
                         executed_calls=executed,
                         tool_results=gathered,
+                        memory_undo_id=_finalize_memory_undo(),
+                        model_name=last_model,
                     )
 
                 # 🟢 AUTO: ejecución autónoma
@@ -527,6 +683,10 @@ class AgentOrchestrator:
                         await progress(call.name)
                     except Exception as err:
                         logger.debug("Error notificando progreso: %s", err)
+                if interactive and self.long_term_memory and call.name in MEMORY_TOOLS:
+                    file_key = str((call.arguments or {}).get("file") or "memory")
+                    if file_key in MEMORY_FILES and file_key not in memory_snapshots:
+                        memory_snapshots[file_key] = self.long_term_memory.read(file_key)
                 tool_results.append(await self._execute_call(call))
                 executed.append(call)
 
@@ -540,12 +700,20 @@ class AgentOrchestrator:
         # Si supera el número de iteraciones máximas:
         logger.warning("Límite de %d iteraciones alcanzado.", self.max_tool_iterations)
         if not interactive:
-            return ProcessResult(text=None, executed_calls=executed, tool_results=gathered)
+            return ProcessResult(
+                text=None, executed_calls=executed, tool_results=gathered, model_name=last_model
+            )
         if persist:
             await save_message(
                 self.db_path, Message.assistant(text=STEP_LIMIT_REPLY), session_id=session_id
             )
-        return ProcessResult(text=STEP_LIMIT_REPLY, executed_calls=executed, tool_results=gathered)
+        return ProcessResult(
+            text=STEP_LIMIT_REPLY,
+            executed_calls=executed,
+            tool_results=gathered,
+            memory_undo_id=_finalize_memory_undo(),
+            model_name=last_model,
+        )
 
     async def execute_approved_action(
         self, action: PendingAction, progress: Optional[ProgressCallback] = None
@@ -553,80 +721,99 @@ class AgentOrchestrator:
         """Ejecuta una acción autorizada por el usuario y completa el ciclo conversacional."""
         call = action.tool_call
         session_id = action.session_id
-        logger.info("Ejecutando acción aprobada por el usuario: %s (%s)", call.name, action.id)
+        async with self.session_lock(session_id):
+            logger.info("Ejecutando acción aprobada por el usuario: %s (%s)", call.name, action.id)
 
-        all_results = list(action.completed_results) + [
-            await self._execute_call(call, authorized=True)
-        ]
+            approved_result = await self._execute_call(call, authorized=True)
+            all_results = list(action.completed_results) + [approved_result]
 
-        # B1: Procesar cualquier llamada restante tras la aprobada
-        for rem_call in action.remaining_calls:
-            rem_level = self.permission_gate.get_level(rem_call.name)
-            if rem_level == PermissionLevel.DENY:
-                all_results.append(self._denied_result(rem_call))
-            elif rem_level == PermissionLevel.AUTO:
-                all_results.append(await self._execute_call(rem_call))
-            else:
-                all_results.append(
-                    ToolResult(
-                        call_id=rem_call.id,
-                        name=rem_call.name,
-                        content=f"Operación '{rem_call.name}' requiere confirmación independiente y ha sido omitida.",
-                        is_error=True,
+            # B1: Procesar cualquier llamada restante tras la aprobada
+            for rem_call in action.remaining_calls:
+                rem_level = self.permission_gate.get_level(rem_call.name)
+                if rem_level == PermissionLevel.AUTO and requires_memory_confirmation(rem_call):
+                    rem_level = PermissionLevel.CONFIRM
+                if rem_level == PermissionLevel.DENY:
+                    all_results.append(self._denied_result(rem_call))
+                elif rem_level == PermissionLevel.AUTO:
+                    all_results.append(await self._execute_call(rem_call))
+                else:
+                    all_results.append(
+                        ToolResult(
+                            call_id=rem_call.id,
+                            name=rem_call.name,
+                            content=f"Operación '{rem_call.name}' requiere confirmación independiente y ha sido omitida.",
+                            is_error=True,
+                        )
                     )
+
+            # Guardar todos los resultados combinados en la base de datos
+            await save_message(self.db_path, Message.tool(all_results), session_id=session_id)
+
+            # Para acciones acotadas de efecto conocido que salieron bien sin más llamadas,
+            # responder en código desde el JSON real: 0 tokens extra y 0 riesgo de alucinación
+            if not action.completed_results and not action.remaining_calls:
+                direct = format_approved_result(
+                    call,
+                    approved_result.content,
+                    approved_result.is_error,
+                    ZoneInfo(self.settings.timezone),
                 )
+                if direct is not None:
+                    await save_message(
+                        self.db_path, Message.assistant(text=direct), session_id=session_id
+                    )
+                    return direct
 
-        # Guardar todos los resultados combinados en la base de datos
-        await save_message(self.db_path, Message.tool(all_results), session_id=session_id)
+            # Reconstruir contexto y continuar el bucle con herramientas disponibles
+            history = await self._load_history(session_id)
+            active_tone = self._resolve_tone(action.tone)
+            prompt_messages = [Message.system(self._system_prompt(active_tone))] + history
 
-        # Reconstruir contexto y continuar el bucle con herramientas disponibles
-        history = await self._load_history(session_id)
-        active_tone = self._resolve_tone(action.tone)
-        prompt_messages = [Message.system(self._system_prompt(active_tone))] + history
-
-        result = await self._run_tool_loop(
-            messages_to_send=prompt_messages,
-            available_tools=self._available_tools(),
-            session_id=session_id,
-            active_tone=active_tone,
-            progress=progress,
-            thinking_level=self.settings.llm_thinking_level,
-        )
-        return result.text or f"Acción '{call.name}' ejecutada con éxito."
+            result = await self._run_tool_loop(
+                messages_to_send=prompt_messages,
+                available_tools=self._available_tools(),
+                session_id=session_id,
+                active_tone=active_tone,
+                progress=progress,
+                thinking_level=self.settings.llm_thinking_level,
+                already_executed=True,
+            )
+            return result.text or f"Acción '{call.name}' ejecutada con éxito."
 
     async def reject_action(self, action: PendingAction) -> str:
         """Registra el rechazo de la acción por parte del usuario."""
         call = action.tool_call
         session_id = action.session_id
-        logger.info("Acción rechazada por el usuario: %s (%s)", call.name, action.id)
+        async with self.session_lock(session_id):
+            logger.info("Acción rechazada por el usuario: %s (%s)", call.name, action.id)
 
-        current_result = ToolResult(
-            call_id=call.id,
-            name=call.name,
-            content="Acción cancelada/rechazada por el usuario.",
-            is_error=True,
-        )
-        all_results = list(action.completed_results) + [current_result]
-
-        # B1: Cancelar también cualquier llamada restante para preservar coherencia en la BD
-        for rem_call in action.remaining_calls:
-            all_results.append(
-                ToolResult(
-                    call_id=rem_call.id,
-                    name=rem_call.name,
-                    content="Operación omitida por cancelación de la acción previa.",
-                    is_error=True,
-                )
+            current_result = ToolResult(
+                call_id=call.id,
+                name=call.name,
+                content="Acción cancelada/rechazada por el usuario.",
+                is_error=True,
             )
+            all_results = list(action.completed_results) + [current_result]
 
-        tool_msg = Message.tool(all_results)
-        await save_message(self.db_path, tool_msg, session_id=session_id)
+            # B1: Cancelar también cualquier llamada restante para preservar coherencia en la BD
+            for rem_call in action.remaining_calls:
+                all_results.append(
+                    ToolResult(
+                        call_id=rem_call.id,
+                        name=rem_call.name,
+                        content="Operación omitida por cancelación de la acción previa.",
+                        is_error=True,
+                    )
+                )
 
-        notification = f"❌ Operación '{call.name}' cancelada a petición suya."
-        await save_message(
-            self.db_path, Message.assistant(text=notification), session_id=session_id
-        )
-        return notification
+            tool_msg = Message.tool(all_results)
+            await save_message(self.db_path, tool_msg, session_id=session_id)
+
+            notification = f"❌ Operación '{call.name}' cancelada a petición suya."
+            await save_message(
+                self.db_path, Message.assistant(text=notification), session_id=session_id
+            )
+            return notification
 
     # ------------------------------------------------------------------
     # Tareas en segundo plano (motor proactivo, /briefing, consolidación)
@@ -641,6 +828,10 @@ class AgentOrchestrator:
         title: str = "Tarea programada",
         light: bool = False,
         include_tools: Optional[FrozenSet[str]] = None,
+        response_mime_type: Optional[str] = None,
+        provider: Optional[LLMProvider] = None,
+        temperature: Optional[float] = None,
+        thinking_level: Optional[str] = None,
     ) -> Optional[str]:
         """Ejecuta un prompt autocontenido sin historial y solo con herramientas AUTO.
 
@@ -649,7 +840,15 @@ class AgentOrchestrator:
         pueda contestarla con contexto.
         """
         result = await self.run_research(
-            prompt, tone=tone, title=title, light=light, include_tools=include_tools
+            prompt,
+            tone=tone,
+            title=title,
+            light=light,
+            include_tools=include_tools,
+            response_mime_type=response_mime_type,
+            provider=provider,
+            temperature=temperature,
+            thinking_level=thinking_level,
         )
         text = (result.text or "").strip()
         if not text or SILENT_TOKEN in text:
@@ -667,6 +866,10 @@ class AgentOrchestrator:
         title: str = "Tarea programada",
         light: bool = False,
         include_tools: Optional[FrozenSet[str]] = None,
+        response_mime_type: Optional[str] = None,
+        provider: Optional[LLMProvider] = None,
+        temperature: Optional[float] = None,
+        thinking_level: Optional[str] = None,
     ) -> ProcessResult:
         """Bucle de fondo (sin historial, solo AUTO) que devuelve también los resultados de herramientas.
 
@@ -680,8 +883,10 @@ class AgentOrchestrator:
             exclude=BACKGROUND_EXCLUDED_TOOLS if include_tools is None else frozenset(),
         )
         messages = [Message.system(self._system_prompt(active_tone)), Message.user(prompt)]
-        llm = self.light_provider if (light and self.light_provider) else self.provider
-        bg_thinking = (
+        llm = provider or (
+            self.light_provider if (light and self.light_provider) else self.provider
+        )
+        bg_thinking = thinking_level or (
             "minimal"
             if light or (self.settings.llm_thinking_level or "").strip().lower() == "minimal"
             else "low"
@@ -696,6 +901,8 @@ class AgentOrchestrator:
             provider=llm,
             task=title,
             thinking_level=bg_thinking,
+            response_mime_type=response_mime_type,
+            temperature=temperature,
         )
 
     async def record_proactive_message(self, session_id: str, title: str, text: str) -> None:
@@ -704,13 +911,14 @@ class AgentOrchestrator:
 
     async def record_exchange(self, session_id: str, user_text: str, text: str) -> None:
         """Añade a la conversación un par usuario/asistente generado fuera del bucle."""
-        last = await get_recent_messages(self.db_path, limit=1, session_id=session_id)
-        if last and last[-1].role == Role.ASSISTANT and last[-1].tool_calls:
-            # Hay una confirmación pendiente: no romper el par llamada/resultado
-            logger.info("Sesión con acción pendiente; el mensaje no se añade al historial.")
-            return
-        await save_message(self.db_path, Message.user(user_text), session_id=session_id)
-        await save_message(self.db_path, Message.assistant(text=text), session_id=session_id)
+        async with self.session_lock(session_id):
+            last = await get_recent_messages(self.db_path, limit=1, session_id=session_id)
+            if last and last[-1].role == Role.ASSISTANT and last[-1].tool_calls:
+                # Hay una confirmación pendiente: no romper el par llamada/resultado
+                logger.info("Sesión con acción pendiente; el mensaje no se añade al historial.")
+                return
+            await save_message(self.db_path, Message.user(user_text), session_id=session_id)
+            await save_message(self.db_path, Message.assistant(text=text), session_id=session_id)
 
     async def consolidate_session(self, session_id: str) -> Optional[str]:
         """Extrae hechos duraderos de la sesión activa a la memoria a largo plazo."""

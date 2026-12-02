@@ -7,6 +7,8 @@ from typing import List, Optional
 
 import aiosqlite
 
+from alfred.memory.db import connect_db
+
 
 @dataclass
 class ScheduledJob:
@@ -48,7 +50,7 @@ async def add_job(
 ) -> ScheduledJob:
     """Inserta una tarea programada y devuelve el registro creado."""
     created_at = datetime.now(timezone.utc).isoformat()
-    async with aiosqlite.connect(db_path) as db:
+    async with connect_db(db_path) as db:
         cursor = await db.execute(
             """
             INSERT INTO scheduled_jobs (title, kind, spec, prompt, message, system_key, created_at)
@@ -71,8 +73,7 @@ async def add_job(
 
 
 async def get_job(db_path: Path, job_id: int) -> Optional[ScheduledJob]:
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
+    async with connect_db(db_path, row_factory=aiosqlite.Row) as db:
         cursor = await db.execute("SELECT * FROM scheduled_jobs WHERE id = ?;", (job_id,))
         row = await cursor.fetchone()
     return _row_to_job(row) if row else None
@@ -82,8 +83,7 @@ async def list_jobs(db_path: Path, enabled_only: bool = True) -> List[ScheduledJ
     query = "SELECT * FROM scheduled_jobs"
     if enabled_only:
         query += " WHERE enabled = 1"
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
+    async with connect_db(db_path, row_factory=aiosqlite.Row) as db:
         cursor = await db.execute(query + " ORDER BY id;")
         rows = await cursor.fetchall()
     return [_row_to_job(r) for r in rows]
@@ -91,7 +91,7 @@ async def list_jobs(db_path: Path, enabled_only: bool = True) -> List[ScheduledJ
 
 async def set_job_enabled(db_path: Path, job_id: int, enabled: bool) -> bool:
     """Activa o desactiva una tarea. Devuelve False si no existe."""
-    async with aiosqlite.connect(db_path) as db:
+    async with connect_db(db_path) as db:
         cursor = await db.execute(
             "UPDATE scheduled_jobs SET enabled = ? WHERE id = ?;", (int(enabled), job_id)
         )
@@ -101,7 +101,7 @@ async def set_job_enabled(db_path: Path, job_id: int, enabled: bool) -> bool:
 
 async def system_job_exists(db_path: Path, system_key: str) -> bool:
     """Indica si una tarea de sistema ya fue sembrada (aunque esté desactivada)."""
-    async with aiosqlite.connect(db_path) as db:
+    async with connect_db(db_path) as db:
         cursor = await db.execute(
             "SELECT 1 FROM scheduled_jobs WHERE system_key = ?;", (system_key,)
         )

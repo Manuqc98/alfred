@@ -1,0 +1,709 @@
+"""Los siete vigilantes periódicos de Alfred y su lógica pura de estado a avisos (ADR-027).
+
+Cada vigilante se compone de:
+1. Funciones puras (`evaluate_*` / `build_*`) que transforman estado + lectura en `WatchOutcome`,
+   probables directamente sin `ProactivityEngine`, `mock_app`, `bot_data` ni SQLite.
+2. Un adaptador ligero `Watcher` que obtiene los datos de su fuente y declara su disparador,
+   claves de estado y precondiciones para que el motor lo registre y ejecute de forma uniforme.
+"""
+
+import asyncio
+import json
+import logging
+from datetime import date, datetime, timedelta
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Sequence, Tuple
+from zoneinfo import ZoneInfo
+
+import httpx
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+
+from alfred.gateway.formatting import escape_html
+from alfred.proactivity.briefing_data import parse_unread_emails, serialize_emails_for_llm
+from alfred.proactivity.due_dates import (
+    describe_due,
+    parse_due_dates,
+    pending_threshold,
+    prune_state,
+)
+from alfred.proactivity.heartbeat import (
+    HEARTBEAT_RECENT_KEY,
+    HEARTBEAT_SEEN_IDS_KEY,
+    checklist_only_email,
+    evaluate_heartbeat_custom,
+    evaluate_heartbeat_email_only,
+    filter_unseen_emails,
+    load_seen_ids,
+    update_seen_ids,
+)
+from alfred.proactivity.prompts import (
+    HEARTBEAT_EMAIL_JSON_PROMPT,
+    HEARTBEAT_PROMPT,
+    IMPORTANT_EMAILS,
+)
+from alfred.proactivity.sm1_odds import HTTP_TIMEOUT_SECONDS as SM1_ODDS_TIMEOUT
+from alfred.proactivity.sm1_odds import TICK_MINUTES as SM1_ODDS_TICK_MINUTES
+from alfred.proactivity.sm1_odds import Sm1Alert, check_sm1_odds, mark_sent
+from alfred.proactivity.sm1_odds import is_enabled as sm1_odds_enabled
+from alfred.proactivity.sm1_odds import needs_network as sm1_odds_needs_network
+from alfred.proactivity.termo_showers import (
+    first_matching_event,
+    handled_today,
+    off_night_warning,
+    parse_keywords,
+    showers_to_skip,
+)
+from alfred.proactivity.watch import (
+    WatchAlert,
+    WatchContext,
+    Watcher,
+    WatchOutcome,
+    dump_json,
+    load_int,
+    load_json_dict,
+    load_json_list,
+    tool_result_text,
+)
+from alfred.system import pc_watch
+
+logger = logging.getLogger("alfred.proactivity.watchers")
+
+# ----------------------------------------------------------------------
+# Constantes de herramientas, claves de kv_state y ventanas
+# ----------------------------------------------------------------------
+
+DEFAULT_HEARTBEAT_CHECKLIST = (
+    "- Correos sin leer importantes que requieran respuesta o acción hoy (gmail_list_unread)."
+)
+HEARTBEAT_SOURCES: List[Tuple[str, Dict[str, Any]]] = [
+    ("gmail_list_unread", {"max_results": 10}),
+]
+# Solo para checklists personalizadas (no de correo): el caso de correo usa JSON estricto sin tools
+HEARTBEAT_TOOLS: FrozenSet[str] = frozenset(
+    {"gmail_read_thread", "vault_search", "vault_read_note"}
+)
+
+TERMO_STATUS_TOOL = "termo_estado"
+TERMO_FIRST_RUN_MAX_AGE = timedelta(hours=24)
+TERMO_LAST_ALERT_KEY = "termo_last_alert_id"
+TERMO_DOWN_SINCE_KEY = "termo_down_since"
+TERMO_OFF_WARNED_STATE = "termo_off_warned_date"
+
+TERMO_SHOWERS_HOURS = "7,11"
+TERMO_SHOWERS_MINUTE = 45
+TERMO_PLAN_TOOL = "termo_plan"
+TERMO_SHOWER_TOOL = "termo_ducha"
+TERMO_SKIP_STATE = "termo_skipped_showers"
+
+TRADEANDO_STATUS_TOOL = "tradeando_status"
+TRADEANDO_DOWN_SINCE_KEY = "tradeando_down_since"
+TRADEANDO_PENDING_KEY = "tradeando_pending"
+
+DUE_DATES_STATE_KEY = "due_dates_notified"
+PC_WATCH_STATE_KEY = "pc_watch_state"
+
+SM1_ODDS_STATE_KEY = "sm1_odds_watch"
+SM1_ODDS_DEADLINE_SECONDS = 120
+
+
+# ----------------------------------------------------------------------
+# 1. Vigilante del termo (wiz-termo-pvpc)
+# ----------------------------------------------------------------------
+
+
+def evaluate_termo_down(state: Mapping[str, str], now: datetime) -> WatchOutcome:
+    """Decide si avisar de que el demonio del termo no responde (una sola vez por caída)."""
+    if state.get(TERMO_DOWN_SINCE_KEY):
+        return WatchOutcome()
+    text = (
+        "🚿 <b>Termo</b>\n⚠️ El servicio que controla el termo no responde. El enchufe "
+        "se queda como estaba hasta que vuelva."
+    )
+    return WatchOutcome(
+        alerts=(WatchAlert(text=text, state_updates={TERMO_DOWN_SINCE_KEY: now.isoformat()}),)
+    )
+
+
+def evaluate_termo_status(
+    state: Mapping[str, str],
+    status: Mapping[str, Any],
+    now: datetime,
+    tz: ZoneInfo,
+) -> WatchOutcome:
+    """Evalúa la respuesta de `termo_estado`: recuperación, aviso de modo OFF y alertas nuevas."""
+    base: Dict[str, str] = {}
+    alerts: List[WatchAlert] = []
+
+    if state.get(TERMO_DOWN_SINCE_KEY):
+        base[TERMO_DOWN_SINCE_KEY] = ""
+
+    off_warned = state.get(TERMO_OFF_WARNED_STATE, "")
+    if status.get("modo") != "off":
+        if off_warned:
+            base[TERMO_OFF_WARNED_STATE] = ""
+    else:
+        warning = off_night_warning(dict(status), now, tz)
+        today = now.astimezone(tz).date().isoformat()
+        if warning and off_warned != today:
+            alerts.append(
+                WatchAlert(
+                    text=f"🚿 <b>Termo</b>\n{escape_html(warning)}",
+                    state_updates={TERMO_OFF_WARNED_STATE: today},
+                )
+            )
+
+    last_id = load_int(state.get(TERMO_LAST_ALERT_KEY))
+    latest = load_int(str(status.get("ultima_alerta_id") or 0))
+    raw_alerts = [
+        a
+        for a in (status.get("alertas") or [])
+        if isinstance(a, Mapping) and load_int(str(a.get("id", 0))) > last_id
+    ]
+    if not last_id:
+        oldest = now - TERMO_FIRST_RUN_MAX_AGE
+        raw_alerts = [a for a in raw_alerts if datetime.fromisoformat(str(a["ts"])) >= oldest]
+
+    if not raw_alerts:
+        # Si el demonio estrenó base de datos o filtramos alertas viejas en la primera pasada
+        if latest != last_id:
+            base[TERMO_LAST_ALERT_KEY] = str(latest)
+    else:
+        # El demonio marca con `resuelta` las incidencias ya cerradas (p. ej. tras horario de
+        # silencio). Las puntuales llevan None y un demonio antiguo no lo trae: no se marcan
+        lines = []
+        for item in raw_alerts:
+            moment = datetime.fromisoformat(str(item["ts"])).astimezone(tz)
+            line = f"• {moment:%d/%m %H:%M} — {escape_html(str(item.get('mensaje', '')))}"
+            if item.get("resuelta") is True:
+                line += " ✅ Ya resuelto."
+            lines.append(line)
+        alerts.append(
+            WatchAlert(
+                text="🚿 <b>Termo</b>\n" + "\n".join(lines),
+                state_updates={TERMO_LAST_ALERT_KEY: str(latest)},
+            )
+        )
+
+    return WatchOutcome(state_updates=base, alerts=tuple(alerts))
+
+
+async def _check_termo_watch(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    last_id = load_int(state.get(TERMO_LAST_ALERT_KEY))
+    try:
+        status = await ctx.mcp_manager.call_json(TERMO_STATUS_TOOL, {"desde_alerta": last_id})
+    except Exception as err:
+        logger.warning("Vigilante del termo: el demonio no responde (%s).", type(err).__name__)
+        return evaluate_termo_down(state, now)
+
+    if state.get(TERMO_DOWN_SINCE_KEY):
+        logger.info("Vigilante del termo: el demonio vuelve a responder.")
+    return evaluate_termo_status(state, status, now, ctx.tz)
+
+
+# ----------------------------------------------------------------------
+# 2. Duchas del termo tras un entreno (ADR-020)
+# ----------------------------------------------------------------------
+
+
+async def _check_termo_showers(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    keywords = parse_keywords(ctx.settings.termo_skip_shower_keywords)
+    today = now.date()
+    if not keywords or handled_today(state.get(TERMO_SKIP_STATE), today):
+        return WatchOutcome()
+
+    skipped: List[str] = []
+    event = keyword = ""
+    try:
+        events = await ctx.mcp_manager.call_tool(
+            "gcal_list_events", {"days_ahead": 0, "days_behind": 0}
+        )
+        found = first_matching_event(events, today, ctx.tz, keywords)
+        if not found:
+            return WatchOutcome()
+        event, keyword = f"{found[0]:%H:%M}", found[1]
+        plan = await ctx.mcp_manager.call_tool(TERMO_PLAN_TOOL, {"fecha": today.isoformat()})
+        hours = [h for h in showers_to_skip(plan, today) if h > f"{now:%H:%M}"]
+        for hour in hours:
+            result = await ctx.mcp_manager.call_json(
+                TERMO_SHOWER_TOOL,
+                {"fecha": today.isoformat(), "hora": hour, "omitir": True},
+            )
+            if not result.get("omitida"):
+                raise ValueError("el termo no confirmó la ducha omitida")
+            skipped.append(hour)
+    except Exception as err:
+        # Solo el tipo: los mensajes pueden llevar títulos del calendario u horas de la casa
+        logger.warning("Duchas del termo: no se ha podido revisar (%s).", type(err).__name__)
+
+    if not skipped:
+        return WatchOutcome()
+
+    # También tras un fallo a medias: las ya omitidas salen en el briefing y no se repiten
+    payload = {
+        "date": today.isoformat(),
+        "showers": skipped,
+        "event": event,
+        "keyword": keyword,
+    }
+    logger.info("Duchas del termo: %d omitida(s) por un evento del calendario.", len(skipped))
+    return WatchOutcome(state_updates={TERMO_SKIP_STATE: json.dumps(payload)})
+
+
+# ----------------------------------------------------------------------
+# 3. Vigilante del bot de Tradeando (tradeando-bot)
+# ----------------------------------------------------------------------
+
+
+def evaluate_tradeando_health(
+    state: Mapping[str, str], health: Mapping[str, Any], now: datetime
+) -> WatchOutcome:
+    """Evalúa `health` de `tradeando_status`: dos fallos seguidos para avisar, y aviso al volver."""
+    base: Dict[str, str] = {}
+    down_since = state.get(TRADEANDO_DOWN_SINCE_KEY, "")
+    pending = state.get(TRADEANDO_PENDING_KEY, "")
+
+    if down_since:
+        try:
+            same_day = datetime.fromisoformat(down_since).date() == now.date()
+        except ValueError:
+            same_day = False
+        if not same_day:
+            down_since = ""
+            base[TRADEANDO_DOWN_SINCE_KEY] = ""
+
+    if not health.get("alert"):
+        if pending:
+            base[TRADEANDO_PENDING_KEY] = ""
+        if down_since and health.get("ok"):
+            text = "📈 <b>Bot de Tradeando</b>\n✅ Vuelve a funcionar."
+            return WatchOutcome(
+                state_updates=base,
+                alerts=(WatchAlert(text=text, state_updates={TRADEANDO_DOWN_SINCE_KEY: ""}),),
+            )
+        return WatchOutcome(state_updates=base)
+
+    if down_since:
+        return WatchOutcome(state_updates=base)
+    if not pending:
+        base[TRADEANDO_PENDING_KEY] = now.isoformat()
+        return WatchOutcome(state_updates=base)
+
+    problem = str(health.get("problem") or "No responde")
+    text = (
+        f"📈 <b>Bot de Tradeando</b>\n⚠️ {escape_html(problem)}.\n"
+        "<i>Mientras siga así no te llegarán sus alertas.</i>"
+    )
+    return WatchOutcome(
+        state_updates=base,
+        alerts=(
+            WatchAlert(
+                text=text,
+                state_updates={
+                    TRADEANDO_DOWN_SINCE_KEY: now.isoformat(),
+                    TRADEANDO_PENDING_KEY: "",
+                },
+            ),
+        ),
+    )
+
+
+async def _check_tradeando_watch(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    try:
+        report = await ctx.mcp_manager.call_json(TRADEANDO_STATUS_TOOL)
+        health = report["health"]
+        if not isinstance(health, Mapping):
+            raise ValueError("campo health no válido")
+    except Exception as err:
+        logger.warning(
+            "Vigilante de Tradeando: no se pudo consultar el bot (%s).", type(err).__name__
+        )
+        return WatchOutcome()
+
+    outcome = evaluate_tradeando_health(state, health, now)
+    if outcome.alerts:
+        if health.get("alert"):
+            logger.warning("Vigilante de Tradeando: incidencia confirmada en dos revisiones.")
+        else:
+            logger.info("Vigilante de Tradeando: el bot vuelve a funcionar.")
+    return outcome
+
+
+# ----------------------------------------------------------------------
+# 4. Vencimientos (VENCIMIENTOS.md)
+# ----------------------------------------------------------------------
+
+
+def _due_state_commit(
+    item_key: str, threshold: int
+) -> Callable[[Mapping[str, str]], Mapping[str, str]]:
+    def _apply(current_state: Mapping[str, str]) -> Mapping[str, str]:
+        data = load_json_dict(current_state.get(DUE_DATES_STATE_KEY))
+        data[item_key] = threshold
+        return {DUE_DATES_STATE_KEY: dump_json(data)}
+
+    return _apply
+
+
+def evaluate_due_dates(note_text: str, state: Mapping[str, str], today: date) -> WatchOutcome:
+    """Calcula avisos con botón «Hecho» y poda entradas antiguas de `due_dates_notified`."""
+    raw_stored = state.get(DUE_DATES_STATE_KEY, "")
+    raw_dict = load_json_dict(raw_stored)
+    notified: Dict[str, int] = {
+        str(k): v for k, v in raw_dict.items() if isinstance(v, int) and not isinstance(v, bool)
+    }
+    items, invalid = parse_due_dates(note_text, today)
+    if invalid:
+        logger.warning("Vencimientos: %d líneas de la nota no se entienden.", invalid)
+    pruned = prune_state(notified, today)
+
+    base: Dict[str, str] = {}
+    if pruned != raw_dict or (raw_stored and not raw_dict and raw_stored != "{}"):
+        base[DUE_DATES_STATE_KEY] = dump_json(pruned)
+
+    alerts: List[WatchAlert] = []
+    seen_keys: set[str] = set()
+    for item in items:
+        if item.key in seen_keys:
+            continue
+        threshold = pending_threshold(item, today, pruned)
+        if threshold is None:
+            continue
+        seen_keys.add(item.key)
+        text = f"📅 <b>{escape_html(item.title)}</b>\n{describe_due(item, today)}"
+        alerts.append(
+            WatchAlert(
+                text=text,
+                buttons=((("✅ Hecho", f"due_done:{item.token}"),),),
+                redact_record=True,
+                on_sent=_due_state_commit(item.key, threshold),
+            )
+        )
+
+    return WatchOutcome(state_updates=base, alerts=tuple(alerts))
+
+
+async def _check_due_dates(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    if not ctx.long_term_memory:
+        return WatchOutcome()
+    return evaluate_due_dates(ctx.long_term_memory.read_due_dates(), state, now.date())
+
+
+# ----------------------------------------------------------------------
+# 5. Vigilante del PC (config/pc_watch.yaml)
+# ----------------------------------------------------------------------
+
+
+def evaluate_pc_watch(
+    state: Mapping[str, str],
+    current: Mapping[str, pc_watch.Problem],
+    unknown: Sequence[str] = (),
+) -> WatchOutcome:
+    """Aplica `pc_watch.advance_state` y formatea el aviso HTML de incidencias y resoluciones."""
+    previous = load_json_dict(state.get(PC_WATCH_STATE_KEY))
+    new_state, alerts, resolved = pc_watch.advance_state(previous, current, unknown)
+    new_value = dump_json(new_state, sort_keys=True)
+    if not alerts and not resolved:
+        return WatchOutcome(state_updates={PC_WATCH_STATE_KEY: new_value})
+
+    logger.info(
+        "Vigilante del PC: %d incidencias nuevas y %d resueltas.", len(alerts), len(resolved)
+    )
+    lines = ["🖥️ <b>PC</b>"]
+    lines += [f"⚠️ {escape_html(problem.text)}" for problem in alerts]
+    lines += [f"✅ Resuelto: {escape_html(title)}" for title in resolved]
+    return WatchOutcome(
+        alerts=(WatchAlert(text="\n".join(lines), state_updates={PC_WATCH_STATE_KEY: new_value}),),
+    )
+
+
+async def _check_pc_watch(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    del ctx
+    config = pc_watch.load_pc_watch_config()
+    if not config:
+        return WatchOutcome()
+    try:
+        current, unknown = await pc_watch.collect_problems(config, now)
+    except Exception as err:
+        logger.warning("Vigilante del PC: no se pudo revisar (%s).", type(err).__name__)
+        return WatchOutcome()
+    return evaluate_pc_watch(state, current, unknown)
+
+
+# ----------------------------------------------------------------------
+# 6. Cuotas de la SM1 (ADR-021)
+# ----------------------------------------------------------------------
+
+
+def _sm1_http_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=SM1_ODDS_TIMEOUT)
+
+
+def _sm1_state_commit(
+    alert: Sm1Alert, now: datetime
+) -> Callable[[Mapping[str, str]], Mapping[str, str]]:
+    def _apply(current_state: Mapping[str, str]) -> Mapping[str, str]:
+        data = load_json_dict(current_state.get(SM1_ODDS_STATE_KEY))
+        mark_sent(data, alert, now)
+        return {SM1_ODDS_STATE_KEY: dump_json(data, sort_keys=True)}
+
+    return _apply
+
+
+def build_sm1_outcome(
+    working_state: Mapping[str, Any], alerts: Sequence[Sm1Alert], now: datetime
+) -> WatchOutcome:
+    """Convierte el estado actualizado y los `Sm1Alert` en un `WatchOutcome` aviso a aviso."""
+    watch_alerts = tuple(
+        WatchAlert(text=alert.text, on_sent=_sm1_state_commit(alert, now)) for alert in alerts
+    )
+    return WatchOutcome(
+        state_updates={SM1_ODDS_STATE_KEY: dump_json(dict(working_state), sort_keys=True)},
+        alerts=watch_alerts,
+    )
+
+
+async def _check_sm1_odds(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    working = load_json_dict(state.get(SM1_ODDS_STATE_KEY))
+    # Casi siempre no toca nada (fuera de la ventana o con el calendario reciente)
+    if not sm1_odds_needs_network(working, now, ctx.settings):
+        return WatchOutcome()
+    try:
+        async with _sm1_http_client() as client:
+            # Un servidor que responde gota a gota no debe dejar el job colgado
+            alerts = await asyncio.wait_for(
+                check_sm1_odds(working, now, ctx.settings, client), SM1_ODDS_DEADLINE_SECONDS
+            )
+    except Exception as err:
+        # Solo el tipo: un error de httpx lleva la URL, con la clave de OddsPapi
+        logger.warning("Cuotas de la SM1: no se pudo revisar (%s).", type(err).__name__)
+        alerts = []
+    return build_sm1_outcome(working, alerts, now)
+
+
+# ----------------------------------------------------------------------
+# 7. Heartbeat (deduplicación determinista por ID, ADR-024)
+# ----------------------------------------------------------------------
+
+
+async def _check_heartbeat(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    orchestrator = ctx.orchestrator
+    if not orchestrator:
+        return WatchOutcome()
+    if not (ctx.settings.heartbeat_start_hour <= now.hour < ctx.settings.heartbeat_end_hour):
+        return WatchOutcome()
+
+    checklist = (
+        ctx.long_term_memory.read_heartbeat() if ctx.long_term_memory else ""
+    ).strip() or DEFAULT_HEARTBEAT_CHECKLIST
+    recent = [str(item) for item in load_json_list(state.get(HEARTBEAT_RECENT_KEY))]
+    seen_ids = load_seen_ids(state.get(HEARTBEAT_SEEN_IDS_KEY))
+
+    try:
+        results = await orchestrator.collect_tool_results(HEARTBEAT_SOURCES)
+        gmail_raw = tool_result_text(results, "gmail_list_unread")
+        emails = parse_unread_emails(gmail_raw)
+        unseen = filter_unseen_emails(emails, seen_ids) if emails is not None else None
+
+        if checklist_only_email(checklist):
+            if emails is None:
+                logger.warning(
+                    "Heartbeat: Gmail no devolvió una lista válida de correos; se omite el latido."
+                )
+                return WatchOutcome()
+            if not emails:
+                logger.info("Heartbeat: no hay correos sin leer, no se consulta al LLM.")
+                return WatchOutcome()
+            if not unseen:
+                logger.info(
+                    "Heartbeat: %d correo(s) sin leer ya evaluado(s), no se consulta al LLM.",
+                    len(emails),
+                )
+                refreshed = update_seen_ids(seen_ids, [e.uid for e in emails])
+                if refreshed != seen_ids:
+                    return WatchOutcome(
+                        state_updates={HEARTBEAT_SEEN_IDS_KEY: dump_json(refreshed)}
+                    )
+                return WatchOutcome()
+
+            prompt = HEARTBEAT_EMAIL_JSON_PROMPT.format(
+                now=f"{now:%d/%m/%Y %H:%M}",
+                data=orchestrator.external_block(
+                    "gmail_list_unread", serialize_emails_for_llm(unseen)
+                ),
+                important_emails=IMPORTANT_EMAILS,
+            )
+            raw_json = await orchestrator.run_background_task(
+                prompt,
+                tone=ctx.tone,
+                deliver_session_id=None,
+                title="Heartbeat",
+                light=True,
+                include_tools=frozenset(),
+                response_mime_type="application/json",
+            )
+            outcome, valid = evaluate_heartbeat_email_only(seen_ids, recent, emails, raw_json, now)
+            if not valid:
+                logger.warning(
+                    "Heartbeat: respuesta JSON no válida; se reevaluarán los correos en el siguiente latido."
+                )
+            return outcome
+
+        # Checklist personalizada con puntos distintos al correo: se filtra lo ya visto
+        if unseen is not None:
+            email_block = orchestrator.external_block(
+                "gmail_list_unread",
+                serialize_emails_for_llm(unseen) if unseen else "(sin correos sin leer nuevos)",
+            )
+        else:
+            email_block = gmail_raw or "(sin datos)"
+        prompt = HEARTBEAT_PROMPT.format(
+            now=f"{now:%d/%m/%Y %H:%M}",
+            data=email_block,
+            checklist=checklist,
+            recent="\n".join(f"- {r}" for r in recent) or "(ninguno)",
+            important_emails=IMPORTANT_EMAILS,
+        )
+        text = await orchestrator.run_background_task(
+            prompt,
+            tone=ctx.tone,
+            deliver_session_id=None,
+            title="Heartbeat",
+            light=True,
+            include_tools=HEARTBEAT_TOOLS,
+        )
+        return evaluate_heartbeat_custom(seen_ids, recent, emails, text, now)
+    except Exception as err:
+        logger.warning("Error silencioso en heartbeat (%s).", type(err).__name__)
+        if ctx.notify_billing_error is not None:
+            await ctx.notify_billing_error(err)
+        return WatchOutcome()
+
+
+# ----------------------------------------------------------------------
+# Registro declarativo de los siete vigilantes
+# ----------------------------------------------------------------------
+
+HEARTBEAT_WATCHER = Watcher(
+    id="heartbeat",
+    name="Heartbeat",
+    state_keys=(HEARTBEAT_SEEN_IDS_KEY, HEARTBEAT_RECENT_KEY),
+    trigger=lambda s, tz: (
+        IntervalTrigger(minutes=s.heartbeat_interval_minutes, timezone=tz)
+        if s.heartbeat_enabled
+        else None
+    ),
+    check=_check_heartbeat,
+    run_while_sleeping=False,
+    respects_quiet_hours=True,
+)
+
+TERMO_WATCHER = Watcher(
+    id="termo_watch",
+    name="Vigilante del termo",
+    state_keys=(TERMO_LAST_ALERT_KEY, TERMO_DOWN_SINCE_KEY, TERMO_OFF_WARNED_STATE),
+    trigger=lambda s, tz: (
+        IntervalTrigger(minutes=s.termo_watch_interval_minutes, timezone=tz)
+        if s.termo_watch_interval_minutes > 0
+        else None
+    ),
+    check=_check_termo_watch,
+    required_mcp_tools=frozenset({TERMO_STATUS_TOOL}),
+    run_while_sleeping=True,
+    respects_quiet_hours=True,
+)
+
+TERMO_SHOWERS_WATCHER = Watcher(
+    id="termo_showers",
+    name="Duchas del termo",
+    state_keys=(TERMO_SKIP_STATE,),
+    trigger=lambda s, tz: (
+        CronTrigger(hour=TERMO_SHOWERS_HOURS, minute=TERMO_SHOWERS_MINUTE, timezone=tz)
+        if parse_keywords(s.termo_skip_shower_keywords)
+        else None
+    ),
+    check=_check_termo_showers,
+    requires_user=False,
+    required_mcp_tools=frozenset({"gcal_list_events", TERMO_PLAN_TOOL, TERMO_SHOWER_TOOL}),
+    run_while_sleeping=False,
+    respects_quiet_hours=False,
+)
+
+TRADEANDO_WATCHER = Watcher(
+    id="tradeando_watch",
+    name="Vigilante del bot de Tradeando",
+    record_title="Vigilante de Tradeando",
+    state_keys=(TRADEANDO_DOWN_SINCE_KEY, TRADEANDO_PENDING_KEY),
+    trigger=lambda s, tz: (
+        IntervalTrigger(minutes=s.tradeando_watch_interval_minutes, timezone=tz)
+        if s.tradeando_watch_interval_minutes > 0
+        else None
+    ),
+    check=_check_tradeando_watch,
+    required_mcp_tools=frozenset({TRADEANDO_STATUS_TOOL}),
+    run_while_sleeping=True,
+    respects_quiet_hours=True,
+)
+
+DUE_DATES_WATCHER = Watcher(
+    id="due_dates",
+    name="Vencimientos",
+    state_keys=(DUE_DATES_STATE_KEY,),
+    trigger=lambda s, tz: (
+        IntervalTrigger(minutes=s.due_dates_interval_minutes, timezone=tz)
+        if s.due_dates_interval_minutes > 0
+        else None
+    ),
+    check=_check_due_dates,
+    run_while_sleeping=True,
+    respects_quiet_hours=True,
+)
+
+PC_WATCHER = Watcher(
+    id="pc_watch",
+    name="Vigilante del PC",
+    state_keys=(PC_WATCH_STATE_KEY,),
+    trigger=lambda s, tz: (
+        IntervalTrigger(minutes=s.pc_watch_interval_minutes, timezone=tz)
+        if s.pc_watch_interval_minutes > 0
+        else None
+    ),
+    check=_check_pc_watch,
+    run_while_sleeping=True,
+    respects_quiet_hours=True,
+)
+
+SM1_ODDS_WATCHER = Watcher(
+    id="sm1_odds_watch",
+    name="Cuotas de la SM1",
+    state_keys=(SM1_ODDS_STATE_KEY,),
+    trigger=lambda s, tz: (
+        IntervalTrigger(minutes=SM1_ODDS_TICK_MINUTES, timezone=tz) if sm1_odds_enabled(s) else None
+    ),
+    check=_check_sm1_odds,
+    run_while_sleeping=True,
+    respects_quiet_hours=True,
+)
+
+WATCHERS: Tuple[Watcher, ...] = (
+    HEARTBEAT_WATCHER,
+    TERMO_WATCHER,
+    TERMO_SHOWERS_WATCHER,
+    TRADEANDO_WATCHER,
+    DUE_DATES_WATCHER,
+    PC_WATCHER,
+    SM1_ODDS_WATCHER,
+)

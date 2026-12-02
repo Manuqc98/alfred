@@ -1,7 +1,9 @@
 """Tests para los handlers de comandos básicos."""
 
-from datetime import datetime, timezone
+import asyncio
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 from telegram.constants import ParseMode
@@ -245,6 +247,29 @@ async def test_shutdown_command_and_cancel():
 
 
 @pytest.mark.asyncio
+async def test_shutdown_confirm_exits_with_its_own_code(monkeypatch):
+    """/shutdown sale con SHUTDOWN_EXIT_CODE para que systemd no lo relance; un cierre de
+    earlyoom o un fallo sale con otro código y sí se relanza (ADR-026)."""
+    from alfred.gateway import callbacks, handlers
+
+    exit_mock = AsyncMock()
+    monkeypatch.setattr(callbacks, "_graceful_exit", exit_mock)  # sin SIGINT real en el test
+    context = MagicMock()
+    context.application.bot_data = {}
+    update = MagicMock()
+    update.callback_query.data = "sys_shutdown:confirm"
+    update.callback_query.answer = AsyncMock()
+    update.callback_query.edit_message_text = AsyncMock()
+
+    assert handlers.shutdown_exit_code(context.application.bot_data) is None
+    await handlers.callback_query_handler(update, context)
+    await asyncio.sleep(0)
+
+    assert handlers.shutdown_exit_code(context.application.bot_data) == 3
+    exit_mock.assert_awaited_once_with(context.application)
+
+
+@pytest.mark.asyncio
 async def test_voice_message_handler_no_transcription_reply():
     """Verifica que al recibir una nota de voz se responda directamente sin enviar la transcripción previa."""
     from alfred.agent.loop import ProcessResult
@@ -293,6 +318,7 @@ def test_default_commands_include_tone():
 
     command_names = [cmd.command for cmd in DEFAULT_COMMANDS]
     assert "tone" in command_names
+    assert "termo" in command_names
     assert "start" in command_names
     assert "status" in command_names
     assert "shutdown" in command_names
@@ -613,3 +639,444 @@ def test_error_handler_is_registered(tmp_path):
     )
     application = create_bot_application(settings)
     assert error_handler in application.error_handlers
+
+
+def _planner_app(busy=False):
+    planner = MagicMock()
+    planner.busy = busy
+    planner.model_label = "gemini-4-argon"
+    planner.run_and_deliver = MagicMock(return_value="corrutina")
+    application = MagicMock()
+    application.bot_data = {
+        "gym_planner": planner,
+        "allowed_user_id": 7,
+        "timezone": "Europe/Madrid",
+    }
+    return application, planner
+
+
+@pytest.mark.asyncio
+async def test_rutinas_command_and_tool_launch_the_planner_in_background():
+    from alfred.gateway.handlers import routines_command
+    from alfred.gym.plan import next_monday
+    from alfred.tools.gym import build_gym_tools
+
+    application, planner = _planner_app()
+    context = MagicMock()
+    context.application = application
+    context.args = ["actual", "sin", "pierna", "pesada"]
+    update = _text_update("/rutinas actual sin pierna pesada")
+
+    await routines_command(update, context)
+
+    bot, chat_id, monday, instructions = planner.run_and_deliver.call_args.args
+    today = datetime.now(ZoneInfo("Europe/Madrid")).date()
+    assert monday == today - timedelta(days=today.weekday()) and chat_id == 7
+    assert instructions == "sin pierna pesada"
+    application.create_task.assert_called_once_with("corrutina")
+    assert "en marcha con gemini-4-argon" in update.message.reply_text.call_args.args[0]
+
+    # La herramienta del modelo hace lo mismo y le prohíbe crear rutinas por su cuenta
+    (tool,) = build_gym_tools(application)
+    reply = await tool.handler({"indicaciones": "más core"})
+    assert planner.run_and_deliver.call_args.args[2:] == (next_monday(today), "más core")
+    assert "No crees rutinas ni eventos" in reply
+
+    planner.busy = True
+    assert "Ya hay una semana" in await tool.handler({})
+
+
+@pytest.mark.asyncio
+async def test_gym_redo_button_replans_that_week():
+    from alfred.gateway.handlers import callback_query_handler
+    from alfred.gym.planner import REDO_PREFIX
+
+    application, planner = _planner_app()
+    context = MagicMock()
+    context.application = application
+    context.bot_data = application.bot_data
+    update = MagicMock()
+    update.callback_query.data = f"{REDO_PREFIX}2026-11-23"
+    update.callback_query.answer = AsyncMock()
+    update.callback_query.edit_message_text = AsyncMock()
+    update.callback_query.message.text = "Semana"
+    update.callback_query.message.text_html = "<b>Semana</b>"
+
+    await callback_query_handler(update, context)
+
+    assert planner.run_and_deliver.call_args.args[1:] == (7, date(2026, 11, 23))
+    assert "Rehaciendo" in update.callback_query.edit_message_text.call_args.args[0]
+
+    planner.busy = True
+    planner.run_and_deliver.reset_mock()
+    await callback_query_handler(update, context)
+    planner.run_and_deliver.assert_not_called()
+    assert "Ya estoy planificando" in update.callback_query.edit_message_text.call_args.args[0]
+
+
+def test_termo_status_formatting_and_arg_parsing():
+    from alfred.gateway.termo import (
+        build_termo_keyboard,
+        format_termo_status,
+        parse_termo_args,
+    )
+
+    tz = ZoneInfo("Europe/Madrid")
+    now = datetime(2026, 11, 22, 18, 0, tzinfo=tz)
+
+    status = {
+        "ahora": "2026-11-22T18:00:00+01:00",
+        "modo": "auto",
+        "modo_hasta": None,
+        "enchufe": {"responde": True, "encendido": False},
+        "motivo": "Fuera de ventana",
+        "ventanas": [
+            {
+                "tramo": "ducha 08:30",
+                "inicio": "2026-11-23T04:00:00+01:00",
+                "fin": "2026-11-23T06:00:00+01:00",
+            }
+        ],
+        "incidencias_abiertas": [],
+    }
+    plan = {
+        "dias": [
+            {
+                "fecha": "2026-11-22",
+                "duchas": [
+                    {"hora": "08:30", "omitida": False},
+                    {"hora": "21:00", "omitida": True},
+                ],
+            }
+        ]
+    }
+    card = format_termo_status(status, plan, tz, now=now)
+    assert "🔄 <b>auto</b>" in card
+    assert "⚪ Apagado" in card
+    assert "04:00–06:00" in card and "mañana" in card
+    assert "<code>08:30</code>" in card and "<s>21:00</s> (omitida)" in card
+
+    # Argumentos
+    assert parse_termo_args([], now, tz) == (None, None, False)
+    assert parse_termo_args(["auto"], now, tz) == ({"modo": "auto"}, None, False)
+    assert parse_termo_args(["boost"], now, tz) == ({"modo": "boost", "minutos": 120}, None, False)
+    assert parse_termo_args(["boost", "1h"], now, tz) == (
+        {"modo": "boost", "minutos": 60},
+        None,
+        False,
+    )
+    assert parse_termo_args(["boost", "5"], now, tz)[1] is not None
+    # off exige fecha de fin
+    assert parse_termo_args(["off"], now, tz)[1] is not None
+    off_args, off_err, needs_confirm = parse_termo_args(["off", "hoy"], now, tz)
+    assert off_err is None and needs_confirm is True
+    assert off_args == {"modo": "off", "hasta": "2026-11-23T00:00+01:00"}
+
+    # Teclado: <22h incluye Off hoy; >=22h lo oculta
+    kb_day = build_termo_keyboard(now, tz)
+    labels_day = [btn.text for row in kb_day.inline_keyboard for btn in row]
+    assert "⛔ Off hoy" in labels_day and "⛔ Off 24h" in labels_day
+
+    kb_late = build_termo_keyboard(datetime(2026, 11, 22, 22, 30, tzinfo=tz), tz)
+    labels_late = [btn.text for row in kb_late.inline_keyboard for btn in row]
+    assert "⛔ Off hoy" not in labels_late and "⛔ Off 24h" in labels_late
+
+
+@pytest.mark.asyncio
+async def test_termo_command_and_callbacks_work_without_llm():
+    import json
+
+    from alfred.gateway.handlers import callback_query_handler, termo_command
+    from alfred.gateway.termo import TERMO_ASK_PREFIX, TERMO_CMD_PREFIX, TERMO_OFF_OK_PREFIX
+
+    status_json = json.dumps(
+        {
+            "ahora": "2026-11-22T18:00:00+01:00",
+            "modo": "auto",
+            "modo_hasta": None,
+            "enchufe": {"responde": True, "encendido": False},
+            "motivo": "Fuera de ventana",
+            "ventanas": [],
+            "incidencias_abiertas": [],
+        }
+    )
+    plan_json = json.dumps({"dias": []})
+
+    async def fake_call_tool(name, args):
+        if name == "termo_estado":
+            return status_json
+        if name == "termo_plan":
+            return plan_json
+        if name == "termo_modo":
+            return json.dumps(
+                {
+                    "modo": args["modo"],
+                    "hasta": args.get("hasta"),
+                    "enchufe_encendido": args["modo"] == "boost",
+                }
+            )
+        raise AssertionError(f"Tool inesperada: {name}")
+
+    from alfred.mcp.client import parse_mcp_json
+
+    mcp = MagicMock()
+    mcp.call_tool = AsyncMock(side_effect=fake_call_tool)
+
+    async def _call_json(name, args=None):
+        return parse_mcp_json(name, await mcp.call_tool(name, dict(args or {})))
+
+    mcp.call_json = AsyncMock(side_effect=_call_json)
+    orchestrator = MagicMock()
+    orchestrator.record_exchange = AsyncMock()
+    orchestrator.process_user_message = AsyncMock()
+
+    context = MagicMock()
+    context.bot_data = {
+        "mcp_manager": mcp,
+        "orchestrator": orchestrator,
+        "timezone": "Europe/Madrid",
+    }
+
+    # 1) /termo sin argumentos → tarjeta de estado + teclado
+    context.args = []
+    update = _text_update("/termo")
+    await termo_command(update, context)
+    sent = update.message.reply_text.await_args
+    assert "🚿 <b>Termo</b>" in sent.args[0]
+    assert sent.kwargs["reply_markup"] is not None
+    orchestrator.process_user_message.assert_not_awaited()
+
+    # 2) /termo boost 1h → ejecuta termo_modo directo y graba en historial
+    context.args = ["boost", "1h"]
+    update = _text_update("/termo boost 1h")
+    await termo_command(update, context)
+    mcp.call_tool.assert_any_await("termo_modo", {"modo": "boost", "minutos": 60})
+    orchestrator.record_exchange.assert_awaited()
+    assert "boost" in update.message.reply_text.await_args.args[0].lower()
+
+    # 3) /termo off 24h → pide confirmación 1-toque sin llamar todavía a termo_modo(off)
+    mcp.call_tool.reset_mock()
+    context.args = ["off", "24h"]
+    update = _text_update("/termo off 24h")
+    await termo_command(update, context)
+    mcp.call_tool.assert_not_awaited()
+    off_reply = update.message.reply_text.await_args
+    assert "Confirmación de apagado" in off_reply.args[0]
+    confirm_btn = off_reply.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert confirm_btn.callback_data.startswith(TERMO_OFF_OK_PREFIX)
+
+    # 4) Callback termo_ask:off_24h → pide confirmación, y termo_off_ok:... ejecuta OFF
+    cb_update = MagicMock()
+    cb_update.callback_query.answer = AsyncMock()
+    cb_update.callback_query.edit_message_text = AsyncMock()
+    cb_update.callback_query.from_user.id = 7
+    cb_update.callback_query.data = f"{TERMO_ASK_PREFIX}off_24h"
+    await callback_query_handler(cb_update, context)
+    cb_kb = cb_update.callback_query.edit_message_text.await_args.kwargs["reply_markup"]
+    ok_data = cb_kb.inline_keyboard[0][0].callback_data
+    assert ok_data.startswith(TERMO_OFF_OK_PREFIX)
+
+    cb_update.callback_query.data = ok_data
+    await callback_query_handler(cb_update, context)
+    called_off = [c for c in mcp.call_tool.await_args_list if c.args[0] == "termo_modo"]
+    assert len(called_off) == 1 and called_off[0].args[1]["modo"] == "off"
+    assert called_off[0].args[1]["hasta"]
+
+    # 5) Callback termo_cmd:auto → cambia a auto en vivo
+    cb_update.callback_query.data = f"{TERMO_CMD_PREFIX}auto"
+    await callback_query_handler(cb_update, context)
+    mcp.call_tool.assert_any_await("termo_modo", {"modo": "auto"})
+
+
+@pytest.mark.asyncio
+async def test_memory_undo_button_delivered_and_restores_previous_content(tmp_path):
+    from alfred.agent.loop import ProcessResult
+    from alfred.gateway.handlers import (
+        MEM_UNDO_PREFIX,
+        _deliver_result,
+        callback_query_handler,
+    )
+    from alfred.llm.types import ToolCall
+    from alfred.memory.longterm import LongTermMemory
+    from alfred.security.approval import MemoryUndoRegistry
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    ltm = LongTermMemory(vault, "02_Areas/Alfred")
+    ltm.ensure_files()
+    before = ltm.read("memory")
+    ltm.add("memory", "Dato que quiero deshacer")
+    assert "Dato que quiero deshacer" in ltm.read("memory")
+
+    undo_reg = MemoryUndoRegistry()
+    snap = undo_reg.register("7", {"memory": before})
+
+    # _deliver_result adjunta el botón «↩️ Deshacer cambio en memoria»
+    update = _text_update("anota esto")
+    result = ProcessResult(
+        text="Anotado.",
+        executed_calls=[
+            ToolCall(
+                id="1",
+                name="memory_add",
+                arguments={"file": "memory", "text": "Dato que quiero deshacer"},
+            )
+        ],
+        memory_undo_id=snap.id,
+    )
+    await _deliver_result(update, result)
+    sent = update.message.reply_text.await_args
+    btn = sent.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert "Deshacer" in btn.text
+    assert btn.callback_data == f"{MEM_UNDO_PREFIX}{snap.id}"
+
+    # Pulsar el botón restaura MEMORY.md y elimina el teclado
+    orchestrator = MagicMock()
+    orchestrator.long_term_memory = ltm
+    orchestrator.memory_undo_registry = undo_reg
+    orchestrator.action_registry = MagicMock()
+
+    context = MagicMock()
+    context.bot_data = {"orchestrator": orchestrator, "timezone": "Europe/Madrid"}
+
+    cb_update = MagicMock()
+    cb_update.callback_query.answer = AsyncMock()
+    cb_update.callback_query.edit_message_text = AsyncMock()
+    cb_update.callback_query.data = btn.callback_data
+    cb_update.callback_query.message.text = "Anotado."
+    cb_update.callback_query.message.text_html = "Anotado."
+
+    await callback_query_handler(cb_update, context)
+    assert ltm.read("memory") == before
+    edit_call = cb_update.callback_query.edit_message_text.await_args
+    assert "MEMORY.md restaurado" in edit_call.args[0]
+    assert edit_call.kwargs["reply_markup"] is None
+
+    # Segundo toque: avisa de que ya fue deshecho
+    await callback_query_handler(cb_update, context)
+    second_edit = cb_update.callback_query.edit_message_text.await_args
+    assert "ya expiró o ya fue deshecho" in second_edit.args[0]
+
+
+@pytest.mark.asyncio
+async def test_reply_to_message_injects_quoted_context_and_redacts():
+    from types import SimpleNamespace
+
+    from alfred.agent.loop import ProcessResult
+    from alfred.gateway.handlers import text_message_handler
+    from alfred.security.redaction import redact_sensitive_data
+
+    replied = SimpleNamespace(
+        text="🌅 Morning Briefing\n• Renovar seguro (IBAN ES9121000418450200051332)",
+        caption=None,
+        photo=None,
+        document=None,
+        voice=None,
+        audio=None,
+        from_user=SimpleNamespace(is_bot=True),
+        date=datetime(2026, 11, 23, 7, 0, tzinfo=timezone.utc),
+    )
+    update = _text_update("Pásalo a mañana por la tarde")
+    update.message.reply_to_message = replied
+    update.message.quote = SimpleNamespace(text="Renovar seguro")
+
+    orchestrator = MagicMock()
+    orchestrator.redact = redact_sensitive_data
+    orchestrator.process_user_message = AsyncMock(return_value=ProcessResult(text="Hecho."))
+
+    context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()
+    context.bot_data = {"orchestrator": orchestrator, "timezone": "Europe/Madrid"}
+
+    await text_message_handler(update, context)
+
+    sent_text = orchestrator.process_user_message.await_args.kwargs["text"]
+    assert "[↩️ En respuesta al mensaje de Alfred (2026-11-23 08:00)]" in sent_text
+    assert "Fragmento citado: «Renovar seguro»" in sent_text
+    assert "🌅 Morning Briefing" in sent_text
+    assert "ES9121000418450200051332" not in sent_text
+    assert sent_text.endswith("Pásalo a mañana por la tarde")
+    assert orchestrator.process_user_message.await_args.kwargs["attachments"] is None
+
+
+@pytest.mark.asyncio
+async def test_reply_to_photo_attaches_quoted_image_and_bare_url_reply_skips_read_later():
+    from types import SimpleNamespace
+
+    from alfred.agent.loop import ProcessResult
+    from alfred.gateway.handlers import text_message_handler
+
+    fake_file = MagicMock()
+    fake_file.download_as_bytearray = AsyncMock(return_value=bytearray(b"jpeg-bytes"))
+    fake_photo = MagicMock()
+    fake_photo.get_file = AsyncMock(return_value=fake_file)
+
+    replied = SimpleNamespace(
+        text=None,
+        caption="Ticket de compra",
+        photo=[fake_photo],
+        document=None,
+        voice=None,
+        audio=None,
+        from_user=SimpleNamespace(is_bot=False),
+        date=datetime(2026, 11, 23, 10, 30, tzinfo=timezone.utc),
+    )
+    update = _text_update("https://ejemplo.com/factura")
+    update.message.reply_to_message = replied
+    update.message.quote = None
+
+    orchestrator = MagicMock()
+    orchestrator.process_user_message = AsyncMock(return_value=ProcessResult(text="Revisado."))
+    context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()
+    context.bot_data = {"orchestrator": orchestrator, "timezone": "Europe/Madrid"}
+
+    await text_message_handler(update, context)
+
+    kwargs = orchestrator.process_user_message.await_args.kwargs
+    assert "[↩️ En respuesta al mensaje de Usuario (2026-11-23 11:30)]" in kwargs["text"]
+    assert "[📷 Imagen adjunta en el mensaje citado]" in kwargs["text"]
+    assert "Ticket de compra" in kwargs["text"]
+    # Al responder a un mensaje con una URL, no debe secuestrarla como «Leer después»
+    assert "Enlace compartido para leer después" not in kwargs["text"]
+    assert kwargs["text"].endswith("https://ejemplo.com/factura")
+    assert len(kwargs["attachments"]) == 1
+    assert kwargs["attachments"][0].data == b"jpeg-bytes"
+
+
+@pytest.mark.asyncio
+async def test_think_command_includes_replied_message_even_without_args():
+    from types import SimpleNamespace
+
+    from alfred.gateway.handlers import think_command
+
+    replied = SimpleNamespace(
+        text="Propuesta de compra de vivienda con tipo fijo al 2,8 %.",
+        caption=None,
+        photo=None,
+        document=None,
+        voice=None,
+        audio=None,
+        from_user=SimpleNamespace(is_bot=False),
+        date=datetime(2026, 11, 23, 11, 0, tzinfo=timezone.utc),
+    )
+    captured = []
+
+    def capture_task(coro, update=None):
+        captured.append(coro)
+        coro.close()
+
+    thinker = MagicMock(busy=False, model_label="gemini-4-argon-high")
+    update = _text_update("/pensar")
+    update.message.reply_to_message = replied
+    update.message.quote = None
+    context = MagicMock()
+    context.args = []
+    context.bot_data = {"deep_thinker": thinker, "timezone": "Europe/Madrid"}
+    context.application.create_task = MagicMock(side_effect=capture_task)
+
+    await think_command(update, context)
+
+    # Se lanzó la tarea en segundo plano pese a no llevar argumentos extra
+    context.application.create_task.assert_called_once()
+    assert "Pensando a fondo" in update.message.reply_text.await_args.args[0]

@@ -68,3 +68,16 @@ def test_redact_allowlist_keeps_own_document_ids():
     assert "X1234567L" in redacted
     assert "87654321X" not in redacted
     assert "[DNI ENMASCARADO]" in redacted
+
+
+def test_redact_alphanumeric_foreign_iban_and_compact_card():
+    text = "IBAN IE29 AIBK 9311 5212 3456 78 y GB82WEST12345698765432 y tarjeta 4532123456789012."
+    redacted = redact_sensitive_data(text)
+    assert "AIBK 9311" not in redacted and "WEST12345698765432" not in redacted
+    assert "IE29 **** **** 5678" in redacted
+    assert "4532123456789012" not in redacted and "****-****-****-9012" in redacted
+
+
+def test_redact_keeps_normal_words_and_short_codes():
+    text = "Pedido AB12 CDEF de la semana 2026 con referencia ES12 ABCD."
+    assert redact_sensitive_data(text) == text

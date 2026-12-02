@@ -342,10 +342,10 @@ async def test_health_summary_tool_gives_the_day_and_the_week_on_demand(db_path)
 @pytest.mark.parametrize(
     ("address", "allowed"),
     [
-        ("192.168.1.40", True),
+        ("192.168.50.40", True),
         ("10.0.0.7", True),
         ("127.0.0.1", True),
-        ("::ffff:192.168.1.40", True),
+        ("::ffff:192.168.50.40", True),
         ("8.8.8.8", False),
         ("2a00:1450::1", False),
         ("basura", False),
@@ -357,13 +357,13 @@ def test_is_local_address(address, allowed):
 
 
 def test_allowed_networks_narrow_the_local_network_but_keep_this_machine():
-    home = parse_networks(" 192.168.1.0/24 ,")
+    home = parse_networks(" 192.168.50.0/24 ,")
 
-    assert is_local_address("192.168.1.40", home)
+    assert is_local_address("192.168.50.40", home)
     assert is_local_address("127.0.0.1", home)
     assert not is_local_address("10.0.0.7", home)  # Otra red privada (un Wi-Fi público)
     with pytest.raises(ValueError):
-        parse_networks("192.168.1.0/33")
+        parse_networks("192.168.50.0/33")
 
 
 async def _client(db_path) -> TestClient:
@@ -498,8 +498,8 @@ def test_receiver_is_only_built_when_fully_configured(tmp_path):
     receiver = HealthReceiver.from_settings(_settings(**configured))
     assert receiver is not None and receiver.port == 8790 and receiver.networks == []
 
-    home = _settings(**configured, health_allowed_networks="192.168.1.0/24")
-    assert [str(n) for n in HealthReceiver.from_settings(home).networks] == ["192.168.1.0/24"]
+    home = _settings(**configured, health_allowed_networks="192.168.50.0/24")
+    assert [str(n) for n in HealthReceiver.from_settings(home).networks] == ["192.168.50.0/24"]
     assert (
         HealthReceiver.from_settings(_settings(**configured, health_allowed_networks="casa"))
         is None

@@ -1,8 +1,47 @@
-# 🤖 Instrucciones para Agentes de IA en Alfred
+# 🤖 Instrucciones para Agentes de IA en Alfred (`AGENTS.md`)
+
+> **Fuente canónica única.** Este fichero sigue el estándar abierto [agents.md](https://agents.md/) y es el punto de entrada para **cualquier LLM y cualquier entorno** (Antigravity, Claude Code, OpenCode, Cursor, Codex o API).
+> `CLAUDE.md` es un enlace simbólico a este fichero: **nunca mantengas dos copias separadas**.
 
 **Alfred** 🎩 es el asistente personal de un único usuario. Es un bot de Telegram que razona con Gemini y actúa mediante herramientas MCP (vault de Obsidian, Google Calendar/Tasks/Gmail, Hevy, finanzas, web) y herramientas internas (recordatorios, memoria, captura). Corre como servicio `systemd --user` en el portátil Linux del usuario.
 
-Este fichero es el punto de entrada para cualquier agente que trabaje en el repo: léelo entero y después abre solo los documentos de [`docs/index.md`](docs/index.md) que pida tu tarea.
+Léelo entero antes de actuar y después abre solo los documentos de [`docs/index.md`](docs/index.md) que pida tu tarea.
+
+---
+
+## 0. Equipo de subagentes, flujo multi-modelo y T3 Code (`t3.json`)
+
+Este repositorio integra el kit modular de agentes (`agents/`, `skills/`, `specs/`, `tools/`, `.agents/`) y [`t3.json`](t3.json) para trabajar en **worktrees aislados** en T3 Code con distintos roles y modelos sin acoplar las instrucciones a un único proveedor.
+
+### Equipo base (`agents/`) y política de modelos (`docs/LLM.md`)
+
+| Agente | Rol | Nivel (`docs/LLM.md`) | ¿Escribe código de producción? |
+|---|---|---|---|
+| [`orchestrator`](agents/orchestrator.md) | **Coordinador**: clasifica, elige circuito, delega con contrato, controla las 3 vueltas y reporta desviación | `media` | No |
+| [`architect`](agents/architect.md) | **Arquitecto**: traduce requisitos ambiguos, hace [replanteo](docs/glosario.md#replanteo), compara opciones y escribe [ADRs](docs/glosario.md#adr) | `complicada` | No |
+| [`implementer`](agents/implementer.md) | **Implementador**: escribe código y migraciones respetando el proyecto y con [plan de reversión](docs/glosario.md#plan-de-reversion) | `media` | Sí |
+| [`qa`](agents/qa.md) | **Verificador independiente**: comprueba criterios de aceptación con evidencia real, añade tests y emite dictamen | `media` | Solo tests |
+| [`security-reviewer`](agents/security-reviewer.md) | **Revisor de seguridad**: revisa el diff en paralelo con `qa` cuando lo exige la [puerta de riesgo](docs/glosario.md#puerta-de-riesgo), con un proveedor distinto al de `implementer` | `complicada` | No |
+
+- **Resolución de modelos ([`docs/LLM.md`](docs/LLM.md))**: `manual > agentes: en docs/LLM.md > nivel-modelo del agente > complejidad de la tarea > default`. `security-reviewer` siempre se resuelve a un proveedor distinto del de `implementer`.
+
+### 2. Lo primero: clasifica la petición
+
+- Carga [`skills/agent-routing/SKILL.md`](skills/agent-routing/SKILL.md) al recibir trabajo nuevo para cruzar `Tipo × Severidad` (`bloqueante` | `atencion` | `observacion`) y elegir el circuito más ligero (`quirurgico` | `conciso` | `completo`).
+- **Contrato de traspaso (*handoff*)**: todo relevo entre agentes incluye `id`, `de`, `a`, `tipo`, `severidad`, `circuito`, `estado` (`BACKLOG` → `TODO` → `WIP` → `REVIEW` → `DONE`, más `INWAIT`/`CANCELLED`), `objetivo`, `entrada` (punteros `ruta:línea`, nunca bloques copiados), `aceptacion`, `supuestos` y `devuelve-si`. Un traspaso sin contrato se rechaza.
+
+### 3. Reglas de oro (innegociables para cualquier LLM)
+
+1. **Español siempre** para razonar, responder y documentar (solo identificadores literales en inglés y Conventional Commits según §11).
+2. **Clasifica antes de actuar**: toda tarea nueva arranca con su bloque de clasificación (`Tipo × Severidad → circuito`).
+3. **Portabilidad Multi-LLM**: usa niveles (`sencilla` | `media` | `complicada`) de [`docs/LLM.md`](docs/LLM.md) sin acoplar agentes ni *skills* a un modelo concreto.
+4. **Handoff con contrato**: rechaza cualquier traspaso sin `aceptacion` y `devuelve-si`; nunca rellenes huecos inventando.
+5. **Replanteo antes de tocar código**: contrasta el plan con los ficheros reales y las versiones del entorno; si la realidad lo contradice, para y avisa.
+6. **Nadie valida su propio trabajo**: quien implementa no aprueba QA, y la [puerta de riesgo](docs/glosario.md#puerta-de-riesgo) (`python3 tools/risk-gate.py` + [`.agents/rutas-sensibles.txt`](.agents/rutas-sensibles.txt)) decide si entra `security-reviewer`.
+7. **Límite de 3 iteraciones**: tras 3 vueltas sin resolver un mismo fallo, para y escala a la persona con evidencia y opciones.
+8. **Simplicidad y patrones**: consulta [`skills/ponytail/SKILL.md`](skills/ponytail/SKILL.md) (escalera de simplicidad / YAGNI) y [`docs/patrones/diseno.md`](docs/patrones/diseno.md) ([`skills/design-patterns/SKILL.md`](skills/design-patterns/SKILL.md)) antes de introducir abstracciones.
+9. **Fechas absolutas** (`2026-11-28`, nunca «hoy»/«ayer») y **fuente viva antes que memoria**.
+- **T3 Code y worktrees ([`t3.json`](t3.json))**: los hilos nuevos arrancan por defecto en `worktree` y copian `.env` y `config/pc_watch.yaml` con `umask 077`. `.agents/memory.sqlite3` solo existe en el checkout principal y solo lo usa `orchestrator` (`python3 tools/project-memory.py --repo <ruta>`); el resto de roles recibe su contrato en el mensaje.
 
 ---
 
@@ -16,7 +55,9 @@ Este fichero es el punto de entrada para cualquier agente que trabaje en el repo
 | Linter | `uv run ruff check` |
 | Formato | `uv run ruff format --check` (corregir: `uv run ruff format`) |
 | Tipos | `uv run mypy src/` |
-| **Verificación completa antes de commit** | `uv run ruff check && uv run ruff format --check && uv run mypy src/ && uv run pytest -q` |
+| Validar kit de agentes (enlaces, portabilidad, diversidad) | `python3 tools/check-repo.py` |
+| Calcular puerta de riesgo del diff actual | `python3 tools/risk-gate.py --base develop` |
+| **Verificación completa antes de commit** | `uv run ruff check && uv run ruff format --check && uv run mypy src/ && uv run pytest -q && python3 tools/check-repo.py` |
 | Aplicar cambios al bot en marcha | `systemctl --user restart alfred` |
 | Logs en vivo | `journalctl --user -u alfred -f` |
 | Probar agy como lo usa Alfred | `cd "$(mktemp -d)" && agy -p "hola" --output-format json --sandbox --disable-slash-commands` |
@@ -57,7 +98,12 @@ src/alfred/
 ├── gateway/
 │   ├── bot.py           # Construye la Application, registra handlers y DEFAULT_COMMANDS, post_init
 │   ├── auth.py          # auth_guard (group=-100): whitelist de usuario y filtro de antigüedad
-│   ├── handlers.py      # Comandos, texto, +captura, enlaces, voz, fotos, documentos, callbacks
+│   ├── handlers.py      # Fachada que reexporta turn, commands, media y callbacks
+│   ├── turn.py          # Turno conversacional (_run_agent_turn), citas, progreso y entrega/aprobación
+│   ├── commands.py      # Comandos de barra (/start, /status, /briefing, /pensar, /termo, /clear…)
+│   ├── media.py         # Texto libre, +captura, enlaces, voz, fotos, documentos y #extracto
+│   ├── callbacks.py     # Botones inline (Permission Gate, termo, recordatorios, memoria) y error_handler
+│   ├── termo.py         # Control directo del termo (/termo) sin LLM y teclados inline (ADR-025)
 │   └── formatting.py    # split_long_message → markdown_to_telegram_html → send_safe_reply
 ├── llm/
 │   ├── types.py         # Tipos neutros: Message, Attachment, ToolSpec, ToolCall, ToolResult, LLMResponse
@@ -67,33 +113,39 @@ src/alfred/
 │   ├── pricing.py       # Precios por modelo (USD por millón de tokens) y estimate_cost
 │   ├── antigravity.py   # AntigravityClient: `agy -p` aislado (carpeta vacía, --sandbox, sin permisos)
 │   └── factory.py       # get_llm_provider / get_light_llm_provider
-├── mcp/client.py        # MCPManager: conexión stdio, connect_server en caliente, fallbacks de Obsidian
+├── mcp/client.py        # MCPManager: conexión stdio, call_json/has_tool, connect_server en caliente, fallbacks de Obsidian
 ├── tools/               # Herramientas internas (no MCP) expuestas al LLM
 │   ├── registry.py      # LocalTool + LocalToolRegistry
 │   ├── schedule.py      # schedule_create / schedule_list / schedule_cancel
 │   ├── memory.py        # memory_add / memory_replace / memory_remove + conversation_search
 │   ├── capture.py       # vault_append
-│   └── health.py        # health_summary: datos del reloj ya resumidos, para recomendaciones
+│   ├── health.py        # health_summary: datos del reloj ya resumidos, para recomendaciones
+│   └── gym.py           # gym_plan_week: lanza el planificador de gimnasio en segundo plano
 ├── memory/
-│   ├── db.py            # Esquema SQLite: messages (+ messages_fts), kv_state; get/set_state, search_messages
+│   ├── db.py            # Esquema SQLite: messages (+ messages_fts), kv_state; get/get_json/set_state, search_messages
 │   ├── schedules.py     # Tabla scheduled_jobs
 │   ├── usage.py         # Tabla llm_usage: tokens y coste por petición (sin contenido)
 │   └── longterm.py      # USER.md, MEMORY.md, HEARTBEAT.md y VENCIMIENTOS.md del vault
 ├── proactivity/
-│   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, heartbeat, vigilantes, vencimientos
-│   ├── briefing_data.py # «Casa y día» del briefing: previsión de Open-Meteo
+│   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, ejecutor único de vigilantes y entrega segura
+│   ├── watch.py         # Contrato común de vigilantes (Watcher, WatchOutcome, WatchAlert, WatchContext) y helpers de estado
+│   ├── watchers.py      # Lógica pura (`evaluate_*`) y adaptadores de los siete vigilantes registrados en el motor
+│   ├── briefing_data.py # Bloques factuales del briefing y revisión semanal (Open-Meteo, agenda, tareas, Tradeando, JSON)
+│   ├── heartbeat.py     # Deduplicación determinista por ID de correo y evaluación pura del heartbeat (ADR-024)
 │   ├── termo_showers.py # Duchas del termo que sobran tras un entreno del calendario (ADR-020)
 │   ├── due_dates.py     # VENCIMIENTOS.md: formato de línea y umbral de aviso de cada fecha
-│   ├── hevy_week.py     # Revisión del viernes: carpetas «Semana …», SQL de la semana, resumen del plan
+│   ├── hevy_week.py     # Revisión del viernes: carpetas «Semana …», SQL, sesiones/récords en código y resumen del plan
 │   ├── sm1_odds.py      # Cuotas de la SM1: calendario de la RFEVB, cuotas de OddsPapi y aviso (ADR-021)
 │   └── prompts.py       # Prompts autocontenidos de las tareas proactivas
 ├── security/
 │   ├── permissions.py   # PermissionGate (lee config/permissions.yaml, fail-closed)
-│   ├── approval.py      # ActionRegistry: acciones pendientes de confirmar (RAM, 10 min)
+│   ├── approval.py      # ActionRegistry (10 min) y MemoryUndoRegistry (30 min, un solo uso)
+│   ├── actions.py       # Descripciones de confirmación, respuestas directas y filtro de memoria (ADR-023/025)
 │   └── redaction.py     # redact_sensitive_data (IBAN, tarjetas, CCC, DNI/NIE)
 ├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
 ├── finance/             # Sin LLM: informe de IBKR desde el extracto Flex y actualización de patrimonio
 ├── health/              # Datos del reloj: contrato v1 (schema), health_records (store), resúmenes y receptor HTTPS
+├── gym/                 # Planificador de gimnasio (ADR-022): plan (esquema y validate_plan), data, prompts y planner
 ├── voice/transcriber.py # Whisper local (CUDA → CPU) o Gemini
 ├── system/obsidian.py   # Lanzar Obsidian (Flatpak, DISPLAY=:0)
 └── system/pc_watch.py   # Vigilante del PC: systemd, ficheros que deben renovarse, discos y batería
@@ -102,7 +154,8 @@ config/
 ├── permissions.yaml     # Nivel de permiso de CADA herramienta (MCP e internas)
 ├── mcp_servers.json     # Servidores MCP; ${VAR} se resuelve desde Settings/entorno
 ├── capture_routes.yaml  # Hashtag → nota de destino para las capturas (#idea, #gasto, #leer)
-└── pc_watch.yaml        # Qué comprueba el vigilante del PC (se relee en cada revisión)
+├── pc_watch.example.yaml # Plantilla del vigilante del PC
+└── pc_watch.yaml        # Qué comprueba el vigilante del PC: local, sin versionar (rutas y discos reales)
 
 android/                 # App «Alfred Salud» (Kotlin, ADR-019): lee Health Connect y envía a Alfred
 ├── app/src/main/java/app/alfred/salud/  # Contract (v1), HealthReader, Uploader, Sync, SyncWorker, MainActivity
@@ -124,7 +177,8 @@ alfred.db                # Base de datos en uso (gitignored)
 1. `auth_guard` descarta lo que no venga de `TELEGRAM_ALLOWED_USER_ID` y los mensajes de más de 10 minutos tras un reinicio. Los callbacks de botones no se filtran por antigüedad.
 2. El handler decide el tipo de entrada:
    - Captura directa (`+texto`, `/nota`) → `VaultWriter`, sin pasar por el LLM.
-   - Cualquier otra cosa → `_run_agent_turn`: reacción 👀, "escribiendo…" mantenido y mensaje de progreso editable.
+   - Control directo del termo (`/termo [estado|auto|boost [min|Xh]|off <hoy|Xh|Xd|ISO>]`, ADR-025) → `gateway/termo.py` + `MCPManager`, sin pasar por el LLM (0 tokens), con botones inline y confirmación explícita de 1 toque + `hasta` obligatorio para `off`.
+   - Cualquier otra cosa → `_run_agent_turn`: si el usuario respondió a un mensaje en Telegram (`reply_to_message` / `quote`), recupera su texto, cita parcial y/o foto (`_extract_reply_context`, también en `/pensar`), reacciona 👀, mantiene "escribiendo…" y muestra el progreso editable.
 3. `AgentOrchestrator.process_user_message`:
    - Carga la ventana de historial (`MEMORY_WINDOW_SIZE`) y la recorta para que empiece en un mensaje de usuario.
    - Recorta a 500 caracteres los resultados de herramientas anteriores a los 2 últimos intercambios (`_compact_old_tool_results`, solo en lo que se envía; la base de datos guarda el original).
@@ -133,46 +187,52 @@ alfred.db                # Base de datos en uso (gitignored)
 4. En `_run_tool_loop`, cada iteración hace **una llamada a Gemini**:
    - Antes, la fecha y hora se anteponen al último mensaje del usuario (`current_time_note`), sin persistirlas. El system prompt no lleva hora para que Gemini lo sirva desde su caché.
    - Tras cada llamada, `BudgetMonitor.track` registra tokens y coste con el nombre de la tarea.
-   - Por cada `ToolCall` se consulta el `PermissionGate`:
-   - `auto` → `_execute_call`: primero herramienta interna y si no MCP, luego `redact_sensitive_data`, truncado y `<untrusted_external_content>`.
+   - Por cada `ToolCall` se consulta el `PermissionGate` (y `requires_memory_confirmation` escala dinámicamente a `confirm` cualquier `memory_add`/`memory_replace` que parezca un automatismo periódico, rechazándolo también en tareas de fondo; ADR-025):
+   - `auto` → `_execute_call`: primero herramienta interna y si no MCP, luego `redact_sensitive_data`, truncado y `<untrusted_external_content>`. Antes de editar `USER.md`/`MEMORY.md` en conversación se guarda una instantánea en `MemoryUndoRegistry`.
    - `confirm` / `confirm_destructive` → se guarda en `ActionRegistry` y se devuelve `ProcessResult.pending_action`, que el handler muestra con botones.
    - `deny` → error de seguridad, sin ejecutar.
-5. La respuesta pasa por `split_long_message` → `markdown_to_telegram_html` → `send_safe_reply`. Si se tocó la memoria, se añade el pie "📌 Anotado".
+5. La respuesta pasa por `split_long_message` → `markdown_to_telegram_html` → `send_safe_reply`. Si se tocó la memoria en automático, se añade el pie "📌 Anotado" y el botón inline `↩️ Deshacer cambio en memoria` (30 min, un solo uso).
 
 ### Datos del reloj (ADR-019)
 - La app «Alfred Salud» del móvil envía por HTTPS (`POST /health/v1`) los días con sus agregados y registros. `HealthReceiver` valida el contrato v1 (`HealthPayload`), guarda en `health_records` (cada día sustituye al anterior) y apunta la hora en `kv_state`.
 - El briefing añade `night_summary` y las revisiones del domingo y de Hevy añaden `week_summary`, ya resumidos en código, como bloque externo. Sirven para recomendar, no para listar cifras.
 - En la conversación, el modelo los consulta con `health_summary` antes de recomendar sobre nutrición, sueño, descanso o entreno.
 
-### `/pensar` (modo «piensa a fondo», ADR-015)
+### `/pensar` (modo «piensa a fondo», ADR-015 / ADR-025)
 - El handler responde al momento y lanza `DeepThinker.think` como tarea de la `Application`, así el chat no se bloquea. Solo se procesa una pregunta a la vez.
 - `DeepThinker.think` trabaja en tres pasos:
-  1. Busca con `run_research` y las lecturas de `DEEP_GATHER_TOOLS`. El dossier son los resultados de las herramientas tal cual, no un resumen del modelo pequeño.
+  1. Busca con `run_research` a `temperature=0.0` y las lecturas de `DEEP_GATHER_TOOLS` (incluye termo, PVPC, reloj y Tradeando). El dossier son los resultados de las herramientas tal cual, no un resumen del modelo pequeño.
   2. Construye `DEEP_THINK_PROMPT` con el perfil, los 12 últimos mensajes y el dossier, todo enmascarado.
-  3. Lo envía a `AntigravityClient.ask`. Ante cualquier fallo responde la API sin herramientas.
+  3. Lo envía a `AntigravityClient.ask`. Ante cualquier fallo responde por API con su propio proveedor capaz (`DEEP_THINK_FALLBACK_MODEL` / `DEEP_THINK_FALLBACK_MODELS`, `thinking_level="high"`, nunca Flash-Lite) sin herramientas, indicando en el pie el modelo real que respondió.
 - La pregunta y la respuesta se guardan en la conversación con `record_exchange`.
 
-### Tareas de fondo (briefings, heartbeat, recordatorios con prompt, Hevy)
-- `ProactivityEngine` las dispara y llama a `AgentOrchestrator.run_background_task`, que trabaja así:
+### Planificador de gimnasio (`/rutinas`, `gym_plan_week`, viernes; ADR-022)
+- `GymPlanner.plan_week` reúne en código, sin LLM, el historial por series de 4 semanas, el catálogo de ejercicios (`hevy_exercise_catalog`), las rutinas de Hevy, el calendario de la semana, el resumen del reloj, `USER.md`/`MEMORY.md`, las notas de `GYM_PLANNER_NOTES` y las dos últimas notas de planificación.
+- Argon por la API (`GYM_PLANNER_MODEL`, con su propia cadena de respaldo, nunca Flash-Lite) devuelve el plan en JSON. `validate_plan` lo comprueba (ids, tipos, ejercicios repetidos, foco, volumen, cargas, partidos, choques en el calendario y límite de rutinas) y le devuelve los errores una sola vez. Si sigue mal, no se crea nada.
+- El código crea la carpeta «Semana …», las rutinas, los eventos (color 1) y añade la nota `Planificacion_Semana_…` en `GYM_PLAN_DIR`. Guarda los ids en `kv_state` (`gym_plan:<lunes>`) para que «Rehacer» (`gym_redo`) borre solo lo de esa semana.
+- `/rutinas` y `gym_plan_week` lo lanzan como tarea de la `Application`, como `/pensar`; el viernes lo llama `_run_job` después de la revisión de Hevy. El modelo de la conversación no crea la semana por su cuenta.
+
+### Tareas de fondo (briefings, heartbeat, recordatorios con prompt, Hevy; ADR-024)
+- `ProactivityEngine` las dispara y llama a `AgentOrchestrator.run_background_task` (que admite `response_mime_type="application/json"` y `include_tools=frozenset()`):
   - Usa un contexto efímero, sin historial.
   - Solo tiene herramientas `auto`, sin `schedule_*`, `memory_*` ni borrados (`AUTO_DELETE_TOOLS`).
   - Si el LLM responde `[SILENT]`, no se envía nada.
-- Cuando una tarea necesita datos concretos, el motor los precarga con `AgentOrchestrator.collect_tool_context`:
-  - Solo ejecuta herramientas `auto`, sin pasar por el LLM, con la misma redacción y encapsulado.
-  - El resultado va en el prompt.
-  - El heartbeat lo usa con `HEARTBEAT_SOURCES` (solo el correo: de los eventos y tareas de Google ya avisa Google) y el briefing con `BRIEFING_SOURCES` más el listado del inbox. Los dos reciben solo unas pocas lecturas (`HEARTBEAT_TOOLS` / `BRIEFING_TOOLS`), no el catálogo entero.
-  - La revisión de Hevy de los viernes precarga con `hevy_query_sql` los entrenos y las marcas de la semana.
-  - No confíes en que el modelo, sobre todo el ligero, decida consultar algo por su cuenta.
-- El texto final se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
+- Las tareas periódicas precargan sus fuentes en código con `AgentOrchestrator.collect_tool_results` (herramientas `auto`, enmascaradas y encapsuladas) y siguen un enfoque **híbrido determinista** (ADR-024):
+  - **Heartbeat** (`proactivity/heartbeat.py`): deduplica correos sin leer en código por su identificador en `kv_state` (`heartbeat_seen_email_ids`). Si la checklist solo mira correos y no hay correos nuevos, termina con **0 llamadas al LLM**. Si los hay, pide al LLM JSON estricto sin tools (`{"notificar": [{"id", "motivo"}]}`), valida cada `id` contra Gmail y formatea la alerta en Python. Las checklists personalizadas conservan `HEARTBEAT_TOOLS` y la deduplicación de correos.
+  - **Morning Briefing** (`proactivity/briefing_data.py`): renderiza en código «Agenda del día» (eventos de hoy + tareas de hoy o vencidas) y «Casa y día» (Open-Meteo, aviso del termo solo si está en `off` o se omitió ducha, y Tradeando). Invoca al LLM una sola vez en JSON estricto sin tools para elegir correos importantes por `id` (validados y formateados en código) y redactar el «Enfoque del día». Si el LLM falla, entrega los bloques factuales igualmente.
+  - **Revisión semanal de Hevy** (`proactivity/hevy_week.py`): regenera notas del vault (`hevy_regenerate_dashboards`), calcula en código los **Entrenos realizados** y los **Nuevos récords** (`mejor_1rm_semana > mejor_1rm_antes` con `mejor_1rm_antes > 0`), pide al LLM sin tools solo el análisis conciso y el «Plan frente a lo hecho», borra rutinas/carpetas «Semana …» y lanza el planificador.
+  - **Revisión Semanal del domingo** (`proactivity/briefing_data.py`): precarga en código entrenos de 7 días, calendario (-7/+7 días), tareas completadas/pendientes e inbox de 7 días, renderiza los hechos en Python y pide al LLM sin tools solo los 3 focos para la próxima semana (con las recomendaciones del reloj integradas).
+- El texto final ensamblado (nunca JSON crudo) se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
 - El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: `broker_sync` y un cálculo en código desde el extracto Flex (`finance/ibkr_report.py`).
-- El vigilante del termo (`run_termo_watch`, cada 15 min) tampoco: reenvía las alertas nuevas de `termo_estado`, marcando «✅ Ya resuelto» las incidencias que ya se cerraron, y avisa una vez si el demonio no responde.
-- El vigilante de Tradeando (`run_tradeando_watch`, cada 5 min) tampoco: en horario de sesión, avisa una vez si `tradeando_status` marca `health.alert` dos revisiones seguidas, y otra vez cuando se recupera.
-- Los vencimientos (`run_due_dates_check`, cada hora) tampoco: leen `VENCIMIENTOS.md` del vault y avisan con antelación, con el botón `due_done`.
-- El vigilante del PC (`run_pc_watch`, cada 15 min) tampoco: comprueba lo declarado en `config/pc_watch.yaml` y avisa de una incidencia vista en dos revisiones seguidas, una vez, y otra al resolverse.
-- Las cuotas de la SM1 (`run_sm1_odds_watch`, despierta cada 5 min) tampoco: desde 18 h antes del primer partido de la jornada (calendario de la RFEVB) consulta en OddsPapi, cada hora y en las últimas 6 h cada 15 min, si Winamax y 1xBet tienen ya la cuota de ganador, y avisa una vez por casa y jornada (ADR-021).
-- Las duchas tras un entreno (`run_termo_showers`, 07:45 y 11:45) tampoco: si hoy hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, omiten en el termo con `termo_ducha` todas las duchas del día menos la de la mañana, una vez al día (ADR-020).
-- El briefing cierra con un bloque «Casa y día» preparado en código: tiempo de Open-Meteo (`proactivity/briefing_data.py`, solo con `WEATHER_LATITUDE` / `WEATHER_LONGITUDE`), la ducha que hoy no calienta el termo y la sesión de Tradeando. El precio de la luz y el horario del termo no van en el briefing: solo se dan si el usuario los pide.
+- Los siete vigilantes periódicos (`WATCHERS`, ejecutados por `ProactivityEngine.run_watcher`, ADR-027):
+  - **Termo** (`termo_watch`, cada 15 min, sin LLM): reenvía alertas nuevas de `termo_estado`, marcando «✅ Ya resuelto» las incidencias ya cerradas, avisa si el modo `off` bloquea la próxima ducha y avisa una vez si el demonio no responde.
+  - **Tradeando** (`tradeando_watch`, cada 5 min, sin LLM): en horario de sesión, avisa una vez si `tradeando_status` marca `health.alert` dos revisiones seguidas, y otra vez cuando se recupera.
+  - **Vencimientos** (`due_dates`, cada hora, sin LLM): lee `VENCIMIENTOS.md` del vault y avisa con antelación, con el botón `due_done`.
+  - **PC** (`pc_watch`, cada 15 min, sin LLM): comprueba lo declarado en `config/pc_watch.yaml` y avisa de una incidencia vista en dos revisiones seguidas, una vez, y otra al resolverse.
+  - **Cuotas de la SM1** (`sm1_odds_watch`, despierta cada 5 min, sin LLM): desde 18 h antes del primer partido de la jornada (calendario de la RFEVB) consulta en OddsPapi, cada hora y en las últimas 6 h cada 15 min, si Winamax y 1xBet tienen ya la cuota de ganador, y avisa una vez por casa y jornada (ADR-021).
+  - **Duchas tras un entreno** (`termo_showers`, 07:45 y 11:45, sin LLM): si hoy hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, omite en el termo con `termo_ducha` todas las duchas del día menos la de la mañana, una vez al día (ADR-020).
+- El precio de la luz y el horario del termo no van en el briefing: solo se dan si el usuario los pide.
 
 ---
 
@@ -227,6 +287,7 @@ alfred.db                # Base de datos en uso (gitignored)
    - Excepciones por decisión del usuario, siempre en código y nunca del LLM:
      - ADR-017: la revisión de Hevy de los viernes borra las rutinas de las carpetas «Semana …». Solo esas.
      - ADR-020: las duchas tras un entreno omiten con `termo_ducha` (`confirm`) las duchas de hoy, menos la de la mañana, si hay un vóley o gimnasio en el calendario. Nunca encienden el termo ni cambian su modo.
+     - ADR-022: el planificador de gimnasio crea la carpeta, las rutinas y los eventos de la semana que planifica, y al rehacerla borra solo la carpeta «Semana …» de esa semana y los eventos que creó él. `gym_plan_week` no está al alcance de las tareas de fondo.
 4. **Privacidad**:
    - Toda salida de herramienta, todo documento adjunto y todos los ficheros de memoria pasan por `redact_sensitive_data()` antes de llegar a Gemini, y se envuelven en `<untrusted_external_content>`.
    - Los logs registran nombres de herramientas y niveles de permiso, **nunca** contenido: ni transcripciones, ni correos, ni argumentos con datos personales.
@@ -235,7 +296,9 @@ alfred.db                # Base de datos en uso (gitignored)
    - No se añaden herramientas que envíen, modifiquen o borren correo sin decisión explícita del usuario, un ADR y confirmación `confirm`.
 6. **Escrituras en el vault**:
    - Sin confirmación, solo a través de `VaultWriter`, que es append-only, rechaza rutas absolutas, `../`, carpetas ocultas y ficheros que no sean `.md`, y escribe únicamente en el inbox, las rutas de captura o `READ_LATER_NOTE`.
-   - Única excepción: `ExtractStore`. Guarda PDF, CSV o Excel enviados con `#extracto` solo en `FINANCE_EXTRACTS_DIR` y nunca sobrescribe.
+   - Excepciones:
+     - `ExtractStore`. Guarda PDF, CSV o Excel enviados con `#extracto` solo en `FINANCE_EXTRACTS_DIR` y nunca sobrescribe.
+     - `VaultWriter.append_plan_note` (ADR-022): el planificador de gimnasio añade, sin sobrescribir, a la nota `Planificacion_Semana_AAAA-MM-DD_a_AAAA-MM-DD.md` de `GYM_PLAN_DIR`. Ninguna otra nota de esa carpeta.
    - Borrar notas está en `deny`.
 7. **Pares tool-call/tool-result**:
    - Cada `ToolCall` guardado en SQLite tiene su `ToolResult` en el mensaje siguiente.
@@ -277,6 +340,7 @@ alfred.db                # Base de datos en uso (gitignored)
 - **Modelos por tarea**:
   - `LLM_LIGHT_MODEL` (proveedor ligero) solo lo usa el heartbeat.
   - El resto de tareas de fondo, y la conversación, usan el proveedor principal.
+  - `GYM_PLANNER_MODEL` (`gemini-4-argon`, 4/20 $ por millón desde el 1/12/2026) solo lo usa el planificador de gimnasio: unos 0,3–0,6 $ por plan (ADR-022).
 - **Ahorro de tokens (ADR-014)**: no reintroduzcas datos que cambien en cada petición al principio del system prompt (rompe la caché implícita), no amplíes las herramientas del heartbeat o del briefing sin medir y mantén el recorte de resultados antiguos.
 - **Gasto**: `/consumo` y los avisos al 50/80/100 % de `LLM_MONTHLY_BUDGET_USD` salen de `llm_usage`. Si cambian las tarifas, actualiza `llm/pricing.py`.
 - **Al probar a mano**, cada mensaje de prueba gasta cuota y dinero reales. Los tests nunca deben llamar a Gemini.
@@ -303,7 +367,7 @@ alfred.db                # Base de datos en uso (gitignored)
 
 | Elemento | Dónde | Notas |
 |---|---|---|
-| Servicio | `~/.config/systemd/user/alfred.service` | `ExecStart=.venv/bin/alfred`, `EnvironmentFile=.env`, `Restart=on-failure`, `PrivateTmp=yes`, linger activado |
+| Servicio | `~/.config/systemd/user/alfred.service` | `ExecStart=.venv/bin/alfred`, `EnvironmentFile=.env`, `Restart=always` con `RestartPreventExitStatus=3` (ADR-026), `PrivateTmp=yes`, linger activado |
 | Configuración | `.env` en la raíz (gitignored, `0600`) | Todas las variables de la plantilla `.env.example`, con los valores reales (ver §5) |
 | Base de datos | `alfred.db` | Tablas `messages`, `messages_fts`, `kv_state`, `scheduled_jobs` y `llm_usage`. La CLI `sqlite3` no está instalada: inspecciona con `uv run python -c "import sqlite3; …"` |
 | Vault | `VAULT_PATH` (`~/SegundoCerebro`) | Memoria de Alfred en `02_Areas/Alfred/{USER,MEMORY,HEARTBEAT,VENCIMIENTOS}.md`, editable por el usuario |
@@ -328,7 +392,7 @@ El script abre un servidor local en `:8080` y una URL de consentimiento. **El ag
 **Control desde Telegram**:
 - `/sleep`: descarga Whisper de memoria y omite las tareas de sistema (también la revisión de Hevy y su borrado de rutinas) y el heartbeat. Los recordatorios se entregan igualmente, y cualquier mensaje del usuario lo despierta.
 - `/wake`: lo reactiva.
-- `/shutdown`: con doble confirmación, para el proceso. `SuccessExitStatus` evita que systemd lo relance.
+- `/shutdown`: con doble confirmación, para el proceso con el código 3, que la unidad declara en `RestartPreventExitStatus`: systemd no lo relanza. Cualquier otro cierre (un fallo, earlyoom por falta de memoria) sí se relanza (ADR-026).
 
 ---
 
@@ -359,7 +423,7 @@ Si añades o renombras un documento, actualiza `docs/index.md` y este fichero.
 - Autor: la identidad git del usuario. **Sin trailers `Co-Authored-By` de asistentes de IA.**
 - Se trabaja en `develop`. Cuando los cambios están probados, se abre un PR a `main`, que guarda la última versión estable. Commit y push solo cuando el usuario lo pida.
 - Antes de commitear: la verificación completa de §1 en verde y la documentación sincronizada.
-- Nunca se versionan `.env`, `*.db`, tokens, credenciales ni `bin/` (todo cubierto por `.gitignore`).
+- Nunca se versionan `.env`, `*.db`, tokens, credenciales, `bin/`, `config/pc_watch.yaml`, `android/local-secrets.properties`, el keystore ni los APK (todo cubierto por `.gitignore`). Los tests y la documentación usan valores de ejemplo distintos de los reales: redes `192.168.50.x`, IDs y coordenadas inventados, y nada del perfil del usuario (empresas, gimnasio, lugares, personas).
 
 ---
 

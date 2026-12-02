@@ -1,6 +1,7 @@
 """Vigilante del PC: comprobaciones locales sin LLM (systemd, ficheros recientes, discos, batería).
 
-Qué se vigila se declara en `config/pc_watch.yaml`. Cada comprobación devuelve sus incidencias, o
+Qué se vigila se declara en `config/pc_watch.yaml`, local y sin versionar (la plantilla es
+`config/pc_watch.example.yaml`). Cada comprobación devuelve sus incidencias, o
 None cuando no ha podido evaluarse; en ese caso se conserva lo que ya se sabía de ella.
 """
 

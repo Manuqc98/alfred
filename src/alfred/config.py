@@ -72,8 +72,8 @@ class Settings(BaseSettings):
         description="Modelo ligero opcional para tareas de fondo baratas (heartbeat)",
     )
     llm_temperature: float = Field(
-        default=0.4,
-        description="Temperatura de generación del LLM",
+        default=0.1,
+        description="Temperatura de generación del LLM (baja para llamadas a herramientas deterministas)",
     )
     llm_thinking_level: Optional[str] = Field(
         default="medium",
@@ -95,6 +95,53 @@ class Settings(BaseSettings):
         default=300,
         ge=30,
         description="Tiempo máximo de una respuesta de agy antes de pasar a la API",
+    )
+    deep_think_fallback_model: str = Field(
+        default="gemini-3.8-flash",
+        description="Modelo capaz de la API cuando agy falla en /pensar (nunca Flash-Lite)",
+    )
+    deep_think_fallback_models: str = Field(
+        default="gemini-4-argon,gemini-3.1-pro-preview",
+        description="Cadena de respaldo adicional de la API para /pensar, separada por comas",
+    )
+    # Planificador semanal de gimnasio (ADR-022): un modelo capaz por la API diseña la semana
+    gym_planner_enabled: bool = Field(
+        default=True,
+        description="Planificador de rutinas de Hevy (viernes y /rutinas)",
+    )
+    gym_planner_model: str = Field(
+        default="gemini-4-argon",
+        description="Modelo de la API que diseña la semana de gimnasio",
+    )
+    gym_planner_fallback_models: str = Field(
+        default="gemini-3.1-pro-preview,gemini-3.8-flash",
+        description="Respaldo del planificador, separado por comas (nunca un Flash-Lite)",
+    )
+    gym_plan_dir: str = Field(
+        default="",
+        description="Carpeta del vault donde se añade la nota semanal del plan (vacío = sin nota)",
+    )
+    gym_planner_notes: str = Field(
+        default="",
+        description="Notas del vault, separadas por comas, que lee el planificador",
+    )
+    gym_event_location: str = Field(
+        default="",
+        description="Ubicación de los eventos de gimnasio en Google Calendar",
+    )
+    gym_match_keywords: str = Field(
+        default="partido",
+        description="Palabras, separadas por comas, del título de un evento de partido",
+    )
+    gym_event_margin_minutes: int = Field(
+        default=45,
+        ge=0,
+        description="Margen entre el gimnasio y otros eventos (desplazamiento y ducha)",
+    )
+    hevy_max_routines: int = Field(
+        default=4,
+        ge=1,
+        description="Rutinas que admite la cuenta de Hevy (4 en el plan gratuito)",
     )
     llm_monthly_budget_usd: float = Field(
         default=10.0,
@@ -187,6 +234,10 @@ class Settings(BaseSettings):
     termo_watch_interval_minutes: int = Field(
         default=15,
         description="Minutos entre revisiones de alertas del termo (wiz-termo-pvpc); 0 = desactivado",
+    )
+    wiz_termo_api_url: str = Field(
+        default="",
+        description="URL base de la API local del termo (wiz-termo-pvpc)",
     )
     termo_skip_shower_keywords: str = Field(
         default="",

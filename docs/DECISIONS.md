@@ -69,7 +69,7 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
 
 ## ADR-007: Control de Salida Limpia en Systemd (`SuccessExitStatus`)
 
-- **Estado**: Aceptado.
+- **Estado**: Sustituido por ADR-026.
 - **Contexto**: Al invocar `/shutdown` desde Telegram, el bot emite una señal `SIGINT` para detener el bucle de eventos. Por defecto, las salidas por interrupción retornan códigos `1` o `130`, lo cual provocaba que systemd (con `Restart=on-failure`) relanzara el servicio creyendo que era una caída inesperada.
 - **Decisión**: Declarar `SuccessExitStatus=1 130 143` en `alfred.service`.
 - **Consecuencias**: El bot se apaga limpiamente al pedirlo desde Telegram y permanece detenido hasta que el usuario decida iniciarlo nuevamente.
@@ -351,3 +351,159 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Una jornada en la que ninguna casa publique gasta 36 revisiones por casa. Con dos casas, unas 300 peticiones al mes en el peor caso: al acabarse la cuota, se avisa y no hay más revisiones hasta el día 1.
   - El grupo de la RFEVB cambia cada temporada (`SM1_RFEVB_GROUP_ID`).
 
+
+---
+
+## ADR-022: Planificador Semanal de Gimnasio con Argon por la API y Validación en Código
+
+- **Estado**: Aceptado.
+- **Contexto**:
+  - El 20/11/2026 el usuario pidió las rutinas de la semana y Flash-Lite, desde el bucle de la conversación, creó 3 rutinas inservibles: reutilizó los pocos `template_id` que tenía a mano (un press de pecho con la nota «Tracciones»), metió pecho en el día de pierna, programó la mitad de las series de las semanas anteriores y puso el gimnasio a 15 minutos del dentista.
+  - El modelo ligero decidía qué consultar, elegía los ejercicios y escribía en Hevy sin que nada lo comprobara. Además, no leía las notas de entrenamiento del vault.
+  - El usuario quiere un modelo superior, que tenga en cuenta los entrenos del vault y que la semana siguiente se cree al cerrar la anterior, el viernes.
+- **Decisión**:
+  - Un planificador propio (`src/alfred/gym/`). El código reúne los datos sin LLM: el historial por series de 4 semanas (`hevy_query_sql`), el catálogo completo de ejercicios (`hevy_exercise_catalog`), las rutinas que ya hay, el calendario de la semana, el resumen del reloj, `USER.md` y `MEMORY.md`, las notas del vault de `GYM_PLANNER_NOTES` y las dos últimas notas de planificación.
+  - **Gemini 4 Argon por la API** diseña la semana y devuelve solo JSON (`response_mime_type`, razonamiento alto). Su cadena de respaldo (`GYM_PLANNER_FALLBACK_MODELS`) nunca baja a un Flash-Lite.
+  - `validate_plan` comprueba en código cada `template_id` contra el catálogo, el tipo de cada serie, que ningún ejercicio se repita en una sesión, que el foco cuadre con los grupos musculares, el volumen frente a las sesiones recientes del mismo día, las cargas frente a la mejor serie reciente, los partidos, los choques con otros eventos (con margen) y el límite de rutinas de Hevy. Si falla, el modelo recibe los errores en una sola ronda de corrección; si sigue fallando, no se crea nada.
+  - Lo crea el código, nunca el modelo: la carpeta «Semana …», las rutinas, los eventos de gimnasio (color 1) y una nota `Planificacion_Semana_…` en `GYM_PLAN_DIR`, solo añadiendo. El usuario recibe el resumen de lo creado de verdad, con un botón «Rehacer».
+  - Al rehacer una semana se borran, también desde el código, la carpeta «Semana …» de esa semana con sus rutinas y los eventos que el planificador creó para ella (ids en `kv_state`). Nada más.
+  - Se dispara el viernes tras la revisión de Hevy (ADR-017), con `/rutinas` y con la herramienta `gym_plan_week`, que el modelo de la conversación debe usar en vez de montar rutinas por su cuenta. No está al alcance de las tareas de fondo.
+- **Alternativas descartadas**:
+  - Seguir con Flash-Lite en el bucle con más reglas en el prompt: ya las tenía y no las siguió.
+  - Argon vía `agy`: el ADR-015 lo limita a `/pensar` y prohíbe usarlo en tareas programadas, y no devuelve JSON fiable.
+  - `gemini-3.8-flash` como modelo principal del planificador: más barato, pero razona peor; queda de respaldo.
+  - Que el modelo llame a las herramientas de Hevy: es lo que falló; el código valida y crea.
+- **Consecuencias**:
+  - Unos 0,3–0,6 $ por plan con la tarifa de Argon desde el 1/12/2026 (4 $ y 20 $ por millón de tokens de entrada y salida), más si hace falta la corrección. Con un plan a la semana, unos 2 $ al mes.
+  - Nueva excepción al invariante de tareas de fondo (como el ADR-017): crear y borrar en Hevy y Calendar desde el código, solo lo de la semana que se planifica.
+  - Nueva excepción a la escritura en el vault: `VaultWriter.append_plan_note`, solo en `GYM_PLAN_DIR` y solo esa nota por semana, append-only.
+  - El catálogo de ejercicios lo sirve segundo-cerebro (fuera del repo); la base de datos de Hevy no guarda `template_id`.
+
+
+---
+
+## ADR-023: Determinismo en el Bucle Conversacional y Acciones Supervisadas (Fase A)
+
+- **Estado**: Aceptado (2026-11-22).
+- **Contexto**:
+  - En los logs de noviembre de 2026, `gemini-3.5-flash-lite` registraba `pensamiento 0` en todos los turnos de conversación pese a tener `LLM_THINKING_LEVEL="medium"`: reenviar `thought_signature` de turnos pasados desde SQLite bloqueaba su razonamiento en 0 tokens e inducía a imitar errores previos del historial (p. ej. `termo_modo(off)` sin `hasta`).
+  - Además, tras pulsar «✅ Aprobar» en `termo_modo`, Alfred re-invocaba al LLM (`~29k` tokens) para redactar la confirmación y este llegó a contradecir el JSON devuelto por la herramienta (*«volverá a encenderse solo»* con `"hasta": null`).
+  - La ventana de 50 mensajes acumulaba avisos proactivos antiguos (`Cuotas de la SM1`, `Heartbeat`, `Briefing`) que distraían la conversación activa.
+- **Decisión**:
+  1. **Firmas de pensamiento solo en el turno activo**: `GeminiProvider._convert_messages` conserva `thought_signature` únicamente en los mensajes de asistente posteriores al último `Role.USER` (turno activo y aprobaciones en curso) y usa `skip_thought_signature_validator` en turnos pasados ya cerrados.
+  2. **Temperatura baja (`0.1`)**: `llm_temperature` pasa de `0.4` a `0.1` para llamadas a herramientas más estables.
+  3. **Acciones supervisadas deterministas (`src/alfred/security/actions.py`)**:
+     - `dispatch_approval_request` antepone una línea `Efecto:` en español claro antes del JSON de parámetros.
+     - `execute_approved_action` responde directamente en Python con `format_approved_result` (0 llamadas al LLM) cuando `termo_modo` o `termo_ducha` terminan con éxito sin llamadas restantes; si devuelven error, sigue el bucle LLM para corregirlo.
+  4. **Poda de ruido proactivo y guardia anti-mutación fantasma**: `_load_history` conserva solo los últimos 2 intercambios `[Mensaje automático de Alfred — …]` en la ventana del LLM (siguen en SQLite/FTS5 para `conversation_search`), y `_run_tool_loop` reintenta una vez en memoria si el modelo afirma en pasado haber aplicado cambios sin haber ejecutado herramientas en ese turno.
+- **Consecuencias**:
+  - `gemini-3.5-flash-lite` vuelve a razonar de verdad en conversación (`thoughts > 0`), con un coste marginal muy bajo.
+  - Aprobar cambios del termo responde al instante, con 0 tokens extra y fidelidad exacta al JSON real del demonio.
+
+
+---
+
+## ADR-024: Tareas Proactivas Híbridas y Deterministas (Fase B)
+
+- **Estado**: Aceptado (2026-11-22).
+- **Contexto**:
+  - En producción, el Heartbeat llegó a repetir exactamente el mismo aviso de correo dos horas después (`heartbeat_recent` dependía de que `gemini-3.1-flash-lite` interpretara 3 líneas de texto libre) y gastaba ~6.500 tokens por latido reevaluando los mismos correos sin leer.
+  - El Morning Briefing llegó a alucinar líneas sobre el termo (*«No hay avisos de desactivación para hoy»*) mientras el termo estaba bloqueado en `modo="off"`, y dejaba al LLM filtrar tareas futuras, formatear eventos y copiar cifras de Tradeando.
+  - La Revisión Semanal del domingo no precargaba ningún dato y ofrecía al LLM todo el catálogo de herramientas `auto` (~17.000 tokens por iteración), mientras que la revisión semanal de Hevy delegaba en el LLM el cálculo de récords (`mejor_1rm_semana > mejor_1rm_antes > 0`).
+- **Decisión**:
+  - Adoptar un **modelo híbrido (código para hechos, deduplicación y formato + LLM acotado para juicio)** apoyado en `AgentOrchestrator.collect_tool_results` y `response_mime_type="application/json"` sin herramientas (`include_tools=frozenset()`):
+    1. **Heartbeat (`src/alfred/proactivity/heartbeat.py`)**: deduplicación determinista por identificador de mensaje (`id`, con respaldo `thread_id`) persistido en `kv_state` (`heartbeat_seen_email_ids`, tope 200 con refresco de los activos). Si la checklist solo mira correos y no hay correos nuevos, termina con **0 llamadas al LLM**. Si hay correos nuevos, pide JSON estricto (`{"notificar": [{"id", "motivo"}]}`), valida cada `id` contra los metadatos reales de Gmail, formatea el aviso en código y solo marca los correos como vistos tras JSON válido y envío correcto a Telegram. Las checklists personalizadas conservan `HEARTBEAT_TOOLS` y la deduplicación de correo.
+    2. **Morning Briefing (`src/alfred/proactivity/briefing_data.py`)**: renderiza en Python «Agenda del día» (eventos de hoy ordenados + tareas vencidas o de hoy, excluyendo días futuros) y «Casa y día» (Open-Meteo, aviso del termo solo si está en `off` o se omitió ducha, y Tradeando sin recalcular cifras). Una única llamada al LLM en JSON estricto sin tools devuelve `correos_importantes` (validados por `id` contra Gmail y renderizados en código; bloque omitido si queda vacío) y `enfoque`. Ante fallo del LLM o JSON inválido, se entregan igualmente los bloques factuales.
+    3. **Revisión semanal de Hevy (`src/alfred/proactivity/hevy_week.py`)**: parsea en código `workouts_sql` y `exercises_sql` para generar **Entrenos realizados** y **Nuevos récords** (`round(mejor_1rm_semana, 1) > round(mejor_1rm_antes, 1)` con `mejor_1rm_antes > 0`), invocando al LLM sin herramientas únicamente para «Análisis conciso» y «Plan frente a lo hecho».
+    4. **Revisión Semanal (`src/alfred/proactivity/briefing_data.py`)**: precarga en código Hevy (7 días), Calendar (-7/+7 días), Tasks (completadas y pendientes) e inbox (7 días), renderiza los bloques factuales en Python e invoca al LLM una sola vez sin herramientas para proponer los 3 focos de la próxima semana (con las recomendaciones del reloj integradas).
+- **Alternativas descartadas**:
+  - Eliminar el LLM de todas las tareas proactivas: clasificar qué correos son importantes, sintetizar el enfoque diario y proponer focos o análisis de carga sigue beneficiándose de un modelo ligero bien acotado.
+  - Confiar en más reglas dentro de los prompts en prosa: ya existían y los modelos Flash-Lite las incumplían bajo ruido o falta de herramientas.
+- **Consecuencias**:
+  - Cero alertas duplicadas en el heartbeat y **0 tokens** cuando los correos sin leer ya fueron evaluados.
+  - Imposible alucinar líneas del termo, tareas de días futuros, correos inexistentes o récords falsos de Hevy.
+  - Reducción drástica de tokens en Morning Briefing, Hevy Weekly y Weekly Review (1 sola llamada sin esquemas de herramientas), con degradación elegante si Gemini falla.
+  - En el historial de la conversación siempre se guarda el mensaje final ensamblado en español, nunca el JSON intermedio.
+
+
+---
+
+## ADR-025: Refuerzo de `/pensar`, Control Directo `/termo` y Guardia de Memoria (Fase C)
+
+- **Estado**: Aceptado (2026-11-22).
+- **Contexto**:
+  - Cuando el CLI `agy` de Antigravity no estaba disponible, `/pensar` caía silenciosamente al proveedor de conversación (`gemini-3.5-flash-lite`) y además su dossier (`DEEP_GATHER_TOOLS`) no incluía las lecturas del termo, PVPC, salud del reloj ni Tradeando, por lo que preguntas profundas sobre la casa o el descanso salían sin datos.
+  - Consultar o conmutar el termo por chat pasaba siempre por el LLM (riesgo de ambigüedad en fechas/modos y consumo innecesario de tokens en acciones mecánicas).
+  - `memory_add` / `memory_replace` eran siempre `auto`: si el modelo intentaba «configurar un automatismo» anotando una regla en `MEMORY.md` (o apuntaba algo inexacto), el usuario solo veía un pie «📌 Anotado» y tenía que editar Obsidian a mano para revertirlo.
+- **Decisión**:
+  1. **Respaldo capaz y dossier completo en `/pensar` (`src/alfred/agent/deep_think.py`)**:
+     - Ampliar `DEEP_GATHER_TOOLS` con `termo_estado`, `termo_plan`, `pvpc_precios`, `health_summary`, `tradeando_status` y `tradeando_today` (todas 🟢 `auto` de solo lectura).
+     - Ejecutar el paso de recopilación `_gather` a `temperature=0.0`.
+     - Dotar a `DeepThinker` de su propio proveedor API capaz (`DEEP_THINK_FALLBACK_MODEL="gemini-3.8-flash"`, cadena `DEEP_THINK_FALLBACK_MODELS="gemini-4-argon,gemini-3.1-pro-preview"`, nunca Flash-Lite) con `thinking_level="high"` y sin herramientas, informando en el pie del modelo real (`ProcessResult.model_name`) que contestó.
+  2. **Comando directo `/termo` sin LLM (`src/alfred/gateway/termo.py`, `handlers.py`, `bot.py`)**:
+     - `/termo` (o `/termo estado`) consulta `termo_estado` + `termo_plan` por MCP y muestra una tarjeta HTML determinista con botones rápidos (`🔄 Auto`, `🔥 Boost 1h`, `🔥 Boost 2h`, `⛔ Off hoy` antes de las 22:00, `⛔ Off 24h`, `↻ Actualizar`).
+     - `/termo auto` y `/termo boost [min|Xh]` invocan `termo_modo` directamente (0 tokens LLM) y confirman desde el JSON real (`format_approved_result`), registrando el intercambio en la sesión.
+     - `/termo off <hoy|Xh|Xd|ISO>` y los botones `Off hoy`/`Off 24h` exigen siempre fecha de fin (`hasta`) y una confirmación explícita de 1 toque (`✅ Confirmar OFF` / `❌ Cancelar`).
+  3. **Guardia híbrida de memoria: filtro preventivo + «Deshacer» correctivo (`security/actions.py`, `security/approval.py`, `memory/longterm.py`)**:
+     - **Preventivo**: `requires_memory_confirmation` escala dinámicamente a `PermissionLevel.CONFIRM` cualquier `memory_add`/`memory_replace` cuyo texto parezca un automatismo periódico o instrucción de ejecución, mostrando un aviso explícito de que `MEMORY.md` solo guarda texto de contexto y respondiendo de forma determinista al aprobarlo. En tareas de fondo (`consolidate_session` en `/clear`) estas escrituras se rechazan automáticamente.
+     - **Correctivo**: los hechos personales normales siguen en `auto` para no añadir fricción ni romper `/clear`, pero `_run_tool_loop` captura antes una instantánea de `USER.md`/`MEMORY.md` en `MemoryUndoRegistry` (30 min, un solo uso) y Telegram adjunta el botón inline `↩️ Deshacer cambio en memoria`, que restaura el contenido exacto anterior mediante `LongTermMemory.restore`.
+- **Alternativas descartadas**:
+  - Pasar todas las herramientas `memory_*` a `confirm` en `permissions.yaml`: rompería la consolidación de `/clear` (que solo usa herramientas `auto`) y obligaría a aprobar cada pequeño detalle personal.
+  - Hacer que `/termo off` se ejecute en un toque sin confirmar: un toque accidental en móvil podría desactivar la ducha del día siguiente.
+- **Consecuencias**:
+  - `/pensar` mantiene calidad alta incluso si falla Antigravity y llega con datos completos de termo, tarifas, salud y Tradeando.
+  - Controlar el termo por `/termo` cuesta 0 tokens, responde al instante y mantiene intactas las salvaguardas contra apagados indefinidos.
+  - `USER.md` y `MEMORY.md` quedan protegidos en dos capas: freno previo contra falsos automatismos y reversión exacta en 1 toque para cualquier edición automática.
+
+---
+
+## ADR-026: Relanzar Alfred y el Termo tras Cualquier Cierre, salvo `/shutdown`
+
+- **Estado**: Aceptado. Sustituye a ADR-007.
+- **Contexto**:
+  - El 23/11/2026, durante una compilación de Android de otro proyecto (unos 2,4 GB de Gradle y Kotlin), el portátil se quedó sin RAM ni swap. earlyoom envió SIGTERM a 60 procesos, entre ellos Alfred (23:17) y el demonio del termo (23:21).
+  - Los dos se cerraron de forma ordenada con código 0, y con `Restart=on-failure` systemd no los relanzó. Alfred, además, contaba 143 (SIGTERM) como salida correcta por ADR-007.
+  - El demonio del termo deja el enchufe encendido por seguridad al parar: el termo se quedó encendido sin control hasta que se arrancó a mano.
+- **Decisión**:
+  - `alfred.service`: `Restart=always`, `RestartPreventExitStatus=3` y `SuccessExitStatus=3`. `/shutdown` marca `shutdown_requested` en `bot_data` y `main` sale con el código 3 (`SHUTDOWN_EXIT_CODE`) al terminar el sondeo: es el único cierre que systemd no relanza, además de `systemctl --user stop`.
+  - `wiz-termo-pvpc.service` (en su repo, enlazada desde `~/.config/systemd/user`): `Restart=always`. No tiene `/shutdown`.
+  - Recomendación al usuario, fuera del repo porque necesita sudo: que earlyoom evite estos dos procesos (`--avoid`) y prefiera Java (`--prefer`).
+- **Alternativas descartadas**:
+  - Distinguir el cierre por la señal: Alfred atiende SIGTERM y SIGINT igual y sale con 0, así que systemd no ve la diferencia.
+  - `Restart=on-abnormal` o `on-failure` con más códigos: un cierre ordenado de earlyoom seguiría sin relanzarse.
+- **Consecuencias**:
+  - Tras un cierre por falta de memoria, Alfred vuelve en 10 s y el termo en 30 s, y el demonio retoma su plan.
+  - Si la memoria sigue agotada, earlyoom puede volver a cerrarlos; por eso conviene `--avoid`.
+  - La configuración de la unidad de Alfred vive fuera del repo: está documentada en `OPERATIONS.md` §1.
+
+---
+
+## ADR-027: Contrato Común de Vigilantes, Entrega Unificada y Lecturas JSON Seguras
+
+- **Estado**: Aceptado (2026-11-27).
+- **Contexto**:
+  - `ProactivityEngine` había crecido hasta 1.669 líneas con siete vigilantes periódicos (termo, duchas, Tradeando, vencimientos, PC, cuotas SM1 y heartbeat) repitiendo cada uno el mismo protocolo: prólogo (`user_id`, hibernación, herramientas MCP, horario de silencio), lectura de `kv_state`, envío con confirmación de estado solo tras entregar, registro en historial y siete bloques `add_job` casi idénticos en `start()`.
+  - La regla «guardar estado y registrar en historial solo tras enviar» vivía duplicada en `_send_watch_alert`, reimplementada aparte en SM1 y repetida en cada rama `if/elif` de `_run_job`.
+  - Unas veinte llamadas `json.loads(await mcp_manager.call_tool(...))` y varias lecturas JSON de `kv_state` (`budget.py`, `planner.py`, `due_dates`, `heartbeat_recent`) interpretaban errores y valores corruptos cada una por su cuenta.
+  - En vencimientos existía además una carrera: pulsar el botón `✅ Hecho` (`mark_due_done`) mientras el vigilante enviaba otro aviso podía ser pisado por el guardado en memoria del segundo aviso.
+- **Decisión**:
+  1. **Contrato de vigilantes (`src/alfred/proactivity/watch.py` y `watchers.py`)**:
+     - Cada vigilante se declara como `Watcher` (`id`, `name`, `state_keys`, `trigger`, `check(ctx, state, now) -> WatchOutcome` y precondiciones del prólogo) y se registra en la tabla única `WATCHERS`.
+     - `WatchOutcome` separa `state_updates` incondicionales (poda, caché, recuperación, primer avistamiento `pending`) de `alerts: tuple[WatchAlert, ...]`.
+     - Cada `WatchAlert` expresa formato (`html` o `markdown`), botones inline como datos puros, si el historial debe redactarse y su confirmación de estado (`state_updates` para claves planas o `on_sent` para mutaciones incrementales sobre una misma clave JSON como vencimientos y SM1).
+     - La lógica de decisión vive en evaluadores puros (`evaluate_*` / `build_sm1_outcome`), sin `Application`, `bot_data`, SQLite ni `telegram`.
+  2. **Ejecutor y entrega únicos en `ProactivityEngine` (`engine.py`)**:
+     - `start()` registra los siete vigilantes recorriendo `self.watchers`.
+     - `run_watcher(watcher, now=...)` centraliza prólogo (incluyendo la comprobación `trigger(...) is None`), lectura de estado y entrega. Antes de aplicar `on_sent`, relee `watcher.state_keys` de SQLite para no pisar cambios concurrentes como `mark_due_done`.
+     - `_deliver()` unifica el envío, el guardado tras entrega y `record_proactive_message` tanto para `run_watcher` como para `send_reminder` y todas las ramas de `_run_job`.
+     - Los errores de MCP en vigilantes registran únicamente `type(err).__name__`, preservando el invariante 4 de privacidad.
+  3. **Lecturas JSON unificadas en MCP y `kv_state`**:
+     - `MCPManager.has_tool(name)` sustituye el escaneo repetido de `get_tools()`, y `MCPManager.call_json(name, arguments)` (vía `parse_mcp_json`) exige un objeto JSON y convierte respuestas no JSON, no objeto, con `"error"` no vacío o con `status` de error en `MCPToolError`.
+     - `get_json_state(db_path, key, default)` en `memory/db.py` centraliza la lectura segura de JSON en `kv_state` (ausencia, corrupción, cambio de tipo y copia limpia de `default`).
+- **Alternativas descartadas**:
+  - Forzar una única clave JSON de `kv_state` por vigilante: exigiría migrar `termo_last_alert_id`/`termo_down_since`/`termo_off_warned_date`, `tradeando_down_since`/`tradeando_pending` y `heartbeat_*` en bases de datos ya desplegadas sin aportar claridad; aceptar `state_keys: tuple[str, ...]` mantiene 100 % la compatibilidad.
+  - Mantener envoltorios `run_termo_watch`/`run_pc_watch`/… o funciones espejo `call_mcp_json`/`has_mcp_tool` solo para los tests: creaba dos interfaces en producción para lo mismo y código muerto sin llamadores reales.
+- **Consecuencias**:
+  - `engine.py` pierde ~600 líneas y `tests/test_proactivity.py` ~430 líneas al sustituir pruebas con motor completo por pruebas puras granulares en `tests/test_watchers.py` y un único bloque de tests para `run_watcher`.
+  - La regla «guardar y registrar solo tras entregar» y la resiliencia ante `kv_state` corrupto viven en un solo lugar.
+  - Desaparece la carrera entre `mark_due_done` y el envío secuencial de varios vencimientos.

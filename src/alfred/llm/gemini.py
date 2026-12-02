@@ -3,10 +3,11 @@
 import asyncio
 import base64
 import copy
+import json
 import logging
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from google import genai
 from google.genai import types
@@ -81,28 +82,45 @@ class GeminiProvider(LLMProvider):
         "gemini-3.8-flash",
     )
 
+    # Tiempo máximo por petición HTTP a Gemini (ms): evita que un socket colgado congele Telegram
+    DEFAULT_TIMEOUT_MS = 90_000
+
     def __init__(
         self,
         api_key: str,
         model_name: str = "gemini-3.5-flash-lite",
         fallback_model: Optional[str] = None,
+        fallback_chain: Optional[Sequence[str]] = None,
+        timeout_ms: int = DEFAULT_TIMEOUT_MS,
     ) -> None:
+        """`fallback_chain` sustituye a la cadena por defecto (y a `fallback_model`): una tarea
+        que necesita un modelo capaz no debe acabar en un Flash-Lite."""
         self._api_key = api_key
         self._model_name = model_name
         self._fallback_model = fallback_model
+        self._fallback_chain = tuple(fallback_chain) if fallback_chain is not None else None
+        self._timeout_ms = timeout_ms
         self._exhausted_until: Dict[str, float] = {}
+        self._tools_cache: Dict[Tuple[Tuple[str, str, str], ...], List[types.Tool]] = {}
         self._client = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
+            http_options=types.HttpOptions(
+                timeout=timeout_ms,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
         )
 
     def _get_candidate_models(self) -> List[str]:
         """Devuelve la cadena de modelos priorizando los que no tengan cuota diaria agotada."""
         raw_chain: List[str] = [self._model_name]
-        if self._fallback_model and self._fallback_model not in raw_chain:
-            raw_chain.append(self._fallback_model)
-        for candidate in self._DEFAULT_FALLBACK_CHAIN:
-            if candidate not in raw_chain:
+        if self._fallback_chain is not None:
+            fallbacks: Sequence[str] = self._fallback_chain
+        else:
+            fallbacks = ((self._fallback_model,) if self._fallback_model else ()) + (
+                self._DEFAULT_FALLBACK_CHAIN
+            )
+        for candidate in fallbacks:
+            if candidate and candidate not in raw_chain:
                 raw_chain.append(candidate)
 
         # Reloj de pared: el monotónico no avanza mientras el portátil está suspendido
@@ -122,8 +140,11 @@ class GeminiProvider(LLMProvider):
     def _convert_messages(self, messages: List[Message]) -> List[types.Content]:
         """Convierte los mensajes neutros de Alfred a Content de Gemini."""
         contents: List[types.Content] = []
+        # Gemini 3.x exige conservar `thought_signature` dentro del turno activo, pero reenviar
+        # firmas de turnos pasados bloquea el razonamiento en 0 tokens en modelos Flash-Lite.
+        last_user_idx = max((i for i, m in enumerate(messages) if m.role == Role.USER), default=-1)
 
-        for msg in messages:
+        for idx, msg in enumerate(messages):
             if msg.role == Role.SYSTEM:
                 # Las instrucciones de sistema se envían en GenerateContentConfig
                 continue
@@ -141,12 +162,13 @@ class GeminiProvider(LLMProvider):
                 if msg.content:
                     parts.append(types.Part.from_text(text=msg.content))
                 if msg.tool_calls:
+                    keep_signature = idx > last_user_idx
                     for call in msg.tool_calls:
                         p = types.Part.from_function_call(
                             name=call.name,
                             args=call.arguments,
                         )
-                        if call.thought_signature:
+                        if keep_signature and call.thought_signature:
                             try:
                                 p.thought_signature = base64.b64decode(call.thought_signature)
                             except Exception:
@@ -174,7 +196,15 @@ class GeminiProvider(LLMProvider):
         return contents
 
     def _convert_tools(self, tools: List[ToolSpec]) -> List[types.Tool]:
-        """Convierte especificaciones neutras de herramientas a Tools de Gemini."""
+        """Convierte especificaciones neutras de herramientas a Tools de Gemini (con caché)."""
+        cache_key = tuple(
+            (tool.name, tool.description, json.dumps(tool.parameters, sort_keys=True))
+            for tool in tools
+        )
+        cached = self._tools_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         declarations: List[types.FunctionDeclaration] = []
         for tool in tools:
             params = clean_schema_for_gemini(tool.parameters)
@@ -185,7 +215,11 @@ class GeminiProvider(LLMProvider):
                     parameters=params if params else None,  # type: ignore[arg-type]
                 )
             )
-        return [types.Tool(function_declarations=declarations)]
+        converted = [types.Tool(function_declarations=declarations)]
+        if len(self._tools_cache) >= 16:
+            self._tools_cache.clear()
+        self._tools_cache[cache_key] = converted
+        return converted
 
     async def generate(
         self,
@@ -215,6 +249,9 @@ class GeminiProvider(LLMProvider):
         if opts.max_tokens:
             config_kwargs["max_output_tokens"] = opts.max_tokens
 
+        if opts.response_mime_type:
+            config_kwargs["response_mime_type"] = opts.response_mime_type
+
         if tools:
             config_kwargs["tools"] = self._convert_tools(tools)
 
@@ -230,10 +267,13 @@ class GeminiProvider(LLMProvider):
                 model_kwargs["thinking_config"] = thinking_cfg
             config = types.GenerateContentConfig(**model_kwargs)
             try:
-                raw_response = await self._client.aio.models.generate_content(
-                    model=model_to_use,
-                    contents=contents,
-                    config=config,
+                raw_response = await asyncio.wait_for(
+                    self._client.aio.models.generate_content(
+                        model=model_to_use,
+                        contents=contents,
+                        config=config,
+                    ),
+                    timeout=self._timeout_ms / 1000.0 + 5.0,
                 )
                 break
             except Exception as e:
@@ -258,8 +298,13 @@ class GeminiProvider(LLMProvider):
                         "UNAVAILABLE",
                     )
                 )
-                if is_transient and attempt < retries:
-                    next_model = candidates[min(attempt, len(candidates) - 1)]
+                next_model = candidates[min(attempt, len(candidates) - 1)]
+                can_retry = (
+                    is_transient
+                    and attempt < retries
+                    and not (is_daily_quota and next_model == model_to_use)
+                )
+                if can_retry:
                     logger.warning(
                         "Cuota/error transitorio en '%s' (intento %d/%d). Conmutando a '%s'...",
                         model_to_use,
@@ -271,7 +316,9 @@ class GeminiProvider(LLMProvider):
                         await asyncio.sleep(delay)
                         delay *= 2.0
                 else:
-                    logger.error("Error al invocar API de Gemini (%s): %s", model_to_use, e)
+                    logger.error(
+                        "Error al invocar API de Gemini (%s): %s", model_to_use, type(e).__name__
+                    )
                     raise
 
         if raw_response is None:

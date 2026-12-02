@@ -33,9 +33,10 @@ Puedes hablarle a Alfred en lenguaje natural en cualquier momento:
 - *"Recuérdame mañana a las 9 llamar al fontanero"* → recordatorio en Telegram (`schedule_create`).
 - *"Cada lunes a las 8 revisa mis tareas vencidas"* → tarea recurrente con prompt.
 - *"¿Con qué peso hice press militar en la última sesión?"*
-- *"Acuérdate de que los viernes trabajo en remoto"* → memoria a largo plazo (`memory_add`, pie "📌 Anotado").
+- *"Acuérdate de que los viernes trabajo en remoto"* → memoria a largo plazo (`memory_add`, pie "📌 Anotado" + botón inline `[↩️ Deshacer cambio en memoria]` durante 30 min). Si la frase intenta anotar un automatismo periódico en `MEMORY.md`, Alfred pide confirmación explícita avisando de que solo guarda texto.
 - *"¿Qué te dije la semana pasada sobre el pasaporte?"* → `conversation_search`.
 - *"¿Tengo algún correo del banco esta semana?"* → `gmail_search` (Gmail en solo lectura: no envía ni modifica correo).
+- **Responder a un mensaje del chat (Reply / cita parcial):** si usas «Responder» en Telegram sobre cualquier mensaje anterior (de Alfred, tuyo, un aviso antiguo o una foto), Alfred recupera el texto citado (y el fragmento resaltado o la imagen adjunta, si aplica) y lo antepone al contexto del turno (también con `/pensar`).
 
 Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…" y muestra un mensaje de estado que se va editando con las herramientas en curso ("🔎 Consultando el vault…", "📅 Consultando el calendario…", "🌐 Leyendo la página web…"); se borra al llegar la respuesta.
 
@@ -45,7 +46,7 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 - Confirmación: reacción ✍ (y un mensaje con la ruta si se enrutó por hashtag).
 
 ### 2.3. Enlaces
-- Un mensaje que es **solo una URL** se abre con `web_browse`, se resume en 3 viñetas y se añade como `- [ ] [Título](url) — resumen` a `READ_LATER_NOTE`.
+- Un mensaje que es **solo una URL** se abre con `web_browse`, se resume en 3 viñetas y se añade como `- [ ] [Título](<url>) — resumen` a `READ_LATER_NOTE`.
 - `/leer` lista las casillas sin marcar de esa nota (márcalas en Obsidian al leerlas).
 
 ### 2.4. Fotos y Documentos
@@ -67,7 +68,9 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 | :--- | :--- |
 | `/start` | Bienvenida y resumen de lo que se le puede enviar. |
 | `/briefing` | Morning Briefing inmediato (también se añade a la conversación para poder responderlo). |
-| `/pensar <pregunta>` | Modo «piensa a fondo»: Alfred reúne los datos con sus lecturas y Gemini 4 Argon (CLI de Antigravity) lo razona. Responde en segundo plano (1–3 min), sin bloquear el chat; una sola pregunta a la vez. El pie indica el modelo y el tiempo, o que respondió la API porque Antigravity no estaba disponible. La respuesta queda en la conversación. |
+| `/pensar <pregunta>` | Modo «piensa a fondo»: Alfred reúne los datos con sus lecturas (a `temperature=0.0`, incluyendo termo, PVPC, reloj y Tradeando) y Gemini 4 Argon (CLI de Antigravity) lo razona. Responde en segundo plano (1–3 min), sin bloquear el chat; una sola pregunta a la vez. Si Antigravity no está disponible responde con la cadena capaz por API (`DEEP_THINK_FALLBACK_MODEL`, nunca Flash-Lite) indicando el modelo real. La respuesta queda en la conversación. |
+| `/rutinas [actual] [indicaciones]` | Planifica la semana de gimnasio (ADR-022), por defecto la siguiente: Gemini 4 Argon la diseña con el historial de Hevy, las notas del vault y el calendario, y el código la valida y crea la carpeta «Semana …», las rutinas, los eventos de gimnasio y la nota del vault. Responde al momento y el plan llega en 1–2 min con el botón `[🔁 Rehacer]`, que sustituye esa semana. Las indicaciones (p. ej. «sin pierna pesada») se le pasan al modelo. También se lanza al pedirlo con palabras (`gym_plan_week`). |
+| `/termo [estado\|auto\|boost [min\|Xh]\|off <hoy\|Xh\|Xd\|ISO>]` | Control directo del termo sin pasar por el LLM (0 tokens, ADR-025). Sin argumentos muestra modo, enchufe, próxima ventana, duchas de hoy y botones rápidos (`🔄 Auto`, `🔥 Boost 1h/2h`, `⛔ Off hoy/24h`, `↻ Actualizar`). `off` exige siempre fecha de fin y confirmación explícita de 1 toque. |
 | `/consumo` | Gasto estimado de Gemini en el mes: total frente al presupuesto, previsión a fin de mes, tokens (y % servido desde caché) y desglose por tarea. |
 | `/reminders` | Lista recordatorios y tareas programadas con botón 🗑 para cancelarlas. |
 | `/nota <texto>` | Captura rápida en el vault (equivale a `+texto`). |
@@ -83,21 +86,18 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 
 Cuando el agente necesita ejecutar herramientas que alteran datos o implican borrados, la ejecución se pausa y Alfred despacha un teclado inline:
 
-#### 🟡 Flujo 1: Sobrescritura de notas (`confirm`)
-Ejemplo al pedir que cree o reescriba una nota completa:
+#### 🟡 Flujo 1: Acciones supervisadas (`confirm`)
+Se aplica a sobrescrituras de notas (`vault_write_note`, `obsidian_*`), cambios en el termo por chat (`termo_modo`, `termo_ducha`) y, de forma dinámica (ADR-025), a `memory_add`/`memory_replace` cuando el texto tiene apariencia de regla o automatismo periódico. Cada tarjeta incluye una línea `Efecto:` en español claro antes del JSON de parámetros:
 ```text
-📝 Propuesta de acción en Obsidian:
-• Herramienta: vault_write_note
-• Ruta: 00_Inbox/2026-11-02-llamada-fontanero.md
-• Vista previa:
-  ---
-  tags: [inbox, llamada]
-  created: 2026-11-02T10:15:00
-  ---
-  Llamar al fontanero para revisar la caldera.
+📝 Propuesta de acción supervisada:
+• Efecto: 🧠 Escribe en MEMORY.md: «...». Aviso: esto solo guarda contexto de texto; NO crea ni modifica automatismos de código.
+• Herramienta: memory_add
+• Parámetros:
+  {"file": "memory", "text": "..."}
 
 [ ✅ Aprobar ]  [ ❌ Rechazar ]
 ```
+Los cambios automáticos normales en `USER.md`/`MEMORY.md` añaden el pie `📌 Anotado` y el botón `[ ↩️ Deshacer cambio en memoria ]` (un solo uso, 30 min), que restaura el contenido anterior exacto del fichero.
 
 #### 🟠 Flujo 2: Borrados (`confirm_destructive`)
 Para borrar tareas (`gtasks_delete_task`) se exige confirmación en dos pasos. Los eventos (`gcal_delete_event`) y las rutinas de Hevy (`hevy_delete_routine`) se borran sin confirmación cuando el usuario lo pide en el chat.
@@ -127,7 +127,7 @@ Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 1. **Morning Briefing** (08:00), **Revisión Semanal** (domingo 19:00) e **Informe semanal de IBKR** (viernes 15:00, sin LLM): tareas de sistema editables/cancelables con `/reminders`. El briefing pone las tareas del día dentro de la agenda, solo los correos importantes y, con datos del reloj, una recomendación breve sin cifras. Cierra con un bloque «Casa y día»: tiempo, la ducha que hoy no calienta el termo y sesión de Tradeando. El precio de la luz y el horario del termo solo se dan si se piden.
 2. **Recordatorios** que pides por chat, con botones `[✅ Hecho] [⏰ +1h] [🌅 Mañana]`.
 3. **Heartbeat** cada 2 horas en horario despierto: solo escribe si hay algo accionable (checklist editable `HEARTBEAT.md`).
-4. **Revisión semanal de Hevy** (viernes 10:00): repaso de la semana frente a lo planificado (sesiones, volumen, marcas y recomendaciones) y borrado de las rutinas de las carpetas «Semana …» para planificar la siguiente.
+4. **Revisión semanal de Hevy** (viernes 10:00): repaso de la semana frente a lo planificado (sesiones, volumen, marcas y recomendaciones) borrado de las rutinas de las carpetas «Semana …» y actualización de las notas de entrenos del vault. Después llega el plan de la semana siguiente («🏋️ Semana DD/MM–DD/MM»), con lo creado en Hevy y Calendar y el botón `[🔁 Rehacer]`.
 5. **Avisos de gasto**: al cruzar el 50, 80 y 100 % de `LLM_MONTHLY_BUDGET_USD` (una vez por umbral y mes), con enlace a `/consumo`.
 6. **Saldo agotado**: si una tarea automática falla porque la API no tiene saldo (HTTP 402), Alfred lo avisa una vez al día en lugar de fallar en silencio.
 7. **Vigilantes del termo y de Tradeando** (sin LLM): solo escriben si el termo da un error o si el bot de Tradeando no arranca o se cae en horario de sesión.
@@ -192,6 +192,8 @@ clear - Guardar lo importante en memoria y archivar la conversación
 shutdown - Apagar completamente el proceso en el PC
 briefing - Generar el Morning Briefing bajo demanda
 pensar - Pensarlo a fondo con Gemini 4 Argon
+rutinas - Planificar la semana de gimnasio
+termo - Estado y control directo del termo
 consumo - Gasto estimado de Gemini este mes
 reminders - Ver y cancelar recordatorios y tareas programadas
 nota - Captura rápida en el vault

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional
 
-import aiosqlite
+from alfred.memory.db import connect_db
 
 
 @dataclass
@@ -43,7 +43,7 @@ async def record_llm_usage(
     at: Optional[datetime] = None,
 ) -> None:
     """Guarda el consumo de una petición al LLM."""
-    async with aiosqlite.connect(db_path) as db:
+    async with connect_db(db_path) as db:
         await db.execute(
             """
             INSERT INTO llm_usage
@@ -66,7 +66,7 @@ async def record_llm_usage(
 async def get_usage_summary(db_path: Path, since: datetime) -> UsageSummary:
     """Suma el consumo registrado desde `since` (fecha con zona horaria)."""
     summary = UsageSummary()
-    async with aiosqlite.connect(db_path) as db:
+    async with connect_db(db_path) as db:
         cursor = await db.execute(
             """
             SELECT task, COUNT(*), SUM(prompt_tokens), SUM(cached_tokens), SUM(output_tokens),

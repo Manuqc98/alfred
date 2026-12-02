@@ -9,7 +9,7 @@ Este documento describe la operación, monitorización, arranque, parada y soluc
 Alfred se ejecuta como un **servicio de usuario de systemd** (`systemd --user`). Esto significa:
 - No requiere privilegios de `root` ni `sudo`.
 - Se inicia automáticamente al iniciar la sesión gráfica/usuario del sistema (`WantedBy=default.target`).
-- Gestiona automáticamente reinicios ante caídas no controladas (`Restart=on-failure`).
+- Se relanza solo tras cualquier cierre, también si earlyoom lo para por falta de memoria (`Restart=always`, `RestartSec=10`), salvo tras `/shutdown`, que sale con el código 3 (`RestartPreventExitStatus=3`, `SuccessExitStatus=3`; ADR-026). `systemctl --user stop alfred` tampoco se relanza.
 - Aplica aislamiento básico (`UMask=0077`, `NoNewPrivileges=yes`, `PrivateTmp=yes`).
 
 ---
@@ -55,7 +55,7 @@ Alfred permite el control total de su ciclo de vida directamente desde el chat p
 ### `/shutdown` — Apagado Total del Proceso
 - Solicita confirmación en dos pasos mediante un teclado interactivo en Telegram.
 - Tras la confirmación, cierra ordenadamente las sesiones MCP, la conexión con SQLite y finaliza el proceso de sistema (`SIGINT`).
-- Gracias a la configuración `SuccessExitStatus=1 130 143` en la unidad systemd, systemd interpreta este apagado como voluntario y **no** relanza el proceso en bucle.
+- Sale con el código 3 (`SHUTDOWN_EXIT_CODE`): la unidad lo declara en `RestartPreventExitStatus=3`, así que systemd **no** lo relanza. Cualquier otro cierre sí se relanza (ADR-026).
 
 ---
 
@@ -105,7 +105,7 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
 - **Cuota de Antigravity agotada**: se renueva cada 5 horas hasta el límite semanal de tu plan, y es la misma que usas en el IDE.
 
 ### H. Ajustar el vigilante del PC
-- Qué vigila está en `config/pc_watch.yaml`, que se relee en cada revisión: los cambios se aplican sin reiniciar.
+- Qué vigila está en `config/pc_watch.yaml`, que se relee en cada revisión: los cambios se aplican sin reiniciar. Es local y no se versiona, porque lleva rutas y discos reales; se crea desde la plantilla con `cp config/pc_watch.example.yaml config/pc_watch.yaml`. Sin él, no se vigila nada.
 - Para silenciar una regla, quítala del fichero o añade el servicio a `systemd.ignore`. Si tenía una incidencia activa, en la siguiente revisión llega su «✅ Resuelto».
 - Fuera de temporada, la regla del informe SM1 avisa una vez: quítala hasta que vuelvan los informes.
 - `PC_WATCH_INTERVAL_MINUTES=0` en `.env` lo desactiva (requiere reinicio). El estado está en `kv_state` (`pc_watch_state`).
@@ -138,7 +138,7 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
   ```bash
   sudo ufw default deny incoming
   sudo ufw default allow outgoing
-  sudo ufw allow from <subred de casa, p. ej. 192.168.1.0/24> to any port 8790 proto tcp
+  sudo ufw allow from <subred de casa, p. ej. 192.168.50.0/24> to any port 8790 proto tcp
   sudo ufw allow proto udp from <subred de casa> port 38899 to any
   sudo ufw enable
   ```
@@ -195,3 +195,26 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
 - **Estado**: `uv run python -c "import sqlite3; print(sqlite3.connect('alfred.db').execute(\"SELECT value FROM kv_state WHERE key='sm1_odds_watch'\").fetchone())"`. Borrar esa fila hace que la jornada se vuelva a vigilar desde cero.
 - **Nueva temporada**: el grupo de la SM1 en la RFEVB cambia (`SM1_RFEVB_GROUP_ID`; el informe SM1 de los viernes lo tiene en `superliga_bot/league/teams_catalog.py`). El torneo de OddsPapi (`SM1_ODDSPAPI_TOURNAMENT_ID=1480`) no debería cambiar; se comprueba con `/v4/tournaments?sportId=23`, que gasta 1 petición.
 - Fuera de temporada no hay jornada próxima y no se gasta ninguna petición.
+
+### P. Planificador de gimnasio (ADR-022)
+- **Lanzarlo a mano**: `/rutinas` (semana siguiente), `/rutinas actual` o `/rutinas sin pierna pesada, rodilla cargada`. El botón «🔁 Rehacer» del mensaje sustituye esa semana.
+- **Log** (solo recuentos y tipos de error, nunca el plan):
+  - `Planificador: el plan tiene N errores (intento 1).`: el modelo recibe los errores y corrige una vez.
+  - `Planificador: semana AAAA-MM-DD planificada (N sesiones, M avisos).`: creado; los avisos son piezas que fallaron (rutina, evento o nota) y salen en el mensaje.
+  - `Planificador: no se pudieron reunir los datos (PlannerError | …)`: falta una herramienta. Si es `hevy_exercise_catalog`, segundo-cerebro no la tiene o no arrancó.
+  - `Planificador: el modelo falló (…)`: Argon y su respaldo no respondieron; el mensaje dice por qué (cuota, saldo…).
+- **Hevy lleno**: «Hevy ya tiene N rutinas de 4» quiere decir que las rutinas fuera de esa semana ocupan las 4 plazas del plan gratuito. Borre alguna o espere a la revisión del viernes.
+- **Qué creó en cada semana**: `uv run python -c "import sqlite3; print(sqlite3.connect('alfred.db').execute(\"SELECT key, value FROM kv_state WHERE key LIKE 'gym_plan:%'\").fetchall())"`.
+- **Coste**: en `/consumo`, tarea «Planificación de gimnasio» (unos 0,3–0,6 $ por plan con Argon).
+- **Notas que lee**: `GYM_PLANNER_NOTES` en `.env` (rutas del vault separadas por comas; `nota.md#Título` lee solo esa sección), más las dos últimas `Planificacion_Semana_…` de `GYM_PLAN_DIR`. Cambiarlas exige reiniciar Alfred.
+
+### Q. Alfred o el termo se paran por falta de memoria (earlyoom)
+- **Síntoma**: `journalctl --since "1 hour ago" | grep earlyoom` muestra `sending SIGTERM to process … "alfred"` o `"wiz-termo-pvpc"`. El termo deja el enchufe encendido al parar («Termo encendido por seguridad»).
+- **Desde el 23/11/2026** los dos se relanzan solos (Alfred a los 10 s, el termo a los 30 s; ADR-026). Si no vuelven, `systemctl --user status alfred wiz-termo-pvpc`.
+- **Que earlyoom no los elija** (lo ejecuta el usuario, necesita sudo):
+  ```bash
+  sudo sed -i 's/^EARLYOOM_ARGS=.*/EARLYOOM_ARGS="-r 3600 --avoid (^|\/)(alfred|wiz-termo-pvpc)$ --prefer (^|\/)(java)$"/' /etc/default/earlyoom
+  sudo systemctl restart earlyoom
+  ```
+- Las compilaciones de Android con Gradle son lo que más memoria usa: `./gradlew --stop` al acabar libera su demonio.
+

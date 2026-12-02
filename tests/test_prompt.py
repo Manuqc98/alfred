@@ -38,18 +38,20 @@ def test_build_system_prompt_gmail_is_read_only():
     assert "NO puedes enviar" in prompt
 
 
-def test_morning_briefing_includes_unread_email():
-    from alfred.proactivity.prompts import MORNING_BRIEFING_PROMPT
+def test_morning_briefing_uses_json_selection_for_unread_email():
+    from alfred.proactivity.prompts import HEARTBEAT_EMAIL_JSON_PROMPT, MORNING_BRIEFING_PROMPT
 
-    assert "gmail_list_unread" in MORNING_BRIEFING_PROMPT
+    assert "correos_importantes" in MORNING_BRIEFING_PROMPT
+    assert '"enfoque"' in MORNING_BRIEFING_PROMPT
+    assert '"notificar"' in HEARTBEAT_EMAIL_JSON_PROMPT
 
 
-def test_morning_briefing_filters_email_and_puts_tasks_in_the_agenda():
+def test_morning_briefing_filters_email_and_forbids_prices_and_watch_figures():
     from alfred.proactivity.prompts import IMPORTANT_EMAILS, MORNING_BRIEFING_PROMPT
 
-    assert "Correos: {important_emails}" in MORNING_BRIEFING_PROMPT
+    assert "`correos_importantes`: {important_emails}" in MORNING_BRIEFING_PROMPT
     assert IMPORTANT_EMAILS.startswith("solo los importantes")
-    assert "en el mismo bloque, las tareas que vencen hoy" in MORNING_BRIEFING_PROMPT
+    assert "tareas que vencen hoy/vencidas" in MORNING_BRIEFING_PROMPT
     assert "No des el precio de la luz ni el horario del termo" in MORNING_BRIEFING_PROMPT
     assert "no listes sus cifras" in MORNING_BRIEFING_PROMPT
 
@@ -59,6 +61,9 @@ def test_system_prompt_uses_watch_data_and_restores_termo_showers():
 
     assert "consulta `health_summary`" in prompt
     assert "recupérala con `termo_ducha` (`omitir=false`)" in prompt
+    assert 'termo_modo(modo="auto")' in prompt
+    assert 'termo_modo(modo="off", hasta=...)' in prompt
+    assert "sin inicio diferido" in prompt
 
 
 def test_system_prompt_is_stable_and_time_goes_in_a_note():
@@ -97,9 +102,26 @@ def test_system_prompt_covers_hevy_overload_folders_and_calendar():
         "hevy_delete_folder",
         "custom_only=True",
         'color_id="1"',
-        "Sobrecarga progresiva",
+        "nunca uno distinto con una nota",
     ):
         assert token in prompt
+
+
+def test_system_prompt_delegates_the_week_to_the_gym_planner():
+    """La semana la diseña el planificador (ADR-022), no el modelo de la conversación."""
+    prompt = build_system_prompt()
+    assert "La semana se planifica siempre con `gym_plan_week`" in prompt
+    assert "no crees rutinas ni eventos de gimnasio por tu cuenta" in prompt
+
+
+def test_system_prompt_lists_the_real_automatic_tasks():
+    """Alfred no inventa horarios: cada tarea de sistema aparece en el prompt."""
+    from alfred.proactivity.engine import SYSTEM_JOBS
+
+    prompt = build_system_prompt()
+    for _, title, _, _ in SYSTEM_JOBS:
+        assert f"**{title}**" in prompt
+    assert "Nunca digas que algo ocurre «habitualmente»" in prompt
 
 
 def test_deep_think_prompt_forbids_mcp_calls_and_write_claims():

@@ -30,10 +30,14 @@ MODEL_PRICES = {
     "gemini-3.6-flash": _FLASH,
     "gemini-3.8-flash": _FLASH,
     "gemini-flash-latest": _FLASH,
+    # Modelos capaces del planificador de gimnasio (ADR-022). Argon, con la tarifa estándar
+    # desde el 1/12/2026 (la de lanzamiento era la mitad); el Pro, con prompts de menos de 200k
+    "gemini-4-argon": ModelPrice(input=4.00, cached_input=0.20, output=20.00),
+    "gemini-3.1-pro-preview": ModelPrice(input=2.00, cached_input=0.20, output=12.00),
 }
 
 # Modelo desconocido: se estima con la tarifa más cara de la tabla
-DEFAULT_PRICE = _FLASH
+DEFAULT_PRICE = max(MODEL_PRICES.values(), key=lambda price: (price.input, price.output))
 
 
 def estimate_cost(model: str, usage: Usage) -> float:

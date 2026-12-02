@@ -46,6 +46,10 @@ ENV/
 *.db-shm
 *.db-wal
 *.sqlite
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+.agents/memory.sqlite3
 alfred.db*
 *.log
 *.pid
@@ -77,3 +81,10 @@ android/local.properties
 android/local-secrets.properties
 *.jks
 *.keystore
+
+# Configuración local del vigilante del PC (rutas y discos reales). Plantilla: config/pc_watch.example.yaml
+config/pc_watch.yaml
+
+# Paquetes de la app Android (firmados con la clave local)
+*.apk
+*.aab

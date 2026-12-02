@@ -81,40 +81,43 @@ graph TD
 
 ### 3.1. Telegram Gateway (`src/alfred/gateway/`)
 - `python-telegram-bot` 22 con **Long Polling**; las actualizaciones se procesan secuencialmente.
-- `auth_guard` (grupo `-100`) descarta usuarios no autorizados y mensajes de más de 10 minutos tras un reinicio. Los **callbacks de botones no** se filtran por antigüedad: su caducidad la gestiona `ActionRegistry`.
-- `_run_agent_turn` es el turno común de texto, voz, fotos, documentos y enlaces: reacciona con 👀, mantiene la acción "escribiendo", muestra un mensaje de estado editado con las herramientas en curso (`ProgressReporter`) y entrega la respuesta (con pie "📌 Anotado" si se actualizó la memoria).
-- Entradas especiales: `+texto` y `/nota` (captura directa sin LLM), URL sola (resumen + guardado en "Leer después"), fotos (adjunto multimodal), documentos (conversión con `markitdown` o lectura directa de texto plano).
+- `auth_guard` (grupo `-100`) descarta usuarios no autorizados y mensajes de más de 10 minutos tras un reinicio. Los **callbacks de botones no** se filtran por antigüedad: su caducidad la gestiona `ActionRegistry` / `MemoryUndoRegistry`.
+- `_run_agent_turn` es el turno común de texto, voz, fotos, documentos y enlaces: recupera el mensaje citado de Telegram si el usuario respondió a uno (`_extract_reply_context`: texto, cita parcial y foto adjunta, enmascarados), reacciona con 👀, mantiene la acción "escribiendo", muestra un mensaje de estado editado con las herramientas en curso (`ProgressReporter`) y entrega la respuesta (con pie "📌 Anotado" y botón inline `↩️ Deshacer cambio en memoria` si se actualizó `USER.md`/`MEMORY.md` en automático; ADR-025). `/pensar` también incluye el mensaje citado.
+- Entradas directas sin LLM: `+texto` y `/nota` (captura en el vault), `#extracto` (extractos financieros) y `/termo` (`gateway/termo.py`, estado en vivo y control del termo con teclado inline y confirmación para `off`, ADR-025).
+- Otras entradas especiales: URL sola (resumen + guardado en "Leer después"), fotos (adjunto multimodal), documentos (conversión con `markitdown` o lectura directa de texto plano).
 - Formateo: `split_long_message` (antes de convertir) + `markdown_to_telegram_html` + `send_safe_reply` con fallback a texto plano.
 - Manejador de errores (`application.add_error_handler`): los fallos de red y el `409 Conflict` quedan como un aviso de una línea; cualquier otra excepción se registra con su tipo y su traza y, si el update venía del usuario autorizado, se le avisa de un error interno. Nunca se registra el contenido del update.
 
 ### 3.2. Orquestador (`src/alfred/agent/loop.py`)
-- `process_user_message`: carga la ventana de historial (`MEMORY_WINDOW_SIZE`), la recorta para que empiece en un turno de usuario (`_trim_to_turn_boundary`), cierra llamadas huérfanas del turno anterior e invalida sus botones, y ejecuta `_run_tool_loop`.
-- `_run_tool_loop`: hasta `MAX_TOOL_ITERATIONS` iteraciones. `_execute_call` despacha a herramientas internas o MCP, enmascara (`redact_sensitive_data`), trunca (`MAX_TOOL_OUTPUT_CHARS`) y encapsula en `<untrusted_external_content>`. En conversación, si el modelo anuncia acciones inmediatas sin emitir herramientas, reintenta una vez sin persistir el recordatorio interno.
-- `run_background_task`: contexto efímero (system + prompt), solo herramientas `auto` (sin `schedule_*`, `memory_*` ni los borrados de `AUTO_DELETE_TOOLS`), nada persistido salvo el resultado final, que `record_proactive_message` añade a la sesión principal como par usuario/asistente. `[SILENT]` = no enviar nada. En tareas ligeras (`light=True`, heartbeat) fija `thinking_level="minimal"`; en el resto usa `"low"`, y la conversación usa `LLM_THINKING_LEVEL` (por defecto `"medium"`).
-- `collect_tool_context`: ejecuta herramientas `auto` sin LLM (con redacción y encapsulado) para que las tareas de fondo, como el heartbeat y el briefing, reciban los datos en el prompt.
+- `process_user_message`: serializado por sesión con `session_lock(session_id)` (junto con `execute_approved_action`, `reject_action`, `record_exchange` y `/clear`) para que `/pensar`, `/rutinas` y avisos automáticos nunca intercalen turnos en mitad de una llamada a herramientas ni se descarten en silencio. Carga la ventana de historial (`MEMORY_WINDOW_SIZE`), la recorta para que empiece en un turno de usuario (`_trim_to_turn_boundary`), poda los intercambios proactivos antiguos (`_prune_proactive_noise`, conserva los 2 más recientes), cierra llamadas huérfanas del turno anterior e invalida sus botones, y ejecuta `_run_tool_loop`.
+- `_run_tool_loop`: hasta `MAX_TOOL_ITERATIONS` iteraciones. `_execute_call` despacha a herramientas internas o MCP (propagando `MCPToolError` como `is_error=True` sin perder el mensaje real), enmascara (`redact_sensitive_data`), trunca (`MAX_TOOL_OUTPUT_CHARS`) y encapsula en `<untrusted_external_content>`. En conversación, si el modelo anuncia acciones inmediatas o afirma en pasado haber aplicado cambios sin haber ejecutado herramientas en ese turno, reintenta una vez sin persistir el recordatorio interno (ADR-023). Antes de ejecutar cambios automáticos de `memory_*`, captura el contenido previo en `MemoryUndoRegistry`, y escala dinámicamente a `confirm` cualquier `memory_add`/`memory_replace` con pinta de automatismo periódico (`requires_memory_confirmation`, ADR-025).
+- `execute_approved_action`: ejecuta la herramienta aprobada y, en acciones acotadas de efecto conocido que terminan sin error y sin más llamadas (`security/actions.py`: `termo_modo`, `termo_ducha`, `memory_add`, `memory_replace`), responde directamente en Python sin re-invocar al LLM; ante error o cadenas multi-paso vuelve a `_run_tool_loop`.
+- `run_background_task`: contexto efímero (system + prompt), solo herramientas `auto` (sin `schedule_*`, `memory_*` ni los borrados de `AUTO_DELETE_TOOLS`), admite `response_mime_type="application/json"` e `include_tools=frozenset()` para las tareas híbridas (ADR-024). Nada persistido salvo el resultado final, que `record_proactive_message` añade a la sesión principal como par usuario/asistente. `[SILENT]` = no enviar nada. En tareas ligeras (`light=True`, heartbeat) fija `thinking_level="minimal"`; en el resto usa `"low"`, y la conversación usa `LLM_THINKING_LEVEL` (por defecto `"medium"`).
+- `collect_tool_results` / `collect_tool_context`: ejecutan herramientas `auto` sin LLM (con redacción y encapsulado) para entregar datos estructurados al código proactivo (briefing, heartbeat, revisión semanal y Hevy).
 - Ahorro de tokens (ADR-014):
   - La hora se antepone al último mensaje del usuario (`current_time_note`), no al system prompt, para que instrucciones y herramientas sean idénticas entre peticiones y Gemini las sirva desde su caché implícita.
   - `_compact_old_tool_results` recorta los resultados de herramientas anteriores a los 2 últimos intercambios en lo que se envía al LLM.
 - Consumo: tras cada llamada, `BudgetMonitor` (`agent/budget.py`) registra tokens y coste estimado en `llm_usage`, avisa al cruzar el 50/80/100 % del presupuesto y genera el informe de `/consumo`.
-- `consolidate_session`: antes de `/clear`, pasa la conversación al LLM con solo `memory_*` disponibles.
-- `DeepThinker` (`agent/deep_think.py`), para `/pensar`: un dossier con lecturas de Alfred (Flash-Lite), la respuesta de Gemini 4 Argon vía el CLI de Antigravity (`llm/antigravity.py`) y la API como respaldo. Se ejecuta en una tarea de fondo de la `Application`, sin bloquear el chat. Ver `INTEGRATIONS.md` §5.
+- `consolidate_session`: antes de `/clear`, pasa la conversación al LLM con solo `memory_*` disponibles (y bloquea también escrituras tipo automatismo).
+- `DeepThinker` (`agent/deep_think.py`), para `/pensar` (ADR-015 / ADR-025): reúne el dossier con lecturas de Alfred (`DEEP_GATHER_TOOLS`, incluyendo termo, PVPC, salud y Tradeando) a `temperature=0.0`, envía el dossier a Gemini 4 Argon vía el CLI de Antigravity (`llm/antigravity.py`) y, si falla, recurre a un proveedor API capaz propio (`DEEP_THINK_FALLBACK_MODEL` / `DEEP_THINK_FALLBACK_MODELS`, `thinking_level="high"`, nunca Flash-Lite), informando el modelo real que respondió. Se ejecuta en una tarea de fondo de la `Application`, sin bloquear el chat. Ver `INTEGRATIONS.md` §5.
+- `GymPlanner` (`gym/planner.py`, ADR-022), para `/rutinas`, `gym_plan_week` y el viernes: reúne en código los datos de Hevy, Calendar, el reloj y el vault (`gym/data.py`); Gemini 4 Argon por la API (proveedor propio, con una cadena de respaldo sin Flash-Lite y respuesta solo JSON) diseña la semana; `validate_plan` (`gym/plan.py`) la comprueba con una ronda de corrección, y el código crea la carpeta, las rutinas, los eventos y la nota del vault. Los ids creados quedan en `kv_state` (`gym_plan:<lunes>`) para «Rehacer». Se ejecuta en una tarea de la `Application`, un plan a la vez.
 
 ### 3.3. Capa LLM (`src/alfred/llm/`)
 - Tipos neutros; `Message.attachments` lleva imágenes del turno actual (no se persisten).
-- `GeminiProvider`: SDK `google-genai` (sin reintentos internos). Ante un 429/503 recorre una cadena de modelos (`LLM_MODEL`, `LLM_FALLBACK_MODEL` y la cadena fija `_DEFAULT_FALLBACK_CHAIN`). Los modelos con cuota diaria agotada quedan al final de la cadena hasta el reinicio de la cuota (medianoche del Pacífico). Mapea `GenerateOptions.thinking_level` al parámetro nativo de cada familia Gemini.
-- `errors.py`: distingue la cuota diaria (`PerDay`) del límite por minuto y del saldo de prepago agotado (402), y traduce los errores del proveedor a mensajes legibles (`describe_llm_error`) para el chat.
+- `GeminiProvider`: SDK `google-genai` (sin reintentos internos y con tiempo límite explícito en `HttpOptions` + `asyncio.wait_for`: 90 s por defecto y 180 s en `/pensar` y `GymPlanner`). Ante un 429/503 recorre una cadena de modelos (`LLM_MODEL`, `LLM_FALLBACK_MODEL` y la cadena fija `_DEFAULT_FALLBACK_CHAIN`). Los modelos con cuota diaria agotada quedan al final de la cadena hasta el reinicio de la cuota (medianoche del Pacífico). Mapea `GenerateOptions.thinking_level` al parámetro nativo de cada familia Gemini y conserva `thought_signature` solo en el turno activo (evitando que firmas antiguas bloqueen el razonamiento en 0 tokens, ADR-023).
+- `errors.py`: distingue la cuota diaria (`PerDay`), el límite por minuto, el saldo de prepago agotado (402) y los timeouts, y traduce los errores del proveedor a mensajes legibles (`describe_llm_error`) para el chat.
 - `pricing.py`: precios por modelo para estimar el coste de cada petición (entrada, entrada en caché y salida, con el pensamiento incluido).
 - `get_light_llm_provider`: instancia opcional con `LLM_LIGHT_MODEL` para el heartbeat.
 
 ### 3.4. Memoria (`src/alfred/memory/`)
-- `db.py` — `alfred.db`:
+- `db.py` — `alfred.db` (modo WAL y espera de 15 s ante bloqueos, mediante `connect_db`, que usan también `schedules.py`, `usage.py` y `health/store.py`; las lecturas JSON de `kv_state` usan `get_json_state` con protección frente a valores corruptos o cambios de tipo):
   - `messages`: historial de todas las sesiones (`/clear` renombra la sesión a `archived_*`, no borra).
   - `messages_fts`: índice FTS5 sobre el contenido, alimentado por trigger; base de `conversation_search`.
-  - `kv_state`: estado persistente (tono, avisos recientes del heartbeat, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, caída del bot de Tradeando, vencimientos ya avisados, incidencias del PC, vigilante de cuotas de la SM1 y última recepción de datos del reloj).
+  - `kv_state`: estado persistente (tono, avisos recientes e IDs de correo ya evaluados del heartbeat `heartbeat_seen_email_ids`, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, aviso diario de termo en `off`, caída del bot de Tradeando, vencimientos ya avisados, incidencias del PC, vigilante de cuotas de la SM1, última recepción de datos del reloj y lo que creó el planificador de gimnasio en cada semana).
   - `health_records`: datos del reloj enviados por la app «Alfred Salud» (ver §3.10).
   - `llm_usage` (`usage.py`): modelo, tarea, tokens y coste estimado de cada petición, sin contenido.
 - `schedules.py` — tabla `scheduled_jobs` (recordatorios y tareas; las de sistema llevan `system_key`).
-- `longterm.py` — `USER.md`, `MEMORY.md` y `HEARTBEAT.md` en `ALFRED_VAULT_DIR` del vault: editables por el usuario, inyectados en el prompt, con límite de tamaño para forzar la consolidación. También `VENCIMIENTOS.md`, que no va al prompt: solo lo lee el aviso de vencimientos.
+- `longterm.py` — `USER.md`, `MEMORY.md` y `HEARTBEAT.md` en `ALFRED_VAULT_DIR` del vault: editables por el usuario, inyectados en el prompt, con límite de tamaño para forzar la consolidación y `restore()` para deshacer cambios en un toque. También `VENCIMIENTOS.md`, que no va al prompt: solo lo lee el aviso de vencimientos.
 
 ### 3.5. Herramientas internas (`src/alfred/tools/`)
 | Herramienta | Módulo | Función |
@@ -128,12 +131,18 @@ graph TD
 ### 3.6. Permission Gate (`src/alfred/security/`)
 - `config/permissions.yaml`: `auto`, `confirm` (1 toque), `confirm_destructive` (2 toques), `deny` (oculta). No listada → `confirm`; fichero ausente/inválido → `deny` a todo.
 - `ActionRegistry`: acciones pendientes en memoria con caducidad de 10 minutos.
+- `MemoryUndoRegistry`: instantáneas previas de `USER.md`/`MEMORY.md` en memoria (30 minutos, un solo uso) para el botón «Deshacer cambio en memoria» (ADR-025).
+- `actions.py`: descripciones humanas de tarjetas de confirmación, respuestas deterministas para `termo_modo`/`termo_ducha`/`memory_*` y filtro `requires_memory_confirmation` contra falsos automatismos en memoria.
 - Ver [`SECURITY.md`](SECURITY.md).
 
 ### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
-- `ProactivityEngine` (APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra todas las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes), el heartbeat, los vencimientos, los vigilantes del termo, de Tradeando, del PC y de las cuotas de la SM1 y las duchas tras un entreno (sin LLM).
-- `briefing_data.py`: previsión de Open-Meteo para el bloque «Casa y día» del briefing, resumida en código.
-- `termo_showers.py`: duchas del termo que sobran tras un entreno del calendario (ADR-020) y su línea del briefing.
+- `ProactivityEngine` (`engine.py`, sobre APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y recorre la tabla declarativa `WATCHERS` para programar los siete vigilantes. Centraliza en `_deliver` y `run_watcher` el prólogo, la carga segura de `kv_state`, el envío a Telegram y la regla «guardar estado y registrar en historial solo tras entregar» (ADR-027).
+- `watch.py`: contrato común de vigilantes (`Watcher`, `WatchContext`, `WatchOutcome`, `WatchAlert`) y deserialización tolerante a corrupción en `kv_state`.
+- `watchers.py`: evaluadores puros (`evaluate_*` / `build_sm1_outcome`) y los siete adaptadores (`heartbeat`, `termo_watch`, `termo_showers`, `tradeando_watch`, `due_dates`, `pc_watch`, `sm1_odds_watch`).
+- `briefing_data.py`: previsión de Open-Meteo y construcción determinista de los bloques factuales del Morning Briefing y la Revisión Semanal, más parseo/validación de correos y JSON (ADR-024).
+- `heartbeat.py`: deduplicación de correos por identificador en `kv_state` (`heartbeat_seen_email_ids`) y evaluación pura de alertas JSON del heartbeat (ADR-024).
+- `hevy_week.py`: carpetas/rutinas «Semana …», consultas SQL, y renderizado determinista de entrenos realizados y nuevos récords de 1RM (ADR-024).
+- `termo_showers.py`: duchas del termo que sobran tras un entreno del calendario (ADR-020), aviso de modo `off` y su línea del briefing.
 - `due_dates.py`: lectura de `VENCIMIENTOS.md` y cálculo del umbral de aviso de cada fecha.
 - `sm1_odds.py`: vigilante de cuotas de la SM1 (ADR-021). Calendario de la RFEVB, cuotas de OddsPapi, ventana de revisión y texto del aviso.
 - Ver [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md).
@@ -150,7 +159,8 @@ graph TD
 
 ### 3.9. Integración MCP (`src/alfred/mcp/client.py`)
 - `segundo-cerebro`, `mcp-obsidian` (solo si Obsidian está abierto), `markitdown`, `wiz-termo-pvpc` (termo y lavadora) y `tradeando` (bot de alertas de bolsa, solo lectura), configurados en `config/mcp_servers.json` con variables `${VAR}` resueltas desde `Settings`.
-- `vault_search` busca sin tildes y por raíz, admite alternativas (`OR`, comas), devuelve resultados parciales si ninguna nota tiene todas las palabras y trae las líneas que coinciden (`INTEGRATIONS.md` §4.1). `MCPManager` se la pasa tal cual a segundo-cerebro, que ordena y limita el tamaño de la respuesta; las lecturas y búsquedas de `mcp-obsidian` caen a `vault_*` si la API REST no responde.
+- Aplica tiempos límite (`30 s` en arranque/listado, `60 s` por llamada), limpia el subproceso si falla la conexión y propaga `CallToolResult.isError=True` mediante `MCPToolError`. Expone `has_tool(name)` y `call_json(name, args)` (vía `parse_mcp_json`, ADR-027) para centralizar el parseo JSON y convertir respuestas inválidas o con `"error"` / `status="ERROR"` en `MCPToolError`.
+- `vault_search` busca sin tildes y por raíz, admite alternativas (`OR`, comas), devuelve resultados parciales si ninguna nota tiene todas las palabras y trae las líneas que coinciden (`INTEGRATIONS.md` §4.1). `MCPManager` se la pasa tal cual a segundo-cerebro, que ordena y limita el tamaño de la respuesta; las lecturas y búsquedas de `mcp-obsidian` caen a `vault_*` únicamente cuando `mcp-obsidian` falla por conexión o timeout.
 
 ### 3.10. Datos del reloj (`src/alfred/health/`, ADR-019)
 - `schema.py`: contrato v1 con la app «Alfred Salud» del móvil (pydantic estricto). Solo números, fechas y códigos enteros de Health Connect; cualquier otro campo se rechaza.
@@ -164,5 +174,5 @@ graph TD
 
 - **Unidad de servicio:** `~/.config/systemd/user/alfred.service` (ver [`OPERATIONS.md`](OPERATIONS.md)).
 - **Persistencia sin sesión activa:** `loginctl enable-linger $USER`.
-- **Reinicio ante fallos:** `Restart=on-failure`, `RestartSec=5s`.
+- **Reinicio:** `Restart=always`, `RestartSec=10`, salvo tras `/shutdown`, que sale con el código 3 (`RestartPreventExitStatus=3`, ADR-026).
 - **Logs:** `journalctl --user -u alfred -f`.

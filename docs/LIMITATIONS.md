@@ -92,6 +92,14 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - La ventana depende del calendario de la RFEVB, que se relee cada 3 horas: un cambio de horario tarda hasta 3 horas en notarse. Los partidos que se juegan fuera de la fecha de su jornada no cuentan para la ventana.
 - El grupo de la SM1 en la RFEVB cambia cada temporada (`SM1_RFEVB_GROUP_ID`).
 
+### H. Planificador de gimnasio (ADR-022)
+- La cuenta gratuita de Hevy admite 4 rutinas (`HEVY_MAX_ROUTINES`). Si las rutinas fuera de la semana que se planifica ya las ocupan, el planificador avisa y no crea nada. Pidiendo la semana siguiente a mitad de semana, las rutinas de la actual siguen ocupando sitio hasta el viernes.
+- La base de datos de Hevy no guarda el `template_id` de cada ejercicio, solo su título en inglés: el planificador lo cruza con el catálogo (`hevy_exercise_catalog`). Un ejercicio personalizado renombrado deja de casar con su historial.
+- Lo que no tiene ejercicio en el catálogo (pliometría, isométricos sueltos, movilidad) va en las notas de la sesión o del primer ejercicio, no como ejercicio.
+- La validación comprueba forma, volumen, cargas y calendario, no la calidad deportiva del plan: eso depende del modelo y de las notas del vault.
+- Los eventos de gimnasio que no creó el planificador cuentan como cualquier otro evento: si chocan con el hueco habitual, el plan buscará otra hora.
+- Cada plan cuesta unos 0,3–0,6 $ con Argon, más si necesita la ronda de corrección.
+
 ---
 
 ## 3. Gotchas Técnicos y Consideraciones

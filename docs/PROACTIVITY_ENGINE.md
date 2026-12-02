@@ -8,10 +8,10 @@ Alfred no solo responde: te escribe cuando hay algo útil que decir, recuerda lo
 
 | Pieza | Disparador | ¿Usa LLM? | Persistencia |
 |---|---|---|---|
-| Tareas de sistema (briefing, revisión semanal, revisión de Hevy, informe de IBKR) | Crontab sembrado en `scheduled_jobs` | Sí (`run_background_task`) | Fila con `system_key`; cancelable con `/reminders` |
+| Tareas de sistema (briefing, revisión semanal, revisión de Hevy, informe de IBKR) | Crontab sembrado en `scheduled_jobs` | Híbrido sin tools (ADR-024); IBKR sin LLM | Fila con `system_key`; cancelable con `/reminders` |
 | Recordatorios del usuario (`message`) | Fecha ISO o crontab | No | `scheduled_jobs` |
 | Tareas del usuario (`prompt`) | Fecha ISO o crontab | Sí | `scheduled_jobs` |
-| Heartbeat | Cada `HEARTBEAT_INTERVAL_MINUTES` en `[HEARTBEAT_START_HOUR, HEARTBEAT_END_HOUR)` | Sí (modelo ligero si existe) | Últimos 3 avisos en `kv_state` |
+| Heartbeat | Cada `HEARTBEAT_INTERVAL_MINUTES` en `[HEARTBEAT_START_HOUR, HEARTBEAT_END_HOUR)` | Solo con correos nuevos (modelo ligero, JSON estricto sin tools) | `heartbeat_seen_email_ids` y últimos 3 avisos en `kv_state` |
 | Vigilante del termo | Cada `TERMO_WATCH_INTERVAL_MINUTES` (15) fuera del horario de silencio | No | Último id de alerta y caída del demonio en `kv_state` |
 | Vigilante de Tradeando | Cada `TRADEANDO_WATCH_INTERVAL_MINUTES` (5); solo avisa en sesión de mercado | No | Incidencia pendiente y caída del bot en `kv_state` |
 | Vencimientos | Cada `DUE_DATES_INTERVAL_MINUTES` (60) fuera del horario de silencio | No | Último umbral avisado de cada fecha en `kv_state` |
@@ -31,12 +31,16 @@ sequenceDiagram
     E->>DB: get_job (¿activa?)
     alt Recordatorio literal
         E->>TG: ⏰ mensaje + [✅ Hecho] [⏰ +1h] [🌅 Mañana]
-    else Tarea con prompt
+    else Tarea híbrida (Briefing / Semanal / Hevy)
+        E->>O: collect_tool_results + render factual en código
+        E->>O: run_background_task(sin tools, JSON o comentario breve)
+        E->>TG: mensaje ensamblado en código
+    else Tarea con prompt del usuario
         E->>O: run_background_task(prompt) — sin historial, solo tools auto
         O-->>E: texto o None ([SILENT])
         E->>TG: mensaje (si hay texto)
     end
-    E->>DB: añade el mensaje a la sesión principal (para poder responderlo)
+    E->>DB: añade el mensaje final a la sesión principal (para poder responderlo)
     E->>DB: desactiva la tarea si era única
 ```
 
@@ -46,10 +50,10 @@ sequenceDiagram
 
 | `system_key` | Cuándo | Contenido |
 |---|---|---|
-| `morning_briefing` | `0 8 * * *` | «Agenda del día» con los eventos y las tareas que vencen hoy o ya vencidas, solo los correos importantes (piden acción o respuesta, o traen una fecha, un pago o un trámite), notas del inbox, enfoque del día y un bloque final «Casa y día» (tiempo, ducha que hoy no calienta el termo y Tradeando; ver §10). Con datos del reloj, una recomendación breve para el día, sin cifras (§13). El precio de la luz y el horario del termo no aparecen: solo se dan si el usuario los pide. También bajo demanda con `/briefing`. Datos precargados sin LLM (`BRIEFING_SOURCES` y listado del inbox leído del disco): una sola petición, con las lecturas de `BRIEFING_TOOLS` por si falta algún detalle. Su prompt sale siempre del código, no de la fila sembrada. |
-| `hevy_weekly` | `0 10 * * fri` | Repaso de la semana de gimnasio con IA, junto al sueño y la recuperación del reloj (§13), y borrado de las rutinas y carpetas «Semana …» (ver §5). |
+| `morning_briefing` | `0 8 * * *` | **Híbrido determinista (ADR-024)**. En código (`proactivity/briefing_data.py`): «Agenda del día» (eventos de hoy + tareas que vencen hoy o vencidas, sin días futuros) y «Casa y día» (tiempo, aviso del termo solo si está en `off` o se omitió ducha, y Tradeando; ver §10). Una sola llamada al LLM en **JSON estricto sin herramientas** elige correos importantes por `id` (validados y formateados en código con remitente y asunto reales; se omite el bloque si no hay ninguno) y redacta el «Enfoque del día» (con una recomendación breve del reloj si hay datos, sin cifras, §13). El precio de la luz y el horario del termo nunca aparecen. Si falla el LLM, se entregan igualmente los bloques factuales. También bajo demanda con `/briefing`. |
+| `hevy_weekly` | `0 10 * * fri` | **Híbrido determinista (ADR-024)**: entrenos realizados y nuevos récords estrictos (`mejor_1rm_semana > mejor_1rm_antes > 0`) calculados en código (`proactivity/hevy_week.py`), análisis conciso y «Plan frente a lo hecho» en una sola llamada al LLM sin herramientas junto al reloj (§13), borrado de rutinas/carpetas «Semana …» y planificación de la semana siguiente con Argon (ver §5). |
 | `ibkr_weekly` | `0 15 * * fri` | Sin LLM.<br>1. Lanza `broker_sync`, que descarga el extracto Flex oficial de Interactive Brokers.<br>2. Lee las posiciones abiertas del CSV (`finance/ibkr_report.py`).<br>3. Envía el valor, el coste y la ganancia o pérdida latente, las 3 posiciones que más ganan y las 3 que más pierden, y la rentabilidad de cada activo en su divisa.<br>Si la sincronización falla, avisa y usa el último extracto con su fecha. Los datos son del cierre del día hábil anterior. |
-| `weekly_review` | `0 19 * * sun` | Entrenos de la semana, agenda destacada, tareas y notas nuevas; 3 focos para la siguiente. Con datos del reloj, una o dos recomendaciones para la semana dentro de los focos, sin un apartado de cifras (§13). Su prompt sale del código, no de la fila sembrada. |
+| `weekly_review` | `0 19 * * sun` | **Híbrido determinista (ADR-024)**: precarga en código entrenos de los últimos 7 días (`hevy_query_sql`), calendario de los 7 días anteriores y los 7 siguientes, tareas completadas y pendientes y notas del inbox de la semana; renderiza todos los hechos en Python y llama al LLM una sola vez sin herramientas para proponer 3 focos para la próxima semana (con una o dos recomendaciones del reloj integradas, sin cifras, §13). |
 
 Los prompts están en `proactivity/prompts.py`. Si una tarea de sistema falla porque la API se ha quedado sin saldo (HTTP 402), Alfred lo avisa por Telegram una vez al día. Se siembran **una sola vez**: si cancelas una desde `/reminders`, no reaparece al reiniciar. Se omiten mientras Alfred hiberna (`/sleep`).
 
@@ -73,18 +77,17 @@ Comportamiento:
 
 ---
 
-## 4. Heartbeat (proactividad sin ruido)
+## 4. Heartbeat (proactividad sin ruido, ADR-024)
 
-Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: correos sin leer que requieran acción hoy). Recibe además los 3 últimos avisos enviados para no repetirlos.
+Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario despierto, Alfred revisa la checklist editable `HEARTBEAT.md` de `ALFRED_VAULT_DIR` (por defecto: correos sin leer que requieran acción hoy).
 
 - **Sin eventos de Google Calendar ni tareas de Google Tasks**: Google ya avisa de ellos y el Morning Briefing los resume, así que el heartbeat no los consulta y su prompt le prohíbe recordarlos aunque la checklist los pida. Los recordatorios de Alfred (`schedule_create`) y los vencimientos (§11) siguen avisando por su cuenta.
 - **Solo correos importantes**: los que piden una acción o una respuesta o traen una fecha, un pago o un trámite. Omite boletines, promociones, publicidad y avisos genéricos. Es el mismo criterio que el briefing (`IMPORTANT_EMAILS` en `prompts.py`).
-- **Datos precargados**: antes de llamar al LLM, Alfred consulta directamente, sin LLM, las fuentes de `HEARTBEAT_SOURCES` (`gmail_list_unread`) con `collect_tool_context`. El resultado, enmascarado y encapsulado, va en el prompt.
-- **Sin correos, sin LLM**: si todos los puntos de la checklist citan `gmail_list_unread` (como el de por defecto) y Gmail responde que no hay correos sin leer, el latido termina sin consultar al LLM. Con cualquier otro punto en la checklist, o ante un error de Gmail, se consulta como siempre.
-  - Así el modelo ligero no puede responder `[SILENT]` sin haber mirado nada.
-  - Cada latido cuesta una sola petición al LLM.
-  - Solo recibe las lecturas de `HEARTBEAT_TOOLS` (un hilo de correo y el vault) para los puntos de la checklist que esos datos no cubran. El catálogo completo multiplicaba por diez los tokens de cada latido.
-- Si nada requiere atención responde `[SILENT]` y no se envía nada.
+- **Deduplicación determinista por ID (`proactivity/heartbeat.py`)**:
+  - Antes de llamar al LLM, Alfred consulta `gmail_list_unread` con `collect_tool_results` y filtra en código los correos cuyo identificador de mensaje (`id`, con respaldo `thread_id`) ya está en `kv_state` (`heartbeat_seen_email_ids`, ventana de los últimos 200 con refresco de los activos). Una respuesta nueva en el mismo hilo tiene un `id` nuevo y sí se evalúa.
+  - Si la checklist solo mira correos y no hay correos nuevos (o la bandeja está vacía), el latido termina con **0 llamadas al LLM**.
+  - Si hay correos nuevos, invoca al modelo ligero en **JSON estricto sin herramientas** (`{"notificar": [{"id", "motivo"}]}`). El código descarta cualquier `id` inexistente, deduplica por hilo, formatea el aviso con el remitente y asunto reales de Gmail y solo marca los correos como vistos tras un JSON válido y envío correcto a Telegram.
+  - Si el usuario añade puntos distintos al correo en `HEARTBEAT.md`, el latido usa `HEARTBEAT_PROMPT` con `HEARTBEAT_TOOLS` y sigue filtrando los correos ya evaluados.
 - Respeta `QUIET_HOURS_START`/`QUIET_HOURS_END` (por defecto 23:00–07:30) y la hibernación.
 - Usa `LLM_LIGHT_MODEL` si está configurado para abaratar las comprobaciones.
 - Desactivable con `HEARTBEAT_ENABLED=false`.
@@ -95,16 +98,21 @@ Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario 
 
 Sustituye al vigilante post-entreno, que miraba Hevy cada 30 minutos de 18:00 a 22:00. El usuario prefiere un repaso por semana; si quiere ajustar algo, se lo pide a Alfred en el chat.
 
-1. **Importa** los entrenos nuevos con `hevy_sync_incremental` (sin LLM).
+1. **Importa** los entrenos nuevos con `hevy_sync_incremental` y **regenera las notas de entrenos del vault** con `hevy_regenerate_dashboards` (historial de sesiones, marcas y `Gym.md`), sin LLM. La importación sola solo las regenera cada 10 entrenos; así el vault tiene cada viernes los de la semana. El mensaje dice si se actualizaron.
 2. **Localiza carpetas y rutinas «Semana …»** (`hevy_get_folders` + `hevy_list_routines`, `proactivity/hevy_week.py`). Las rutinas y carpetas fuera de ellas no se tocan.
-3. **Precarga** con `hevy_query_sql` los entrenos desde el lunes y, por ejercicio, el mejor 1RM estimado de la semana frente al de antes (redondeados a 1 decimal), para detectar marcas personales.
-4. **Repasa con IA** (Flash-Lite, `HEVY_WEEKLY_PROMPT`, lecturas `HEVY_WEEKLY_TOOLS`): entrenos realizados, nuevos récords (si los hay) y un análisis conciso.
+3. **Precarga y calcula hechos en código (ADR-024)**: consulta con `hevy_query_sql` los entrenos desde el lunes y la comparativa de 1RM estimado por ejercicio; formatea en Python **🏋️ Entrenos realizados** y calcula **🏆 Nuevos récords** de forma exacta (`mejor_1rm_semana > mejor_1rm_antes` a 1 decimal con `mejor_1rm_antes > 0`, ignorando ejercicios nuevos y empates).
+4. **Análisis breve con IA**: una sola petición sin herramientas (`HEVY_WEEKLY_PROMPT`) recibe los entrenos, récords, `plan_summary` y el reloj (`week_summary`, §13) para escribir solo «Análisis conciso» (2–3 líneas) y «Plan frente a lo hecho» (si había plan). Si el LLM falla, entrenos y récords salen igualmente.
 5. **Borra** con código, no con el LLM, las rutinas de las carpetas «Semana …» (`hevy_delete_routine`) y, si no ha fallado ninguna rutina de esa carpeta, también la propia carpeta (`hevy_delete_folder`) para dejar sitio a la semana siguiente.
    - Se borran aunque falle el repaso.
    - No se borra nada si no se pueden leer las rutinas o carpetas.
    - El mensaje lista las rutinas y carpetas borradas y las que fallaron.
+6. **Planifica la semana siguiente** (ADR-022) después de enviar el repaso: `GymPlanner.run_and_deliver` con el lunes que viene. Es el mismo planificador de `/rutinas`:
+   - Reúne en código el historial por series de 4 semanas, el catálogo de ejercicios, el calendario, el reloj, el perfil y la memoria, las notas de `GYM_PLANNER_NOTES` y las dos últimas notas de planificación.
+   - Argon por la API diseña la semana en JSON y `validate_plan` la comprueba, con una ronda de corrección. Si sigue mal, avisa y no crea nada.
+   - El código crea la carpeta «Semana …», las rutinas, los eventos de gimnasio y la nota `Planificacion_Semana_…`, y envía el resumen con el botón «🔁 Rehacer».
+   - Un fallo del planificador no repite el repaso ni el borrado.
 
-El mensaje queda en la conversación, así que puedes pedir ajustes o la nueva planificación respondiendo a él.
+El mensaje queda en la conversación, así que puedes pedir ajustes respondiendo a él. Para rehacer la semana, el botón «Rehacer» o `/rutinas` con indicaciones.
 
 ---
 
@@ -112,8 +120,8 @@ El mensaje queda en la conversación, así que puedes pedir ajustes o la nueva p
 
 `AgentOrchestrator.run_background_task`:
 - Contexto efímero (system prompt con memoria + prompt de la tarea); no arrastra historial de días anteriores.
-- Solo herramientas `auto`, sin `schedule_*`, `memory_*` ni borrados (`gcal_delete_event`, `hevy_delete_routine`, `hevy_delete_folder`); las de nivel 🟡/🟠 devuelven error.
-- El texto final se guarda en la sesión principal como `[Mensaje automático de Alfred — <título>]` + respuesta, de modo que puedes contestar ("¿y lo de las 10?") con contexto. Si en ese momento hay una confirmación pendiente, no se toca el historial.
+- Solo herramientas `auto`, sin `schedule_*`, `memory_*` ni borrados (`gcal_delete_event`, `hevy_delete_routine`, `hevy_delete_folder`); las de nivel 🟡/🟠 devuelven error. Admite `response_mime_type="application/json"` cuando `include_tools=frozenset()`.
+- El texto final ensamblado se guarda en la sesión principal como `[Mensaje automático de Alfred — <título>]` + respuesta, de modo que puedes contestar ("¿y lo de las 10?") con contexto. Si en ese momento hay una confirmación pendiente, no se toca el historial.
 
 ---
 
@@ -135,6 +143,7 @@ El termo lo gobierna un demonio aparte (`INTEGRATIONS.md` §4.8) que solo genera
 - En horario de silencio no consulta nada: las alertas llegan al terminar, porque el id no avanza.
 - Las alertas que abren una incidencia (el enchufe no responde o no confirma, el relé protegido o un error interno) se cierran solas cuando el problema pasa. El demonio marca cada una con `resuelta`, y si al reenviarla (por ejemplo, tras el horario de silencio) ya se cerró, el aviso añade «✅ Ya resuelto». Si la misma incidencia se cerró y volvió a abrirse, solo se marca la alerta anterior. Las alertas puntuales, como el horario de respaldo o el choque con la lavadora, no se marcan, y tampoco las de un demonio que no envía `resuelta`.
 - Se entrega también en hibernación (`/sleep`), como los recordatorios: son errores que el usuario quiere saber.
+- Si el termo está en modo `off` sin fecha de fin (aviso inmediato) o en modo `off` por la noche (desde las 21:00) bloqueando una ventana prevista en las próximas 16 h, avisa una vez al día (`termo_off_warned_date`) para que no se quede sin agua caliente a la mañana siguiente. Si sigue en `off` a la hora del Morning Briefing, lo muestra con 🚿 en «Casa y día».
 - Sin el servidor `wiz-termo-pvpc` conectado no hace nada.
 
 ### Duchas tras un entreno (ADR-020)
@@ -172,17 +181,17 @@ El bot de alertas de Tradeando (`INTEGRATIONS.md` §4.9) lo lanza un cron a las 
 
 ## 10. «Casa y día» del Morning Briefing
 
-El briefing cierra con un bloque de una línea por dato. Todo se prepara en código (`proactivity/briefing_data.py` y `ProactivityEngine._briefing_sources`) y va en el prompt enmascarado y encapsulado, como el resto de datos externos.
+El briefing cierra con un bloque de una línea por dato **renderizado íntegramente en código** (`proactivity/briefing_data.py`, ADR-024), sin intervención del LLM, de modo que nunca puede alucinar un estado del termo ni recalcular cifras.
 
 | Dato | Fuente | Cuándo se incluye |
 |---|---|---|
-| Tiempo de hoy y mañana | Open-Meteo (sin clave ni cuenta) | Solo si están definidas `WEATHER_LATITUDE` y `WEATHER_LONGITUDE` |
-| Ducha que hoy no calienta el termo | `termo_skipped_showers` en `kv_state` (§8) | Si hoy se omitió alguna por un entreno |
+| Tiempo de hoy | Open-Meteo (sin clave ni cuenta) | Solo si están definidas `WEATHER_LATITUDE` y `WEATHER_LONGITUDE` |
+| Aviso del termo (`🚿`) | `termo_estado` (si está en `off`) o `termo_skipped_showers` en `kv_state` (§8) | Solo si el termo está en `off` o si hoy se omitió alguna ducha por un entreno (en `auto` normal se omite por completo) |
 | Sesión de ayer de Tradeando | `tradeando_today` con la fecha de ayer | Si ayer fue laborable y la herramienta está conectada |
 | Aviso de sesión de hoy | Nota fija en código | De lunes a viernes, si `tradeando_today` está conectada |
 
-- Sigue siendo **una sola petición** al LLM y no se añaden herramientas a `BRIEFING_TOOLS` (ADR-014).
-- Las coordenadas se envían redondeadas a 2 decimales (≈1 km). La previsión es de 2 días, con las horas de lluvia probable (≥ 50 %).
+- El briefing completo cuesta **una sola petición al LLM sin herramientas** (JSON estricto para correos importantes y enfoque del día).
+- Las coordenadas se envían redondeadas a 2 decimales (≈1 km). La previsión es de 2 días (hoy va a «Casa y día» y los dos días al contexto del enfoque), con las horas de lluvia probable (≥ 50 %).
 - Si Open-Meteo falla o tarda más de 10 s, el briefing sale sin el tiempo. El log solo guarda el tipo de error, porque el mensaje lleva la URL con las coordenadas.
 - El precio de la luz y el plan del termo ya no se precargan: el usuario solo los quiere cuando pregunta (para poner la lavadora, por ejemplo), y entonces el modelo usa `pvpc_precios`, `lavadora_mejor_inicio` o `termo_plan`.
 - El aviso de sesión no conoce los festivos de EE. UU.
@@ -211,7 +220,7 @@ Fechas que no se pueden pasar (seguros, impuestos, renovaciones) viven en `VENCI
 
 ## 12. Vigilante del PC (`config/pc_watch.yaml`)
 
-Comprueba **sin LLM** el estado del portátil (`system/pc_watch.py`). Qué se vigila se declara en `config/pc_watch.yaml`, que se relee en cada revisión: los cambios se aplican sin reiniciar. Todos los bloques son opcionales y sin el fichero no se vigila nada.
+Comprueba **sin LLM** el estado del portátil (`system/pc_watch.py`). Qué se vigila se declara en `config/pc_watch.yaml` (local, sin versionar; plantilla en `config/pc_watch.example.yaml`), que se relee en cada revisión: los cambios se aplican sin reiniciar. Todos los bloques son opcionales y sin el fichero no se vigila nada.
 
 | Bloque | Qué detecta |
 |---|---|
@@ -285,3 +294,5 @@ Los sábados el usuario apuesta prepartido en la Superliga Masculina de voleibol
 
 **Estado** (`sm1_odds_watch` en `kv_state`): calendario guardado, jornada vigilada, casas avisadas, última revisión, nombres de los partidos y último problema avisado. Una casa solo se marca como avisada si el mensaje se ha enviado.
 
+
+> **Entrega, estado y reintentos (ADR-027):** toda entrega proactiva pasa por `ProactivityEngine._deliver`. Las tareas de sistema o con prompt solo se guardan en la conversación tras enviarse por Telegram (si el envío falla, se reintentan hasta 3 veces). Los siete vigilantes (`watch.py` + `watchers.py`) comparten además un único ejecutor (`run_watcher`) que aplica el prólogo (usuario, hibernación, disparador activo, herramientas MCP y horario de silencio), carga las claves de `kv_state` tolerando valores corruptos y persiste el estado de cada aviso únicamente cuando Telegram acepta el envío (releyendo las claves antes de `on_sent` para no pisar acciones concurrentes como el botón «Hecho»).

@@ -8,15 +8,15 @@ se envíen a las APIs de LLMs en la nube (ej. Google Gemini).
 import re
 from typing import Iterable, Optional, Pattern
 
-# 1. IBAN Internacional (ej. ES91 2100 0418 4502 0005 1332 o sin espacios)
-# Formato: 2 letras de país + 2 dígitos de control + hasta 30 caracteres alfanuméricos agrupados
+# 1. IBAN Internacional (ej. ES91 2100 0418 4502 0005 1332, IE29 AIBK 9311 5212 3456 78 o sin espacios)
+# Formato: país + control + 1er bloque alfanumérico (código de banco, p. ej. AIBK) + bloques numéricos
 _IBAN_REGEX: Pattern = re.compile(
-    r"\b([A-Z]{2}\d{2})(?:[\s\-]?\d{4}){2,7}(?:[\s\-]?\d{1,4})?\b",
+    r"\b([A-Z]{2}\d{2})[\s\-]?[A-Z0-9]{4}(?:[\s\-]?\d{4}){2,6}(?:[\s\-]?\d{1,4})?\b",
     re.IGNORECASE,
 )
 
-# 2. Tarjetas de crédito / débito (16 dígitos en bloques de 4)
-_CARD_REGEX: Pattern = re.compile(r"\b(?:\d{4}[\s\-]){3}(\d{4})\b")
+# 2. Tarjetas de crédito / débito (16 dígitos con separadores o seguidos)
+_CARD_REGEX: Pattern = re.compile(r"\b(?:\d{4}[\s\-]?){3}(\d{4})\b")
 
 # 3. Código Cuenta Cliente (CCC español: 20 dígitos en bloques 4-4-2-10)
 _CCC_REGEX: Pattern = re.compile(r"\b\d{4}[\s\-]?\d{4}[\s\-]?\d{2}[\s\-]?\d{6}(\d{4})\b")
@@ -28,8 +28,10 @@ _NIE_REGEX: Pattern = re.compile(r"\b[XYZxyz]\d{7}[\s\-]?[A-Za-z]\b")
 
 def _mask_iban(match: re.Match) -> str:
     raw = match.group(0).replace(" ", "").replace("-", "")
+    if not (15 <= len(raw) <= 34) or sum(c.isdigit() for c in raw) < 8:
+        return match.group(0)
     country_and_check = raw[:4].upper()
-    last4 = raw[-4:] if len(raw) >= 8 else ""
+    last4 = raw[-4:]
     return f"{country_and_check} **** **** {last4}"
 
 

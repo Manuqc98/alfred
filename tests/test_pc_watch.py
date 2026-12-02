@@ -272,3 +272,14 @@ def test_advance_state_drops_blips_and_keeps_what_could_not_be_checked():
         "active": {"unit:system:b.service": "b.service (systemd de sistema)"},
     }
     assert (alerts, resolved) == ([], ["Disco /"])
+
+
+def test_versioned_template_is_valid_and_generic():
+    """La configuración real es local; la plantilla versionada carga y no lleva rutas reales."""
+    from alfred.config import get_config_path
+
+    path = get_config_path("pc_watch.example.yaml")
+    config = pc_watch.load_pc_watch_config(path)
+    assert config["systemd"]["user"] and config["fresh_files"] and config["disks"]
+    text = path.read_text(encoding="utf-8")
+    assert "reposPersonales" not in text and "/mnt/backup" in text

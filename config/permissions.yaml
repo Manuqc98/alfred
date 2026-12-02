@@ -38,6 +38,8 @@ tools:
   hevy_get_folders: auto
   hevy_list_routines: auto
   hevy_search_exercises: auto
+  # Catálogo completo de ejercicios: lo lee el planificador de gimnasio para validar los ids
+  hevy_exercise_catalog: auto
   hevy_check_new_workouts: auto
 
   gcal_status: auto
@@ -78,6 +80,8 @@ tools:
   schedule_list: auto
   # Datos del reloj ya resumidos en código, sin texto libre (ADR-019)
   health_summary: auto
+  # Planificador de gimnasio (ADR-022): lanza el plan, que crea el código tras validarlo
+  gym_plan_week: auto
 
   # ----------------------------------------
   # 🟢 Escrituras reversibles o append-only (auto)

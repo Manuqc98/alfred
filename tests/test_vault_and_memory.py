@@ -113,6 +113,26 @@ def test_ensure_files_without_vault_is_noop(tmp_path):
     assert not (tmp_path / "no_existe").exists()
 
 
+def test_long_term_memory_restore(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    memory = LongTermMemory(vault, "02_Areas/Alfred")
+    # Fichero inexistente antes del cambio → restaurar contenido vacío lo elimina
+    assert memory.read("memory") == ""
+    memory.add("memory", "Dato erróneo")
+    assert "Dato erróneo" in memory.read("memory")
+    memory.restore("memory", "")
+    assert not (vault / "02_Areas/Alfred" / "MEMORY.md").exists()
+
+    # Fichero existente → restaura exactamente el contenido anterior
+    memory.ensure_files()
+    before = memory.read("memory")
+    memory.add("memory", "Dato temporal")
+    assert "Dato temporal" in memory.read("memory")
+    memory.restore("memory", before)
+    assert memory.read("memory") == before
+
+
 @pytest.mark.asyncio
 async def test_kv_state_roundtrip(tmp_path):
     db = tmp_path / "kv.db"
@@ -160,3 +180,41 @@ async def test_fts_index_rebuilt_for_existing_databases(tmp_path):
 
     await init_db(db)
     assert len(await search_messages(db, "hipoteca")) == 1
+
+
+def test_plan_note_is_append_only_and_only_in_its_folder(tmp_path):
+    """Única escritura fuera del inbox y las capturas (ADR-022): la nota semanal del plan."""
+    import pytest
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    writer = VaultWriter(vault, routes={}, plan_dir="02_Areas/Gym")
+    monday = date(2026, 11, 23)
+
+    path = writer.append_plan_note(monday, "## Plan de la semana")
+    assert path == "02_Areas/Gym/Planificacion_Semana_2026-11-23_a_2026-11-29.md"
+    writer.append_plan_note(monday, "## Plan rehecho")
+    text = (vault / path).read_text(encoding="utf-8")
+    assert text.startswith("---\n") and text.count("---\n") == 2
+    assert text.index("## Plan de la semana") < text.index("## Plan rehecho")
+    # La carpeta del plan no abre la puerta a otras notas por la vía general
+    with pytest.raises(ValueError):
+        writer.append("algo", note="02_Areas/Gym/Gym.md")
+    with pytest.raises(ValueError):
+        VaultWriter(vault, routes={}).append_plan_note(monday, "x")
+
+
+@pytest.mark.asyncio
+async def test_init_db_enables_wal_and_concurrent_writes_do_not_lock(tmp_path):
+    import asyncio
+
+    from alfred.memory.db import connect_db
+
+    db = tmp_path / "wal.db"
+    await init_db(db)
+    async with connect_db(db) as conn:
+        cursor = await conn.execute("PRAGMA journal_mode;")
+        assert (await cursor.fetchone())[0].lower() == "wal"
+
+    await asyncio.gather(*(set_state(db, f"k{i}", str(i)) for i in range(25)))
+    assert await get_state(db, "k24") == "24"

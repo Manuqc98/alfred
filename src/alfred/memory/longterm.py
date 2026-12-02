@@ -130,3 +130,13 @@ class LongTermMemory:
             return "Error: varias líneas coinciden; usa un fragmento más específico."
         del lines[matches[0]]
         return self._write_checked(key, "".join(lines))
+
+    def restore(self, key: str, content: str) -> str:
+        """Restaura exactamente el contenido previo de USER.md o MEMORY.md (botón «Deshacer»)."""
+        path = self._path(key)
+        if content:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        elif path.exists():
+            path.unlink()
+        return f"OK: {MEMORY_FILES[key]} restaurado."

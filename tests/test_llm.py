@@ -375,3 +375,117 @@ async def test_gemini_thinking_level_mapping():
     )
     cfg_alias = p_alias._client.aio.models.generate_content.await_args.kwargs["config"]
     assert cfg_alias.thinking_config is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_explicit_fallback_chain_and_json_output():
+    """Una cadena propia sustituye a la de Flash-Lite y se puede pedir solo JSON."""
+    provider = GeminiProvider(
+        api_key="k",
+        model_name="gemini-4-argon",
+        fallback_model="backup-model",
+        fallback_chain=["gemini-3.1-pro-preview", "gemini-3.8-flash"],
+    )
+    assert provider._get_candidate_models() == [
+        "gemini-4-argon",
+        "gemini-3.1-pro-preview",
+        "gemini-3.8-flash",
+    ]
+    provider._client.aio.models.generate_content = AsyncMock(return_value=_ok_response())
+
+    await provider.generate(
+        messages=[Message.user("plan")],
+        options=GenerateOptions(response_mime_type="application/json"),
+    )
+
+    config = provider._client.aio.models.generate_content.call_args.kwargs["config"]
+    assert config.response_mime_type == "application/json"
+
+
+def test_gemini_strips_stale_prior_turn_thought_signatures():
+    """Solo las llamadas del turno activo conservan thought_signature; las antiguas usan bypass."""
+    provider = GeminiProvider(api_key="k", model_name="gemini-3.5-flash-lite")
+    old_call = ToolCall(id="old1", name="termo_estado", arguments={}, thought_signature="b2xk")
+    cur_call = ToolCall(
+        id="cur1", name="termo_modo", arguments={"modo": "auto"}, thought_signature="Y3Vy"
+    )
+    messages = [
+        Message.user("¿Cómo está el termo?"),
+        Message.assistant(tool_calls=[old_call]),
+        Message.tool([ToolResult(call_id="old1", name="termo_estado", content="{}")]),
+        Message.assistant("Está en auto."),
+        Message.user("Pásalo a auto"),
+        Message.assistant(tool_calls=[cur_call]),
+        Message.tool([ToolResult(call_id="cur1", name="termo_modo", content="{}")]),
+    ]
+
+    contents = provider._convert_messages(messages)
+    # contents[1] = old_call (antes del último USER), contents[5] = cur_call (turno activo)
+    assert contents[1].parts[0].thought_signature == b"skip_thought_signature_validator"
+    assert contents[5].parts[0].thought_signature == b"cur"
+
+
+@pytest.mark.asyncio
+async def test_gemini_provider_enforces_timeout_and_describes_it():
+    """Un socket colgado en Gemini expira por timeout en vez de congelar Telegram."""
+    import asyncio
+    from zoneinfo import ZoneInfo
+
+    from alfred.llm.errors import describe_llm_error
+
+    provider = GeminiProvider(api_key="k", model_name="gemini-3.5-flash-lite", timeout_ms=50)
+    assert provider._client._api_client._http_options.timeout == 50
+
+    async def hung_generate(**_kwargs):
+        await asyncio.sleep(10)
+
+    provider._client.aio.models.generate_content = AsyncMock(side_effect=hung_generate)
+    # Reducir el margen interno a 0 para que el test acabe en ~50 ms
+    provider._timeout_ms = -4950
+    with pytest.raises(TimeoutError):
+        await provider.generate(messages=[Message.user("hola")])
+
+    friendly = describe_llm_error(TimeoutError("timed out"), ZoneInfo("Europe/Madrid"))
+    assert friendly and "tardado demasiado" in friendly
+
+
+@pytest.mark.asyncio
+async def test_gemini_daily_quota_stops_instead_of_retrying_last_model():
+    """En cadenas de <4 modelos, una cuota diaria agotada en el último no reintenta el mismo modelo."""
+    provider = GeminiProvider(
+        api_key="k",
+        model_name="gemini-4-argon",
+        fallback_chain=["gemini-3.1-pro-preview"],
+    )
+    provider._client.aio.models.generate_content = AsyncMock(side_effect=Exception(DAILY_429))
+
+    with pytest.raises(Exception, match="429"):
+        await provider.generate(messages=[Message.user("hola")])
+
+    assert provider._client.aio.models.generate_content.await_count == 2
+
+
+def test_gemini_convert_tools_caches_by_schema(monkeypatch):
+    """`_convert_tools` reutiliza el resultado mientras no cambien las especificaciones."""
+    from alfred.llm import gemini as gemini_mod
+    from alfred.llm.types import ToolSpec
+
+    calls = 0
+    real_clean = gemini_mod.clean_schema_for_gemini
+
+    def counting_clean(schema):
+        nonlocal calls
+        calls += 1
+        return real_clean(schema)
+
+    monkeypatch.setattr(gemini_mod, "clean_schema_for_gemini", counting_clean)
+    provider = GeminiProvider(api_key="k")
+    specs = [
+        ToolSpec(name="ping", description="p", parameters={"type": "object", "properties": {}})
+    ]
+
+    first = provider._convert_tools(specs)
+    second = provider._convert_tools(specs)
+
+    assert first is second
+    assert calls == 1

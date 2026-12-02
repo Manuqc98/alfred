@@ -192,6 +192,12 @@ flowchart LR
 ### Fase 18: Cuotas de la SM1
 - [x] Aviso sin LLM cuando Winamax y 1xBet publican la cuota de ganador de los partidos de la jornada, con el calendario de la RFEVB y las cuotas de OddsPapi (ADR-021).
 
+### Fase 19: Planificador de gimnasio
+- [x] Argon por la API diseña la semana con el historial de Hevy, las notas del vault y el calendario; el código la valida y crea rutinas, eventos y nota (ADR-022).
+- [x] Se lanza el viernes tras la revisión de Hevy, con `/rutinas` y con `gym_plan_week`, y se rehace con un botón.
+- [x] La revisión del viernes compara lo planificado con lo hecho.
+- [x] Catálogo de ejercicios completo y búsqueda de ejercicios en español en segundo-cerebro.
+
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).
 - [ ] Temas de foro de Telegram por dominio (Gym, Dinero, Notas) con sesiones separadas.

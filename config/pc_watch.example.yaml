@@ -1,0 +1,35 @@
+# Plantilla del vigilante del PC (sin LLM). La configuración real va en config/pc_watch.yaml,
+# que no se versiona: cp config/pc_watch.example.yaml config/pc_watch.yaml y ajústala.
+# Se relee en cada revisión: los cambios se aplican sin reiniciar. Todos los bloques son
+# opcionales; sin este fichero no se vigila nada.
+# Una incidencia se avisa cuando aparece en dos revisiones seguidas, una sola vez, y se
+# avisa de nuevo cuando se resuelve.
+
+# Servicios y timers de systemd en estado «failed»
+systemd:
+  user: true
+  system: true
+  ignore:
+    - ejemplo-que-falla-siempre.service  # Un servicio que falla por diseño y no interesa
+
+# Ficheros que deben renovarse: se avisa si el más reciente del patrón supera la antigüedad.
+# Sirve para saber si un cron o una copia de seguridad ha dejado de ejecutarse.
+fresh_files:
+  - name: Informe semanal
+    glob: ~/proyectos/informes/**/informe_*.html
+    max_age_hours: 174  # Semanal más 6 horas de margen
+  - name: Copia de seguridad
+    glob: /mnt/backup/snapshots/*
+    max_age_hours: 192  # Semanal más un día de margen
+
+# Puntos de montaje: se avisa si no están montados o si queda menos espacio libre del indicado
+disks:
+  - path: /
+    min_free_percent: 10
+  - path: /mnt/backup
+    min_free_percent: 10
+
+# Batería del portátil: aviso al quedarse sin cargador y otro al bajar del mínimo
+battery:
+  alert_when_unplugged: true
+  min_percent: 20
