@@ -2,7 +2,7 @@
 
 > **Asistente personal proactivo, ubicuo y autónomo (inspirado en Alfred Pennyworth, mayordomo de Batman) vía Telegram.**
 
-Alfred es un agente personal diseñado para operar de forma continua como un servicio autónomo en segundo plano sobre tu PC local con Linux. A diferencia de un asistente reactivo de chat clásico, Alfred combina **mensajería instantánea (Telegram por Long Polling)**, **ejecución segura de herramientas (herramientas MCP y scripts locales)**, **memoria persistente de amplio contexto** y un **motor proactivo basado en eventos y cron** para anticiparse a necesidades, enviar briefings matutinos y revisiones semanales y gestionar la vida digital sin necesidad de intervención manual constante.
+Alfred es un agente personal diseñado para operar de forma continua como un servicio autónomo en segundo plano. A diferencia de un asistente reactivo de chat clásico, Alfred combina **mensajería instantánea (Telegram por Long Polling)**, **ejecución segura de herramientas (herramientas MCP y scripts locales)**, **memoria persistente de amplio contexto** y un **motor proactivo basado en eventos y cron** para anticiparse a necesidades, enviar briefings matutinos y revisiones semanales y gestionar la vida digital sin necesidad de intervención manual constante.
 
 ---
 
@@ -12,12 +12,7 @@ Alfred es un agente personal diseñado para operar de forma continua como un ser
 2. **Proactivo, no solo reactivo:** Morning briefing con el tiempo y las horas baratas de luz, revisión semanal e informe de rentabilidad de Interactive Brokers cada viernes; extractos financieros que guardas enviándolos con `#extracto`; recordatorios y tareas recurrentes que le pides hablando ("recuérdame mañana a las 9…", "cada viernes revisa…"); un heartbeat que solo te escribe si hay algo accionable; avisos con antelación de vencimientos (seguros, impuestos, renovaciones); un vigilante del PC que avisa si falla un servicio, una copia de seguridad o el disco; el sueño y la recuperación del reloj en el briefing y en las revisiones semanales; y cada viernes, un repaso de tus entrenos de Hevy que deja libres las rutinas de la semana para planificar la siguiente; y los fines de semana de liga, un aviso en cuanto Winamax y 1xBet publican las cuotas de la SM1 de voleibol.
 3. **Memoria y captura sin fricción:** Recuerda tus preferencias y hechos en `USER.md`/`MEMORY.md` dentro de tu vault (editables), busca en conversaciones pasadas, guarda ideas al instante con `+texto`, resume y archiva enlaces, y entiende fotos y documentos.
 4. **Integrado con tu ecosistema actual:** Se conecta a los servidores MCP ya existentes en tu entorno (`segundo-cerebro`, `mcp-obsidian`, `markitdown`), unificando 54 herramientas sin reinventar integraciones:
-   - 🏋️‍♂️ **Entrenamientos (Hevy)**: Consultas SQL analíticas, sincronización incremental y control de regeneración de dashboards.
-   - 📅 **Calendario (Google Calendar)**: Agenda diaria y creación supervisada de eventos.
-   - 🧠 **Segundo Cerebro (Vault de Obsidian)**: Acceso dual (directo a disco mediante `vault_*` y vía API REST con `mcp-obsidian`, con capacidad de auto-levantar Obsidian si está cerrado).
-   - 📈 **Finanzas e inversiones (Plataformas de inversión, OpenBanking / PSD2)**: Seguimiento patrimonial consolidado, comparativas periódicas y métricas de cartera.
-   - 📚 **Lectura y cine**: Seguimiento de biblioteca personal, listas de deseos y valoraciones culturales.
-5. **Seguro y privado:** Autenticación estricta (whitelist por Telegram User ID), ejecuciones locales, **Permission Gate** (sobrescribir notas pide confirmación, borrar pide doble confirmación, las capturas append-only se limitan al inbox), anonimización de datos sensibles (*data redaction*) antes de invocar la API de Gemini y defensas contra *Prompt Injection*.
+5. **Seguro y privado:** Autenticación estricta (whitelist por Telegram User ID), ejecuciones locales, **Permission Gate** (sobrescribir notas pide confirmación, borrar pide doble confirmación, las capturas append-only se limitan al inbox), anonimización de datos sensibles (*data redaction*) antes de invocar la API de cualquier LLM y defensas contra *Prompt Injection*.
 
 ---
 
