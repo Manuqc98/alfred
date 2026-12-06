@@ -136,9 +136,9 @@ graph TD
 - Ver [`SECURITY.md`](SECURITY.md).
 
 ### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
-- `ProactivityEngine` (`engine.py`, sobre APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y recorre la tabla declarativa `WATCHERS` para programar los ocho vigilantes. Centraliza en `_deliver` y `run_watcher` el prólogo, la carga segura de `kv_state`, el envío a Telegram y la regla «guardar estado y registrar en historial solo tras entregar» (ADR-027).
+- `ProactivityEngine` (`engine.py`, sobre APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y recorre la tabla declarativa `WATCHERS` para programar los nueve vigilantes. Centraliza en `_deliver` y `run_watcher` el prólogo, la carga segura de `kv_state`, el envío a Telegram y la regla «guardar estado y registrar en historial solo tras entregar» (ADR-027).
 - `watch.py`: contrato común de vigilantes (`Watcher`, `WatchContext`, `WatchOutcome`, `WatchAlert`) y deserialización tolerante a corrupción en `kv_state`.
-- `watchers.py`: evaluadores puros (`evaluate_*` / `build_sm1_outcome`) y los ocho adaptadores (`heartbeat`, `termo_watch`, `termo_showers`, `tradeando_watch`, `due_dates`, `pc_watch`, `sm1_odds_watch`, `folio_consents`).
+- `watchers.py`: evaluadores puros (`evaluate_*` / `build_sm1_outcome`) y los nueve adaptadores (`heartbeat`, `termo_watch`, `termo_showers`, `tradeando_watch`, `due_dates`, `pc_watch`, `sm1_odds_watch`, `folio_consents`, `ing_manual_extracts`).
 - `briefing_data.py`: previsión de Open-Meteo y construcción determinista de los bloques factuales del Morning Briefing y la Revisión Semanal, más parseo/validación de correos y JSON (ADR-024).
 - `heartbeat.py`: deduplicación de correos por identificador en `kv_state` (`heartbeat_seen_email_ids`) y evaluación pura de alertas JSON del heartbeat (ADR-024).
 - `hevy_week.py`: carpetas/rutinas «Semana …», consultas SQL, y renderizado determinista de entrenos realizados y nuevos récords de 1RM (ADR-024).
@@ -153,8 +153,9 @@ graph TD
 - `pc_watch.py`: comprobaciones del vigilante del PC (servicios de systemd fallidos, ficheros que deben renovarse, discos y batería), declaradas en `config/pc_watch.yaml`.
 
 ### 3.8b. Finanzas sin LLM (`src/alfred/finance/`)
-- `ibkr_report.py`: lee las posiciones abiertas del extracto Flex de IBKR (CSV), con coste y P&L latente, y genera el informe HTML de los viernes (`ibkr_weekly`).
-- `update.py`: llama directamente a las herramientas 🟢 de sincronización (`broker_sync`, `finance_sync`, `openbanking_sync`) y resume el patrimonio para el botón «📊 Actualizar patrimonio».
+- Folio es la única fuente financiera (ADR-029): este paquete solo lee sus herramientas `ledger_*` de solo lectura; nunca sincroniza ni importa.
+- `ibkr_report.py`: formatea el informe HTML de los viernes (`ibkr_weekly`) con `ledger_positions` (valor y peso por activo) y `ledger_net_worth` (IBKR y Trade Republic: posiciones, efectivo o margen, neto y variación semanal). Folio no guarda coste de compra, así que no hay P&L latente.
+- `update.py`: resume para el botón «📊 Actualizar patrimonio» el patrimonio neto de `ledger_net_worth` (último día, desglose por proveedor), los consentimientos (`ledger_consents`) y la última importación (`ledger_import_status`); reconecta Folio si arrancó después que Alfred.
 - `vault/capture.py` → `ExtractStore`: guarda los documentos enviados con `#extracto` en la carpeta de extractos.
 
 ### 3.9. Integración MCP (`src/alfred/mcp/client.py`)

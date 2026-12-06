@@ -26,12 +26,8 @@ from telegram.constants import ParseMode
 from telegram.ext import Application
 
 from alfred.config import Settings
-from alfred.finance.ibkr_report import (
-    FLEX_STATEMENT_FILE,
-    format_ibkr_report,
-    parse_flex_positions,
-)
-from alfred.finance.update import sync_ibkr
+from alfred.finance.ibkr_report import format_ibkr_report
+from alfred.finance.update import folio_json
 from alfred.gateway.formatting import (
     escape_html,
     markdown_to_telegram_html,
@@ -109,10 +105,10 @@ from alfred.proactivity.watchers import (
 
 logger = logging.getLogger("alfred.proactivity.engine")
 
-# Sin LLM: sincroniza el extracto Flex y calcula el informe a partir de él
+# Sin LLM: solo lee de Folio las posiciones valoradas y el neto por proveedor (ADR-029)
 IBKR_WEEKLY_DESCRIPTION = (
-    "Sincroniza Interactive Brokers (extracto Flex) y envía las que más ganan y pierden y la "
-    "rentabilidad de cada activo, sin LLM."
+    "Lee de Folio (solo lectura) la cartera de inversión valorada y el resumen de IBKR y "
+    "Trade Republic, sin LLM."
 )
 
 HEVY_WEEKLY_DESCRIPTION = (
@@ -530,16 +526,27 @@ class ProactivityEngine:
         await set_state(self.db_path, "billing_alert_day", today)
 
     async def run_ibkr_report(self) -> str:
-        """Descarga el extracto Flex de IBKR y devuelve el informe de rentabilidad (HTML)."""
+        """Informe semanal de la cartera leído de Folio en solo lectura (HTML, sin LLM)."""
         mcp_manager = self.app.bot_data.get("mcp_manager")
-        error = await sync_ibkr(mcp_manager) if mcp_manager else "herramientas MCP no disponibles"
-        path = self.settings.vault_path / self.settings.finance_extracts_dir / FLEX_STATEMENT_FILE
+        unavailable = (
+            "📈 <b>Cartera de inversión</b>\n⚠️ No he podido consultar Folio: "
+            f"{escape_html('herramientas MCP no disponibles' if not mcp_manager else 'Folio no responde')}."
+        )
+        if not mcp_manager:
+            return unavailable
         try:
-            report = parse_flex_positions(path)
-        except (OSError, ValueError) as err:
-            reason = escape_html(error or str(err))
-            return f"📈 <b>Interactive Brokers</b>\n⚠️ No he podido preparar el informe: {reason}"
-        return format_ibkr_report(report, sync_error=error)
+            positions = await folio_json(mcp_manager, "ledger_positions")
+        except Exception as err:
+            logger.warning(
+                "Informe de cartera: no se pudo consultar Folio (%s).", type(err).__name__
+            )
+            return unavailable
+        try:
+            net_worth: Optional[Dict[str, Any]] = await folio_json(mcp_manager, "ledger_net_worth")
+        except Exception as err:
+            logger.info("Informe de cartera: sin desglose por proveedor (%s).", type(err).__name__)
+            net_worth = None
+        return format_ibkr_report(positions, net_worth)
 
     async def _send_html(self, chat_id: int, text: str) -> None:
         """Envía HTML ya formateado (sin pasar por Markdown), en trozos por líneas si es largo."""

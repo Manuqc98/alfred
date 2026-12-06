@@ -42,25 +42,16 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - **Longitud máxima por mensaje**: Telegram impone un límite estricto de 4096 caracteres por mensaje. Alfred divide los mensajes extensos en bloques de 3500 caracteres respetando párrafos, pero respuestas extremadamente masivas pueden generar varios mensajes consecutivos.
 - **Long Polling**: Alfred utiliza Long Polling en lugar de Webhooks. Esto simplifica el despliegue al no requerir IP pública, puertos abiertos ni certificados SSL, pero introduce una latencia intrínseca de entre 200ms y 500ms en la recepción de mensajes.
 
-### D. Finanzas: datos solo tan recientes como la última importación
-- Las herramientas `finance_get_summary` y `finance_list_positions` **leen `finance.sqlite`**: no sincronizan nada. Sin una sincronización previa, devuelven lo último importado.
-- **Plataformas sin API oficial.**
-  - `broker_live_sync` usa una librería no oficial de cliente web en `segundo-cerebro`.
-  - Su sesión web caduca, y volver a entrar exige confirmar en el móvil o un código 2FA (`broker_live_login`, en `deny` para Alfred).
-  - Puede romperse con cualquier cambio del proveedor.
-  - La vía fiable es manual: el CSV de transacciones o los PDF de extractos que importa `finance_sync`.
-- **Interactive Brokers** (`broker_sync`, Flex Web Service oficial) y **los bancos** (`openbanking_sync`, PSD2) sí se pueden sincronizar sin intervención. En PSD2 hay que renovar el consentimiento en el banco cada 90–180 días.
-- Por todo esto se retiró el resumen financiero semanal automático. Para consultar las finanzas, primero hay que sincronizar.
-- **IBKR se sincroniza cada viernes a las 15:00** (`ibkr_weekly`), antes de que abra Wall Street, así que el informe refleja el cierre del día hábil anterior.
-  - La rentabilidad por activo va en la divisa de cada valor: no incluye el efecto del tipo de cambio en las acciones en USD.
-  - El token de Flex caduca (lo fijas al crearlo, hasta un año). Cuando caduque, el informe avisará del error.
-- **Patrimonio completo, una vez al trimestre:** el primer domingo de enero, abril, julio y octubre a las 17:00 tienes un evento en Google Calendar. Ese día:
-  1. Descargas los PDF de tus entidades financieras.
-  2. Se los reenvías a Alfred con `#extracto`.
-  3. Pulsas «📊 Actualizar patrimonio».
+### D. Finanzas: solo Folio, datos tan recientes como su última importación
+- **Alfred no sincroniza ni importa nada financiero** (ADR-029): las `finance_*`, `broker_*` y `openbanking_*` de `segundo-cerebro` están en `deny`. Folio extrae y sincroniza; Alfred solo lee sus vistas (`ledger_*`). Si Folio no responde, no hay otra fuente.
+- **Informe de los viernes (`ibkr_weekly`)**: muestra el valor de mercado y el peso de cada posición al último precio que conoce Folio, y por proveedor (IBKR, Trade Republic) posiciones, efectivo o margen, neto y variación semanal.
+  - Folio no guarda el coste de compra: **ya no hay rentabilidad latente** (P&L) por activo ni «las que más ganan / pierden».
+  - `ledger_positions` no indica el proveedor de cada posición: la lista es de toda la cartera.
+- **Cuentas de ING fuera de PSD2** (Cuenta Naranja, Plan de Pensiones, Préstamo Personal): solo entran en Folio a mano. El vigilante `ing_manual_extracts` lo recuerda el primer domingo de cada mes a las 18:00; hasta que las cargues, su saldo en Folio es el del último extracto.
+- El botón «📊 Actualizar patrimonio» ya no importa los extractos guardados con `#extracto`: solo lee de Folio. Importarlos sigue siendo un paso en Folio.
 
 - **Folio (`ledger_*`, ADR-028):**
-  - Cubre de momento ING, Kutxabank, IBKR y Trade Republic, no todo el patrimonio: el total consolidado sigue saliendo de `finance_get_summary` y las dos fuentes no se suman.
+  - Cubre IBKR, ING (5 cuentas), Kutxabank, N26 y Trade Republic: es la única fuente del patrimonio consolidado (ADR-029).
   - Sus datos son tan recientes como la última sincronización de Folio (`ledger_import_status` lo dice).
   - Si Folio no estaba en marcha cuando arrancó Alfred, las `ledger_*` no aparecen en la conversación hasta reiniciar Alfred; el vigilante de consentimientos sí reconecta solo a las 09:30.
   - Si falta `~/.config/folio/token`, Folio se omite al arrancar (aviso en el log).

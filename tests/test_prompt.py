@@ -131,14 +131,14 @@ def test_deep_think_prompt_forbids_mcp_calls_and_write_claims():
     assert "solo lectura" in DEEP_THINK_PROMPT
 
 
-def test_system_prompt_separates_finance_and_folio_sources():
-    """Regla de fuentes (ADR-028): patrimonio total en finance_*, detalle en ledger_*, sin sumar."""
+def test_system_prompt_routes_all_finance_to_folio_only():
+    """ADR-029: toda consulta financiera sale de las ledger_* de Folio; nada de finance_*."""
     from alfred.agent.prompt import DEEP_GATHER_PROMPT, DEEP_THINK_PROMPT
 
     prompt = build_system_prompt()
-    assert "**Patrimonio neto total consolidado**" in prompt
+    assert "la única fuente es **Folio**" in prompt
+    assert "**Patrimonio neto consolidado**" in prompt
     for tool in (
-        "finance_get_summary",
         "ledger_spending",
         "ledger_balances",
         "ledger_positions",
@@ -147,11 +147,15 @@ def test_system_prompt_separates_finance_and_folio_sources():
         "ledger_import_status",
     ):
         assert f"`{tool}`" in prompt, tool
-    assert "ledger_transactions" not in prompt
-    assert "**Nunca sumes ni mezcles totales** de `finance_*` y `ledger_*`" in prompt
+        assert f"`{tool}`" in DEEP_GATHER_PROMPT, tool
+    for text in (prompt, DEEP_GATHER_PROMPT, DEEP_THINK_PROMPT):
+        assert "ledger_transactions" not in text
+        for legacy in ("finance_", "broker_", "openbanking_"):
+            assert legacy not in text, legacy
     assert "consentimientos de Folio" in prompt
-    assert "nunca sumes ni mezcles sus totales" in DEEP_THINK_PROMPT
-    assert "`ledger_*` de Folio" in DEEP_GATHER_PROMPT
+    assert "Extractos mensuales de ING" in prompt
+    assert "solo de Folio (`ledger_*`" in DEEP_THINK_PROMPT
+    assert "TODO sale de las `ledger_*` de Folio" in DEEP_GATHER_PROMPT
 
 
 def test_deep_think_and_progress_include_folio_read_tools():
@@ -167,5 +171,5 @@ def test_deep_think_and_progress_include_folio_read_tools():
         "ledger_consents",
         "ledger_spending",
     }
-    assert {"finance_get_summary", "finance_list_positions"} <= DEEP_GATHER_TOOLS
+    assert not {n for n in DEEP_GATHER_TOOLS if n.startswith(("finance_", "broker_"))}
     assert ("ledger_", "📈 Consultando finanzas…") in _PROGRESS_LABELS

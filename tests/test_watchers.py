@@ -45,6 +45,8 @@ from alfred.proactivity.watchers import (
     DUE_DATES_WATCHER,
     FOLIO_CONSENTS_STATE_KEY,
     FOLIO_CONSENTS_WATCHER,
+    ING_MANUAL_EXTRACTS_WATCHER,
+    ING_MONTHLY_STATE_KEY,
     PC_WATCH_STATE_KEY,
     SM1_ODDS_STATE_KEY,
     TERMO_DOWN_SINCE_KEY,
@@ -56,13 +58,18 @@ from alfred.proactivity.watchers import (
     TRADEANDO_WATCHER,
     WATCHERS,
     _check_folio_consents,
+    _check_ing_monthly_extracts,
+    _parse_valid_until,
     build_sm1_outcome,
     evaluate_due_dates,
     evaluate_folio_consents,
+    evaluate_ing_monthly_extracts,
     evaluate_pc_watch,
     evaluate_termo_down,
     evaluate_termo_status,
     evaluate_tradeando_health,
+    first_sunday_of_month,
+    target_ing_sunday,
 )
 from alfred.system.pc_watch import Problem
 
@@ -984,4 +991,212 @@ def test_folio_consent_lead_days_is_bounded():
                 telegram_bot_token="fake:token",
                 telegram_allowed_user_id=1,
                 folio_consent_lead_days=bad,
+            )
+
+
+def test_parse_valid_until_extreme_timestamp_does_not_overflow():
+    # 9999-12-31T23:30Z en Europe/Madrid caería en el año 10000
+    assert _parse_valid_until("9999-12-31T23:30:00Z", TZ) is None
+    assert _parse_valid_until("9999-12-31T23:30:00Z", None) == date(9999, 12, 31)
+    assert _parse_valid_until("2027-03-01T23:30:00Z", TZ) == date(2027, 3, 2)
+
+
+# ----------------------------------------------------------------------
+# 9. Extractos mensuales de ING fuera de PSD2 (ADR-029)
+# ----------------------------------------------------------------------
+
+ING_NORMAL_DAY = datetime(2026, 12, 7, 18, 0, tzinfo=TZ)  # Lunes, día siguiente al 1.er domingo
+ING_FIRST_SUNDAY = datetime(2027, 1, 3, 18, 0, tzinfo=TZ)
+
+
+@pytest.mark.parametrize(
+    "year, month, expected",
+    [
+        (2026, 11, date(2026, 11, 1)),  # El mes empieza en domingo
+        (2026, 6, date(2026, 6, 7)),  # Empieza en lunes: el domingo cae el día 7
+        (2026, 8, date(2026, 8, 2)),  # Empieza en sábado
+        (2026, 12, date(2026, 12, 6)),
+        (2027, 1, date(2027, 1, 3)),  # Cambio de año
+    ],
+)
+def test_first_sunday_of_month(year, month, expected):
+    sunday = first_sunday_of_month(year, month)
+    assert sunday == expected and sunday.weekday() == 6 and 1 <= sunday.day <= 7
+
+
+@pytest.mark.parametrize(
+    "today, expected",
+    [
+        (date(2026, 12, 1), date(2026, 12, 6)),
+        (date(2026, 12, 6), date(2026, 12, 6)),  # El propio primer domingo cuenta
+        (date(2026, 12, 7), date(2027, 1, 3)),  # Pasado: diciembre → enero
+        (date(2026, 12, 31), date(2027, 1, 3)),
+    ],
+)
+def test_target_ing_sunday(today, expected):
+    assert target_ing_sunday(today) == expected
+
+
+class FakeCalendarMcp:
+    """MCPManager mínimo con un Google Calendar en memoria (sin borrado)."""
+
+    def __init__(self, events=None):
+        self.events = {e["id"]: dict(e) for e in (events or [])}
+        self.calls: list = []
+
+    def has_tool(self, name):
+        return name in ("gcal_list_events", "gcal_create_event")
+
+    async def call_json(self, name, arguments=None):
+        args = dict(arguments or {})
+        self.calls.append((name, args))
+        if name == "gcal_list_events":
+            return {"events": list(self.events.values())}
+        if name == "gcal_create_event":
+            event = {"id": f"ing{len(self.events) + 1}", **args}
+            self.events[event["id"]] = event
+            return {"status": "success", "event": event}
+        raise AssertionError(name)
+
+    def count(self, name):
+        return sum(1 for call in self.calls if call[0] == name)
+
+
+def _ing_ctx(mcp, **overrides):
+    settings = Settings(telegram_bot_token="fake:token", telegram_allowed_user_id=1, **overrides)
+    return WatchContext(settings=settings, tz=TZ, mcp_manager=mcp)
+
+
+def _ing_state(state):
+    return load_json_dict(state.get(ING_MONTHLY_STATE_KEY))
+
+
+@pytest.mark.asyncio
+async def test_ing_monthly_normal_day_books_next_first_sunday_once():
+    mcp = FakeCalendarMcp()
+    ctx = _ing_ctx(mcp)
+
+    first = await _check_ing_monthly_extracts(ctx, {}, ING_NORMAL_DAY)
+    state = _commit_all({}, first)
+    second = await _check_ing_monthly_extracts(ctx, state, ING_NORMAL_DAY)
+
+    assert first.alerts == () and second.alerts == ()
+    assert mcp.count("gcal_create_event") == 1 and mcp.count("gcal_list_events") == 1
+    created = next(args for name, args in mcp.calls if name == "gcal_create_event")
+    assert created["summary"] == "🏦 Cargar extractos mensuales de ING (Folio)"
+    assert created["start_time"] == "2027-01-03T18:00:00+01:00"
+    assert created["end_time"] == "2027-01-03T18:30:00+01:00"
+    lines = created["description"].splitlines()
+    assert "folio-ing-monthly:2027-01" in lines
+    for account in ("Cuenta Naranja", "Plan de Pensiones", "Préstamo Personal"):
+        assert account in created["description"]
+    assert "tools/convert-bank-extracts.py ing-pdf" in created["description"]
+    assert _ing_state(state)["events"] == {"2027-01": "ing1"}
+
+
+@pytest.mark.asyncio
+async def test_ing_monthly_first_sunday_alerts_once_and_books_next_month():
+    mcp = FakeCalendarMcp()
+    ctx = _ing_ctx(mcp)
+    state = {ING_MONTHLY_STATE_KEY: dump_json({"events": {"2027-01": "ing-prev"}})}
+
+    first = await _check_ing_monthly_extracts(ctx, state, ING_FIRST_SUNDAY)
+
+    assert len(first.alerts) == 1
+    text = first.alerts[0].text
+    assert "Extractos mensuales de ING" in text
+    for account in ("Cuenta Naranja", "Plan de Pensiones", "Préstamo Personal"):
+        assert account in text
+    assert "tools/convert-bank-extracts.py" in text and "Extractos/" in text
+    # Sin entregar, no queda marcado como avisado
+    assert "last_notified_month" not in _ing_state({**state, **first.state_updates})
+    created = next(args for name, args in mcp.calls if name == "gcal_create_event")
+    assert created["start_time"] == "2027-02-07T18:00:00+01:00"
+
+    state = _commit_all(state, first)
+    assert _ing_state(state)["last_notified_month"] == "2027-01"
+    again = await _check_ing_monthly_extracts(ctx, state, ING_FIRST_SUNDAY.replace(minute=30))
+    assert again.alerts == ()
+    assert mcp.count("gcal_create_event") == 1
+
+
+def test_evaluate_ing_monthly_prunes_events_to_twelve_months():
+    events = {f"2025-{m:02d}": f"e{m}" for m in range(1, 13)}
+    events.update({"2026-12": "dic", "2027-01": "ene"})
+    plan = evaluate_ing_monthly_extracts({"events": events}, date(2026, 12, 10), 18, TZ)
+    assert plan.action is None  # Enero de 2027 ya está agendado
+    assert len(plan.state["events"]) == 12 and "2025-01" not in plan.state["events"]
+    assert "2027-01" in plan.state["events"]
+
+
+@pytest.mark.asyncio
+async def test_ing_monthly_adopts_marked_event_but_not_embedded_marker():
+    mcp = FakeCalendarMcp(
+        events=[
+            {"id": "ajeno", "description": "ver folio-ing-monthly:2027-01 aquí"},
+            {"id": "sufijo", "description": "folio-ing-monthly:2027-01-extra"},
+        ]
+    )
+    outcome = await _check_ing_monthly_extracts(_ing_ctx(mcp), {}, ING_NORMAL_DAY)
+    assert mcp.count("gcal_create_event") == 1
+    assert _ing_state(_commit_all({}, outcome))["events"]["2027-01"] == "ing3"
+
+    mcp = FakeCalendarMcp(
+        events=[{"id": "mio", "description": "Texto previo\n  folio-ing-monthly:2027-01  "}]
+    )
+    outcome = await _check_ing_monthly_extracts(_ing_ctx(mcp), {}, ING_NORMAL_DAY)
+    assert mcp.count("gcal_create_event") == 0
+    assert _ing_state(_commit_all({}, outcome))["events"]["2027-01"] == "mio"
+
+
+@pytest.mark.asyncio
+async def test_ing_monthly_calendar_failure_keeps_state_for_retry():
+    mcp = FakeCalendarMcp()
+
+    async def broken(name, arguments=None):
+        raise MCPToolError(name, "Google Calendar no está autenticado")
+
+    mcp.call_json = broken  # type: ignore[method-assign]
+    outcome = await _check_ing_monthly_extracts(_ing_ctx(mcp), {}, ING_NORMAL_DAY)
+    assert _ing_state(_commit_all({}, outcome))["events"] == {}
+
+
+@pytest.mark.asyncio
+async def test_ing_monthly_disabled():
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=1,
+        folio_ing_monthly_reminder_enabled=False,
+    )
+    assert ING_MANUAL_EXTRACTS_WATCHER.trigger(settings, TZ) is None
+    mcp = FakeCalendarMcp()
+    ctx = _ing_ctx(mcp, folio_ing_monthly_reminder_enabled=False)
+    outcome = await _check_ing_monthly_extracts(ctx, {}, ING_FIRST_SUNDAY)
+    assert outcome == WatchOutcome() and mcp.calls == []
+
+
+def test_ing_monthly_watcher_registration_and_trigger():
+    settings = Settings(telegram_bot_token="fake:token", telegram_allowed_user_id=1)
+    assert settings.folio_ing_monthly_reminder_enabled is True
+    assert settings.folio_ing_monthly_reminder_hour == 18
+    assert ING_MANUAL_EXTRACTS_WATCHER.id == "ing_manual_extracts"
+    assert ING_MANUAL_EXTRACTS_WATCHER.name == "Extractos mensuales de ING"
+    assert ING_MANUAL_EXTRACTS_WATCHER.required_mcp_tools == frozenset(
+        {"gcal_list_events", "gcal_create_event"}
+    )
+    trigger = ING_MANUAL_EXTRACTS_WATCHER.trigger(settings, TZ)
+    fire = trigger.get_next_fire_time(None, datetime(2027, 1, 3, 12, 0, tzinfo=TZ))
+    assert (fire.date(), fire.hour, fire.minute) == (date(2027, 1, 3), 18, 0)
+    assert ING_MANUAL_EXTRACTS_WATCHER in WATCHERS and len(WATCHERS) == 9
+
+
+def test_ing_monthly_reminder_hour_is_bounded():
+    from pydantic import ValidationError
+
+    for bad in (11, 23):
+        with pytest.raises(ValidationError):
+            Settings(
+                telegram_bot_token="fake:token",
+                telegram_allowed_user_id=1,
+                folio_ing_monthly_reminder_hour=bad,
             )

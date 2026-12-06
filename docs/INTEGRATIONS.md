@@ -188,17 +188,12 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 - Sin envío, borradores, etiquetado ni borrado (el scope no lo permite). Activación: habilitar la Gmail API en el proyecto de Google Cloud y reautorizar con `setup_gcal_oauth.py`.
 
 ### 4.4. Finanzas e Inversiones
-- `finance_get_summary()`: 🟢 Resumen patrimonial consolidado (posiciones de inversión, cuentas bancarias y efectivo).
-- `finance_list_positions()`: 🟢 Desglose de posiciones actuales con ticker, ISIN, títulos y valor de mercado.
-- `finance_sync(force=False)`: 🟢 Procesa extractos y documentos financieros locales en la carpeta configurada y actualiza `finance.sqlite`.
-- `broker_live_sync()`: 🟢 Sincroniza la cartera en directo y efectivo de la plataforma de inversión asociada.
-- `broker_sync()`: 🟢 Descarga el último extracto de actividad oficial del broker configurado.
-- `openbanking_sync()`: 🟢 Sincroniza cuentas bancarias corrientes mediante PSD2 / Open Banking.
-- `broker_live_login(code, phone_no, pin)`: 🔴 **Bloqueado** (flujo de autenticación 2FA fuera de prompts).
-- `broker_configure(token, query_id)`: 🔴 **Bloqueado** (gestión de credenciales de broker fuera de prompts).
-- **Llamadas automáticas, sin LLM** (`finance/update.py`):
-  - `broker_sync` cada viernes a las 15:00 (`ibkr_weekly`). El informe se calcula leyendo `IBKR_FlexStatement_Live.csv` de `FINANCE_EXTRACTS_DIR`: `CostBasisMoney` y `FifoPnlUnrealized`, que `finance.sqlite` no guarda.
-  - `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary` desde el botón «📊 Actualizar patrimonio».
+Desde ADR-029, **Folio es la única fuente financiera** de Alfred (§4.4b). Las herramientas financieras legadas de `segundo-cerebro` siguen existiendo en su servidor, pero están 🔴 **bloqueadas** (`deny`) para el LLM y para el código de Alfred: Folio extrae y sincroniza; Alfred solo lee sus vistas.
+- 🔴 `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync`: denegadas.
+- 🔴 `broker_live_login`, `broker_configure`: denegadas (2FA y credenciales fuera de prompts).
+- **Llamadas automáticas, sin LLM** (solo lectura de Folio):
+  - `ledger_positions` y `ledger_net_worth` cada viernes a las 15:00 (`ibkr_weekly`, `engine.py:run_ibkr_report`).
+  - `ledger_net_worth`, `ledger_consents` y `ledger_import_status` desde el botón «📊 Actualizar patrimonio» (`finance/update.py`).
 
 ### 4.4b. Folio: libro mayor financiero local (`ledger_*`, ADR-028)
 Seis lecturas agregadas, todas 🟢 `auto` y de solo lectura (Folio las sirve con un rol de PostgreSQL sin escritura):
@@ -208,8 +203,9 @@ Seis lecturas agregadas, todas 🟢 `auto` y de solo lectura (Folio las sirve co
 - `ledger_net_worth(from, to)`: 🟢 Serie diaria del patrimonio que cubre Folio.
 - `ledger_consents()`: 🟢 Consentimientos bancarios por proveedor (`status`, `validUntil`, `daysRemaining`). Lo usa también el vigilante `folio_consents`.
 - `ledger_spending(from, to)`: 🟢 Gastos por categoría y divisa, sin traspasos internos.
-- `ledger_transactions` **no se expone** (no está en `permissions.yaml`): los movimientos uno a uno no salen hacia el LLM.
-- **Regla de fuentes** (prompt, `/pensar`): el patrimonio neto total consolidado sigue saliendo de `finance_get_summary` mientras Folio completa su cobertura; gastos, saldos de ING/Kutxabank, posiciones y serie diaria de IBKR y consentimientos, de las `ledger_*`. **Nunca se suman ni mezclan** totales de ambas fuentes.
+- `ledger_transactions` **no se expone** (`deny` en `permissions.yaml`): los movimientos uno a uno no salen hacia el LLM.
+- **Regla de fuentes** (prompt, `/pensar`, ADR-029): toda consulta financiera (patrimonio neto consolidado y por proveedor, posiciones, saldos, gastos y consentimientos) sale **solo** de las `ledger_*`.
+- **Extractos de ING fuera de PSD2** (Cuenta Naranja, Plan de Pensiones y Préstamo Personal): Folio no puede sincronizarlos; el vigilante `ing_manual_extracts` recuerda cargarlos el primer domingo de cada mes (`PROACTIVITY_ENGINE.md` §16).
 
 ### 4.5. Lectura, Cine y Conversión
 - `books_search(query, limit)` / `books_get_summary()`: 🟢 Consulta de biblioteca personal y listas de lectura.

@@ -185,7 +185,7 @@ async def _handle_finance_update(query, context: ContextTypes.DEFAULT_TYPE) -> N
         await query.edit_message_text("❌ Las herramientas de finanzas no están disponibles.")
         return
     await query.edit_message_text(
-        "⏳ <i>Importando extractos y sincronizando IBKR y bancos…</i>", parse_mode=ParseMode.HTML
+        "⏳ <i>Consultando el patrimonio en Folio…</i>", parse_mode=ParseMode.HTML
     )
     if query.message:
         await query.message.reply_text(await update_wealth(mcp_manager), parse_mode=ParseMode.HTML)

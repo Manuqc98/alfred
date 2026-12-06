@@ -106,8 +106,20 @@ FOLIO_LEDGER_TOOLS = (
 )
 
 
-def test_folio_ledger_tools_are_auto_and_finance_tools_stay():
-    """Folio (ADR-028): solo las 6 lecturas agregadas en auto; finance_* se mantiene intacto."""
+LEGACY_FINANCE_TOOLS = (
+    "finance_get_summary",
+    "finance_list_positions",
+    "finance_sync",
+    "broker_live_sync",
+    "broker_sync",
+    "openbanking_sync",
+    "broker_live_login",
+    "broker_configure",
+)
+
+
+def test_folio_ledger_tools_are_the_only_finance_tools_in_auto():
+    """Folio (ADR-028/029): solo las 6 lecturas agregadas en auto; extracción legada en deny."""
     from pathlib import Path
 
     import yaml
@@ -122,15 +134,22 @@ def test_folio_ledger_tools_are_auto_and_finance_tools_stay():
     # Movimientos uno a uno: denegado explícitamente (defensa en profundidad)
     assert raw["ledger_transactions"] == "deny"
     assert gate.get_level("ledger_transactions") == PermissionLevel.DENY
-    for name in (
-        "finance_get_summary",
-        "finance_list_positions",
-        "finance_sync",
-        "broker_live_sync",
-        "broker_sync",
-        "openbanking_sync",
-    ):
-        assert gate.get_level(name) == PermissionLevel.AUTO, name
+    for name in LEGACY_FINANCE_TOOLS:
+        assert raw[name] == "deny", name
+        assert gate.get_level(name) == PermissionLevel.DENY, name
+    finance_auto = sorted(
+        n
+        for n, level in raw.items()
+        if level == "auto" and n.startswith(("finance_", "broker_", "openbanking_", "ledger_"))
+    )
+    assert finance_auto == sorted(FOLIO_LEDGER_TOOLS)
+    # Ocultas al LLM: el modelo no ve ninguna herramienta de extracción directa
+    specs = [
+        ToolSpec(name=n, description="", parameters={})
+        for n in (*LEGACY_FINANCE_TOOLS, "ledger_transactions", *FOLIO_LEDGER_TOOLS)
+    ]
+    visible = {t.name for t in gate.filter_tools_for_llm(specs)}
+    assert visible == set(FOLIO_LEDGER_TOOLS)
 
 
 def test_permission_gate_fail_closed_on_missing_file(tmp_path):

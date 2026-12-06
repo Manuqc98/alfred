@@ -534,3 +534,30 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Las `ledger_*` solo aparecen en la conversación si Folio estaba activo al arrancar Alfred (o tras reiniciarlo).
   - Ocho vigilantes en `WATCHERS`.
 
+---
+
+## ADR-029: Folio como Única Fuente Financiera y Recordatorio Mensual de Extractos de ING
+
+- **Estado**: Aceptado (2026-12-07).
+- **Contexto**:
+  - Folio ya carga todos los proveedores del usuario (IBKR, ING con 5 cuentas, Kutxabank, N26 y Trade Republic) y expone seis lecturas agregadas `ledger_*` (ADR-028).
+  - Alfred seguía teniendo en `auto` las herramientas financieras legadas de `segundo-cerebro` (`finance_*`, `broker_*`, `openbanking_*`): dos fuentes con totales distintos y permisos de extracción que ya no hacen falta.
+  - El informe de los viernes (`ibkr_weekly`) descargaba el extracto Flex con `broker_sync` y el botón «📊 Actualizar patrimonio» lanzaba `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary`.
+  - Tres cuentas de ING no van por PSD2 (Cuenta Naranja, Plan de Pensiones y Préstamo Personal): solo entran en Folio a mano, con `tools/convert-bank-extracts.py`, y es fácil olvidarlo.
+- **Decisión**:
+  1. **Permisos**: `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync` y `openbanking_sync` pasan a `deny` (con `broker_live_login`, `broker_configure` y `ledger_transactions`, que ya lo estaban). Solo las seis `ledger_*` de lectura quedan en `auto`. `MCPManager.call_tool` rechaza cualquier `deny`, también desde el código.
+  2. **Prompt y `/pensar`**: toda consulta financiera sale de las `ledger_*`; se retiran `finance_*` de `DEEP_GATHER_TOOLS` y la antigua regla de no mezclar fuentes.
+  3. **Llamadores internos migrados a Folio en solo lectura**:
+     - `finance/update.py:update_wealth`: `ledger_net_worth` (último día: total y `byProvider`), `ledger_consents` y `ledger_import_status`. Si Folio no responde, mensaje fijo sin detalles. Se retira `sync_ibkr`, sin llamadores.
+     - `engine.py:run_ibkr_report`: `ledger_positions` y `ledger_net_worth`. `ibkr_report.py` conserva `format_money`/`format_pct` y sustituye el lector del CSV de Flex (sin llamadores) por el formateo de los datos de Folio.
+  4. **Vigilante `ing_manual_extracts`** (contrato ADR-027, sin LLM): cada día a las `FOLIO_ING_MONTHLY_REMINDER_HOUR` (18, 12–22) asegura en Google Calendar un evento de 30 minutos el próximo primer domingo de mes, idempotente por el marcador `folio-ing-monthly:YYYY-MM` en línea completa (adopta, nunca borra), y el primer domingo avisa una vez por Telegram con el checklist de las 3 cuentas. `FOLIO_ING_MONTHLY_REMINDER_ENABLED=false` lo desactiva.
+  5. Se cierra el hallazgo menor de ADR-028: `_parse_valid_until` protege también `astimezone` contra `OverflowError` (`9999-12-31T23:30:00Z` en `Europe/Madrid`).
+- **Alternativas descartadas**:
+  - Mantener `finance_get_summary` como total consolidado: dos fuentes con cifras distintas para la misma pregunta, cuando Folio ya cubre todo.
+  - Seguir leyendo el CSV de Flex para conservar la rentabilidad latente: sin `broker_sync` nadie lo actualizaría y el informe mostraría datos cada vez más viejos.
+  - Disparar el vigilante solo los domingos (`day_of_week=sun`): dejaría el evento del mes siguiente sin agendar hasta el propio domingo; con la revisión diaria queda bloqueado con semanas de antelación.
+  - Avisar por Telegram con retraso si Alfred estaba apagado el primer domingo: más estado para un caso raro; el evento del calendario ya cubre el recordatorio.
+- **Consecuencias**:
+  - El informe de los viernes pierde el P&L latente y «las que más ganan / pierden» (Folio no guarda el coste de compra); gana el desglose por proveedor y la variación semanal.
+  - El botón «📊 Actualizar patrimonio» ya no importa extractos: solo lee de Folio.
+  - Nueve vigilantes en `WATCHERS`.

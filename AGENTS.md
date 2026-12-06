@@ -129,7 +129,7 @@ src/alfred/
 ├── proactivity/
 │   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, ejecutor único de vigilantes y entrega segura
 │   ├── watch.py         # Contrato común de vigilantes (Watcher, WatchOutcome, WatchAlert, WatchContext) y helpers de estado
-│   ├── watchers.py      # Lógica pura (`evaluate_*`) y adaptadores de los ocho vigilantes registrados en el motor
+│   ├── watchers.py      # Lógica pura (`evaluate_*`) y adaptadores de los nueve vigilantes registrados en el motor
 │   ├── briefing_data.py # Bloques factuales del briefing y revisión semanal (Open-Meteo, agenda, tareas, Tradeando, JSON)
 │   ├── heartbeat.py     # Deduplicación determinista por ID de correo y evaluación pura del heartbeat (ADR-024)
 │   ├── termo_showers.py # Duchas del termo que sobran tras un entreno del calendario (ADR-020)
@@ -143,7 +143,7 @@ src/alfred/
 │   ├── actions.py       # Descripciones de confirmación, respuestas directas y filtro de memoria (ADR-023/025)
 │   └── redaction.py     # redact_sensitive_data (IBAN, tarjetas, CCC, DNI/NIE)
 ├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
-├── finance/             # Sin LLM: informe de IBKR desde el extracto Flex y actualización de patrimonio
+├── finance/             # Sin LLM: informe de cartera y resumen de patrimonio leídos de Folio (solo lectura)
 ├── health/              # Datos del reloj: contrato v1 (schema), health_records (store), resúmenes y receptor HTTPS
 ├── gym/                 # Planificador de gimnasio (ADR-022): plan (esquema y validate_plan), data, prompts y planner
 ├── voice/transcriber.py # Whisper local (CUDA → CPU) o Gemini
@@ -224,8 +224,8 @@ alfred.db                # Base de datos en uso (gitignored)
   - **Revisión Semanal del domingo** (`proactivity/briefing_data.py`): precarga en código entrenos de 7 días, calendario (-7/+7 días), tareas completadas/pendientes e inbox de 7 días, renderiza los hechos en Python y pide al LLM sin tools solo los 3 focos para la próxima semana (con las recomendaciones del reloj integradas).
 - El texto final ensamblado (nunca JSON crudo) se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
-- El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: `broker_sync` y un cálculo en código desde el extracto Flex (`finance/ibkr_report.py`).
-- Los ocho vigilantes periódicos (`WATCHERS`, ejecutados por `ProactivityEngine.run_watcher`, ADR-027):
+- El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: lee de Folio en solo lectura `ledger_positions` y `ledger_net_worth` y formatea la cartera en código (`finance/ibkr_report.py`). Alfred no sincroniza ni importa datos financieros: las `finance_*`, `broker_*` y `openbanking_*` están en `deny` y Folio es la única fuente (ADR-029).
+- Los nueve vigilantes periódicos (`WATCHERS`, ejecutados por `ProactivityEngine.run_watcher`, ADR-027):
   - **Termo** (`termo_watch`, cada 15 min, sin LLM): reenvía alertas nuevas de `termo_estado`, marcando «✅ Ya resuelto» las incidencias ya cerradas, avisa si el modo `off` bloquea la próxima ducha y avisa una vez si el demonio no responde.
   - **Tradeando** (`tradeando_watch`, cada 5 min, sin LLM): en horario de sesión, avisa una vez si `tradeando_status` marca `health.alert` dos revisiones seguidas, y otra vez cuando se recupera.
   - **Vencimientos** (`due_dates`, cada hora, sin LLM): lee `VENCIMIENTOS.md` del vault y avisa con antelación, con el botón `due_done`.
@@ -233,6 +233,7 @@ alfred.db                # Base de datos en uso (gitignored)
   - **Cuotas de la SM1** (`sm1_odds_watch`, despierta cada 5 min, sin LLM): desde 18 h antes del primer partido de la jornada (calendario de la RFEVB) consulta en OddsPapi, cada hora y en las últimas 6 h cada 15 min, si Winamax y 1xBet tienen ya la cuota de ganador, y avisa una vez por casa y jornada (ADR-021).
   - **Duchas tras un entreno** (`termo_showers`, 07:45 y 11:45, sin LLM): si hoy hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, omite en el termo con `termo_ducha` todas las duchas del día menos la de la mañana, una vez al día (ADR-020).
   - **Consentimientos de Folio** (`folio_consents`, 09:30, sin LLM): con `ledger_consents` (reconecta Folio si hace falta) apunta en Google Calendar un evento de día completo para renovar cada consentimiento `active` con caducidad, `FOLIO_CONSENT_LEAD_DAYS` (7) días antes, idempotente por su marcador y sin borrar nunca; avisa por Telegram al entrar en ese plazo y, solo por Telegram y una vez, si pasa a `needs_reauth`/`expired` (ADR-028).
+  - **Extractos mensuales de ING** (`ing_manual_extracts`, cada día a las `FOLIO_ING_MONTHLY_REMINDER_HOUR` (18:00), sin LLM): deja agendado en Google Calendar un evento de 30 minutos el próximo primer domingo de mes a esa hora (idempotente por el marcador `folio-ing-monthly:YYYY-MM` en línea completa, adopta el existente y nunca borra) y, el primer domingo de cada mes, avisa una vez por Telegram con el checklist de las 3 cuentas de ING fuera de PSD2 (Cuenta Naranja, Plan de Pensiones y Préstamo Personal) y el comando `tools/convert-bank-extracts.py` de Folio (ADR-029).
 - El precio de la luz y el horario del termo no van en el briefing: solo se dan si el usuario los pide.
 
 ---

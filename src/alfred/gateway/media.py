@@ -253,7 +253,7 @@ async def _save_extract(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
     await message.reply_text(
         f"📥 Guardado en <code>{escape_html(store.extracts_dir)}/{escape_html(saved.name)}</code>.\n"
-        "Cuando hayas enviado todos, pulsa el botón para importarlos con IBKR y los bancos.",
+        "Alfred no los importa: cárgalos en Folio y pulsa el botón para ver el patrimonio.",
         parse_mode=ParseMode.HTML,
         reply_markup=keyboard,
     )

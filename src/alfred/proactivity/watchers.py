@@ -1,4 +1,4 @@
-"""Los ocho vigilantes periódicos de Alfred y su lógica pura de estado a avisos (ADR-027).
+"""Los nueve vigilantes periódicos de Alfred y su lógica pura de estado a avisos (ADR-027).
 
 Cada vigilante se compone de:
 1. Funciones puras (`evaluate_*` / `build_*`) que transforman estado + lectura en `WatchOutcome`,
@@ -20,6 +20,7 @@ import httpx
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from alfred.finance.ibkr_report import folio_provider_label
 from alfred.gateway.formatting import escape_html
 from alfred.proactivity.briefing_data import parse_unread_emails, serialize_emails_for_llm
 from alfred.proactivity.due_dates import (
@@ -118,12 +119,20 @@ FOLIO_CALENDAR_TOOLS: FrozenSet[str] = frozenset(
 FOLIO_MARKER_PREFIX = "folio-consent"
 # Identificador de proveedor admitido: evita inyectar saltos de línea o «:» en el marcador
 FOLIO_PROVIDER_PATTERN = re.compile(r"[a-z0-9_-]{1,32}")
-FOLIO_PROVIDER_LABELS: Dict[str, str] = {
-    "ing": "ING",
-    "kutxabank": "Kutxabank",
-    "trade_republic": "Trade Republic",
-    "ibkr": "IBKR",
-}
+
+ING_MONTHLY_STATE_KEY = "folio_ing_monthly_reminders"
+ING_MONTHLY_MARKER_PREFIX = "folio-ing-monthly:"
+ING_MONTHLY_EVENT_SUMMARY = "🏦 Cargar extractos mensuales de ING (Folio)"
+ING_MONTHLY_EVENT_MINUTES = 30
+# Meses de eventos que se recuerdan en kv_state: el resto se poda para que no crezca
+ING_MONTHLY_KEEP_MONTHS = 12
+ING_CALENDAR_TOOLS: FrozenSet[str] = frozenset({"gcal_list_events", "gcal_create_event"})
+# Cuentas de ING que no ofrece PSD2: (nombre, --kind de tools/convert-bank-extracts.py)
+ING_MANUAL_ACCOUNTS: Tuple[Tuple[str, str], ...] = (
+    ("Cuenta Naranja", "savings"),
+    ("Plan de Pensiones", "pension"),
+    ("Préstamo Personal", "loan"),
+)
 
 
 # ----------------------------------------------------------------------
@@ -645,11 +654,6 @@ class FolioConsentPlan:
     alerts: Tuple[WatchAlert, ...] = ()
 
 
-def folio_provider_label(provider: str) -> str:
-    """Nombre legible del proveedor de Folio (`trade_republic` → «Trade Republic»)."""
-    return FOLIO_PROVIDER_LABELS.get(provider, provider.replace("_", " ").title())
-
-
 def folio_consent_marker(provider: str, valid_until: str) -> str:
     """Marcador idempotente que se guarda en la descripción del evento de renovación."""
     return f"{FOLIO_MARKER_PREFIX}:{provider}:{valid_until}"
@@ -661,10 +665,11 @@ def _parse_valid_until(raw: Any, tz: Optional[ZoneInfo]) -> Optional[date]:
         return None
     try:
         moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
+        if moment.tzinfo is not None and tz is not None:
+            # 9999-12-31T23:30Z en Europe/Madrid cae en el año 10000: irrepresentable
+            moment = moment.astimezone(tz)
+    except (ValueError, OverflowError):
         return None
-    if moment.tzinfo is not None and tz is not None:
-        moment = moment.astimezone(tz)
     return moment.date()
 
 
@@ -890,7 +895,200 @@ async def _check_folio_consents(
 
 
 # ----------------------------------------------------------------------
-# Registro declarativo de los ocho vigilantes
+# 9. Extractos mensuales de ING fuera de PSD2 (ADR-029)
+# ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class IngCalendarAction:
+    """Evento de 30 minutos que el adaptador debe adoptar (por marcador) o crear en el calendario."""
+
+    month: str
+    start_time: str
+    end_time: str
+    title: str
+    marker: str
+    description: str
+
+
+@dataclass(frozen=True)
+class IngMonthlyPlan:
+    """Decisión pura del vigilante: estado base, evento a asegurar y aviso de Telegram."""
+
+    state: Dict[str, Any]
+    action: Optional[IngCalendarAction] = None
+    alerts: Tuple[WatchAlert, ...] = ()
+
+
+def first_sunday_of_month(year: int, month: int) -> date:
+    """Primer domingo del mes: el único día 1..7 con `weekday() == 6`."""
+    first = date(year, month, 1)
+    return first + timedelta(days=(6 - first.weekday()) % 7)
+
+
+def _next_month_first_sunday(day: date) -> date:
+    year, month = (day.year + 1, 1) if day.month == 12 else (day.year, day.month + 1)
+    return first_sunday_of_month(year, month)
+
+
+def target_ing_sunday(today: date) -> date:
+    """Primer domingo de este mes si aún no ha pasado (hoy incluido); si no, el del mes siguiente."""
+    current = first_sunday_of_month(today.year, today.month)
+    return current if today <= current else _next_month_first_sunday(today)
+
+
+def ing_monthly_marker(month: str) -> str:
+    """Marcador idempotente (`folio-ing-monthly:YYYY-MM`) de la descripción del evento."""
+    return f"{ING_MONTHLY_MARKER_PREFIX}{month}"
+
+
+def _ing_checklist() -> str:
+    return "\n".join(
+        f"☐ {name}: python3 tools/convert-bank-extracts.py ing-pdf <pdf> --kind {kind}"
+        for name, kind in ING_MANUAL_ACCOUNTS
+    )
+
+
+def _ing_event_action(
+    sunday: date, reminder_hour: int, tz: Optional[ZoneInfo]
+) -> IngCalendarAction:
+    start = datetime.combine(sunday, datetime.min.time(), tzinfo=tz).replace(hour=reminder_hour)
+    end = start + timedelta(minutes=ING_MONTHLY_EVENT_MINUTES)
+    month = f"{sunday:%Y-%m}"
+    marker = ing_monthly_marker(month)
+    description = (
+        "Descarga de ING los extractos del mes de las cuentas que no van por PSD2, guárdalos en "
+        "Extractos/ y conviértelos con Folio antes de importarlos:\n"
+        f"{_ing_checklist()}\nRecordatorio automático de Alfred.\n{marker}"
+    )
+    return IngCalendarAction(
+        month=month,
+        start_time=start.isoformat(),
+        end_time=end.isoformat(),
+        title=ING_MONTHLY_EVENT_SUMMARY,
+        marker=marker,
+        description=description,
+    )
+
+
+def _ing_notified_commit(month: str) -> Callable[[Mapping[str, str]], Mapping[str, str]]:
+    def _apply(current_state: Mapping[str, str]) -> Mapping[str, str]:
+        data = load_json_dict(current_state.get(ING_MONTHLY_STATE_KEY))
+        data["last_notified_month"] = month
+        return {ING_MONTHLY_STATE_KEY: dump_json(data, sort_keys=True)}
+
+    return _apply
+
+
+def evaluate_ing_monthly_extracts(
+    state: Mapping[str, Any],
+    today: date,
+    reminder_hour: int,
+    tz: Optional[ZoneInfo] = None,
+) -> IngMonthlyPlan:
+    """Decide el evento del próximo primer domingo y el aviso mensual (sin E/S).
+
+    - Calendario: asegura el primer domingo de este mes si aún no ha llegado; desde ese mismo
+      domingo, el del mes siguiente. Nunca crea un evento en el pasado ni lo borra.
+    - Telegram: el primer domingo del mes, un único aviso con el checklist de las 3 cuentas.
+    """
+    raw_events = state.get("events")
+    events = {
+        str(k): str(v)
+        for k, v in (raw_events.items() if isinstance(raw_events, Mapping) else ())
+        if v
+    }
+    events = dict(sorted(events.items())[-ING_MONTHLY_KEEP_MONTHS:])
+    base: Dict[str, Any] = {"events": events}
+    last_notified = state.get("last_notified_month")
+    if isinstance(last_notified, str) and last_notified:
+        base["last_notified_month"] = last_notified
+
+    sunday = target_ing_sunday(today)
+    if sunday == today:
+        sunday = _next_month_first_sunday(today)
+    action = None if f"{sunday:%Y-%m}" in events else _ing_event_action(sunday, reminder_hour, tz)
+
+    alerts: List[WatchAlert] = []
+    month = f"{today:%Y-%m}"
+    if today == first_sunday_of_month(today.year, today.month) and last_notified != month:
+        lines = "\n".join(f"☐ <b>{escape_html(name)}</b>" for name, _ in ING_MANUAL_ACCOUNTS)
+        text = (
+            "🏦 <b>Extractos mensuales de ING</b>\n"
+            "Toca cargar en Folio las cuentas de ING que no van por PSD2:\n"
+            f"{lines}\n"
+            "Descarga los PDF de ING, guárdalos en <code>Extractos/</code> y conviértelos con "
+            "<code>python3 tools/convert-bank-extracts.py ing-pdf &lt;pdf&gt; --kind "
+            "savings|pension|loan</code> antes de importarlos en Folio."
+        )
+        alerts.append(WatchAlert(text=text, on_sent=_ing_notified_commit(month)))
+
+    return IngMonthlyPlan(state=base, action=action, alerts=tuple(alerts))
+
+
+async def _ensure_ing_event(mcp: Any, action: IngCalendarAction, today: date) -> str:
+    """Adopta el evento con el marcador exacto o lo crea; devuelve su id ("" si no hay)."""
+    days_ahead = max(0, (date.fromisoformat(action.start_time[:10]) - today).days) + 1
+    listing = await mcp.call_json(
+        "gcal_list_events",
+        {
+            "days_ahead": days_ahead,
+            "days_behind": 0,
+            "query": ING_MONTHLY_MARKER_PREFIX.rstrip(":"),
+        },
+    )
+    for event in listing.get("events") or []:
+        if not isinstance(event, Mapping):
+            continue
+        # Solo como línea completa: un marcador incrustado en otro texto no se adopta
+        lines = str(event.get("description") or "").splitlines()
+        if action.marker in (line.strip() for line in lines):
+            return str(event.get("id") or "")
+    created = await mcp.call_json(
+        "gcal_create_event",
+        {
+            "summary": action.title,
+            "start_time": action.start_time,
+            "end_time": action.end_time,
+            "description": action.description,
+        },
+    )
+    return _created_event_id(created)
+
+
+async def _check_ing_monthly_extracts(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    settings = ctx.settings
+    if not settings.folio_ing_monthly_reminder_enabled:
+        return WatchOutcome()
+    today = now.astimezone(ctx.tz).date()
+    plan = evaluate_ing_monthly_extracts(
+        load_json_dict(state.get(ING_MONTHLY_STATE_KEY)),
+        today,
+        settings.folio_ing_monthly_reminder_hour,
+        ctx.tz,
+    )
+    if plan.action is not None and ctx.mcp_manager is not None:
+        try:
+            event_id = await _ensure_ing_event(ctx.mcp_manager, plan.action, today)
+        except Exception as err:
+            # Sin guardar nada: se reintenta en la próxima revisión
+            logger.warning(
+                "Extractos de ING: no se pudo apuntar el recordatorio (%s).", type(err).__name__
+            )
+        else:
+            if event_id:
+                plan.state["events"][plan.action.month] = event_id
+                logger.info("Extractos de ING: recordatorio mensual apuntado en el calendario.")
+    return WatchOutcome(
+        state_updates={ING_MONTHLY_STATE_KEY: dump_json(plan.state, sort_keys=True)},
+        alerts=plan.alerts,
+    )
+
+
+# ----------------------------------------------------------------------
+# Registro declarativo de los nueve vigilantes
 # ----------------------------------------------------------------------
 
 HEARTBEAT_WATCHER = Watcher(
@@ -1010,6 +1208,22 @@ FOLIO_CONSENTS_WATCHER = Watcher(
     respects_quiet_hours=True,
 )
 
+ING_MANUAL_EXTRACTS_WATCHER = Watcher(
+    id="ing_manual_extracts",
+    name="Extractos mensuales de ING",
+    state_keys=(ING_MONTHLY_STATE_KEY,),
+    trigger=lambda s, tz: (
+        CronTrigger(hour=s.folio_ing_monthly_reminder_hour, minute=0, timezone=tz)
+        if s.folio_ing_monthly_reminder_enabled
+        else None
+    ),
+    check=_check_ing_monthly_extracts,
+    # Nunca borra eventos: solo lista (para adoptar por marcador) y crea
+    required_mcp_tools=ING_CALENDAR_TOOLS,
+    run_while_sleeping=True,
+    respects_quiet_hours=True,
+)
+
 WATCHERS: Tuple[Watcher, ...] = (
     HEARTBEAT_WATCHER,
     TERMO_WATCHER,
@@ -1019,4 +1233,5 @@ WATCHERS: Tuple[Watcher, ...] = (
     PC_WATCHER,
     SM1_ODDS_WATCHER,
     FOLIO_CONSENTS_WATCHER,
+    ING_MANUAL_EXTRACTS_WATCHER,
 )

@@ -1,75 +1,127 @@
-"""Sincronizaciones financieras que Alfred lanza sin LLM (herramientas 🟢 de segundo-cerebro).
+"""Resumen de patrimonio que Alfred lee de Folio sin LLM (botón «📊 Actualizar patrimonio»).
 
-Las respuestas de las herramientas no se registran en el log: llevan saldos y posiciones.
+Folio (ADR-028/029) es la única fuente financiera: Alfred no sincroniza ni importa nada, solo lee
+sus vistas con las herramientas `ledger_*` de solo lectura. Las respuestas no se registran en el
+log: llevan saldos.
 """
 
 import logging
+from datetime import datetime
 from html import escape
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional
 
-from alfred.finance.ibkr_report import format_money
+from alfred.finance.ibkr_report import (
+    as_float,
+    folio_provider_label,
+    format_day,
+    format_money,
+    net_worth_days,
+)
 
 logger = logging.getLogger("alfred.finance.update")
 
+FOLIO_SERVER = "folio"
+FOLIO_UNAVAILABLE = (
+    "💶 <b>Patrimonio</b>\n⚠️ No he podido consultar Folio. Comprueba que su servicio está en "
+    "marcha y vuelve a intentarlo."
+)
 
-def _ok(data: Dict[str, Any]) -> bool:
-    return str(data.get("status", "")).upper() == "SUCCESS"
+
+async def folio_json(
+    mcp_manager: Any, tool: str, arguments: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """Llama a una herramienta de Folio; si arrancó después que Alfred, reconecta antes."""
+    if not mcp_manager.has_tool(tool):
+        await mcp_manager.connect_server(FOLIO_SERVER)
+    return await mcp_manager.call_json(tool, arguments)
 
 
-async def _call(mcp_manager: Any, tool: str) -> Dict[str, Any]:
+async def _optional(mcp_manager: Any, tool: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
     try:
-        data = await mcp_manager.call_json(tool)
+        return await folio_json(mcp_manager, tool, arguments)
     except Exception as err:
-        data = {"status": "ERROR", "error": str(err)[:300]}
-    logger.info("Sincronización financiera '%s': %s", tool, "ok" if _ok(data) else "fallo")
-    return data
+        logger.info("Patrimonio: '%s' de Folio no respondió (%s).", tool, type(err).__name__)
+        return {}
 
 
-async def sync_ibkr(mcp_manager: Any) -> Optional[str]:
-    """Descarga el extracto Flex de IBKR. Devuelve el error, o None si fue bien."""
-    data = await _call(mcp_manager, "broker_sync")
-    return (
-        None if _ok(data) else str(data.get("error") or data.get("message") or "error desconocido")
-    )
+def _consent_lines(report: Mapping[str, Any]) -> List[str]:
+    lines = []
+    for item in report.get("consents") or []:
+        if not isinstance(item, Mapping) or not item.get("provider"):
+            continue
+        label = escape(folio_provider_label(str(item["provider"])))
+        status = str(item.get("status") or "").lower()
+        if status == "active":
+            days = item.get("daysRemaining")
+            detail = (
+                f"activo, caduca en {int(as_float(days))} días" if days is not None else "activo"
+            )
+            icon = "✅"
+        else:
+            detail = "caducado" if status == "expired" else "necesita reautorización"
+            icon = "⚠️"
+        synced = _short_moment(item.get("lastSyncedAt"))
+        lines.append(
+            f"{icon} {label}: {detail}" + (f" · última sincronización {synced}" if synced else "")
+        )
+    return lines
+
+
+def _short_moment(raw: Any) -> str:
+    """Instante ISO de Folio → `DD/MM/YYYY`; vacío si falta o no es válido."""
+    if not raw or not isinstance(raw, str):
+        return ""
+    try:
+        return f"{datetime.fromisoformat(raw.replace('Z', '+00:00')):%d/%m/%Y}"
+    except ValueError:
+        return ""
 
 
 async def update_wealth(mcp_manager: Any) -> str:
-    """Importa los extractos del vault, IBKR y los bancos, y resume el patrimonio (HTML)."""
-    steps: List[Tuple[str, Dict[str, Any]]] = [
-        ("Extractos del vault", await _call(mcp_manager, "finance_sync")),
-        ("Interactive Brokers", await _call(mcp_manager, "broker_sync")),
-        ("Bancos (Open Banking)", await _call(mcp_manager, "openbanking_sync")),
-    ]
-    lines = ["💶 <b>Patrimonio actualizado</b>"]
-    for label, data in steps:
-        if not _ok(data):
-            lines.append(
-                f"⚠️ {label}: {escape(str(data.get('error') or 'error desconocido')[:160])}"
-            )
-            continue
-        detail = ""
-        results = data.get("import_results")
-        if isinstance(results, list):
-            imported = sum(1 for r in results if str(r.get("status")).upper() == "SUCCESS")
-            detail = (
-                f" ({imported} importados, {len(results) - imported} ya estaban o se omitieron)"
-            )
-        lines.append(f"✅ {label}{detail}")
+    """Resume desde Folio el patrimonio neto, su desglose por proveedor y el estado de los datos."""
+    try:
+        report = await folio_json(mcp_manager, "ledger_net_worth")
+        days = net_worth_days(report)
+        latest = days[0]
+        net_worth = float(latest["netWorthEur"])
+    except Exception as err:
+        logger.warning("Patrimonio: no se pudo consultar Folio (%s).", type(err).__name__)
+        return FOLIO_UNAVAILABLE
 
-    summary = await _call(mcp_manager, "finance_get_summary")
-    if "net_worth" not in summary:
-        lines.append("\n⚠️ No se pudo calcular el resumen de patrimonio.")
-        return "\n".join(lines)
-    lines.append(
-        f"\nPatrimonio neto: <b>{format_money(float(summary['net_worth']), 'EUR')}</b>"
-        f"\nActivos {format_money(float(summary.get('total_gross_assets', 0)), 'EUR')}"
-        f" · Deudas {format_money(float(summary.get('total_liabilities', 0)), 'EUR')}"
+    currency = str(report.get("baseCurrency") or "EUR")
+    lines = [
+        f"💶 <b>Patrimonio</b> · Folio, al {format_day(latest.get('date'))}",
+        f"\nPatrimonio neto: <b>{format_money(net_worth, currency)}</b>"
+        f"\nActivos {format_money(as_float(latest.get('assetsEur')), currency)}"
+        f" · Deudas {format_money(as_float(latest.get('liabilitiesEur')), currency)}",
+    ]
+    providers = sorted(
+        (r for r in latest.get("byProvider") or [] if isinstance(r, Mapping) and r.get("provider")),
+        key=lambda r: as_float(r.get("assetsEur")),
+        reverse=True,
     )
-    platforms = sorted(
-        summary.get("platforms") or [], key=lambda p: p.get("total_assets", 0), reverse=True
-    )
-    for platform in platforms:
-        if platform.get("total_assets"):
-            name = escape(str(platform.get("display_name") or platform.get("code")))
-            lines.append(f"• {name}: {format_money(float(platform['total_assets']), 'EUR')}")
+    for row in providers:
+        assets, debt = as_float(row.get("assetsEur")), as_float(row.get("liabilitiesEur"))
+        if not assets and not debt:
+            continue
+        line = (
+            f"• {escape(folio_provider_label(str(row['provider'])))}: "
+            f"{format_money(as_float(row.get('netWorthEur')), currency)}"
+        )
+        if debt:
+            line += (
+                f" (activos {format_money(assets, currency)}, deuda {format_money(debt, currency)})"
+            )
+        lines.append(line)
+
+    consents = _consent_lines(await _optional(mcp_manager, "ledger_consents", {}))
+    if consents:
+        lines.append("\n🔐 <b>Consentimientos bancarios</b>")
+        lines += consents
+    imports = (await _optional(mcp_manager, "ledger_import_status", {"limit": 1})).get("imports")
+    if isinstance(imports, list) and imports and isinstance(imports[0], Mapping):
+        last = imports[0]
+        when = _short_moment(last.get("importedAt"))
+        source = escape(str(last.get("source") or "?"))
+        lines.append(f"\n📥 Última importación: {source}" + (f" el {when}" if when else ""))
     return "\n".join(lines)

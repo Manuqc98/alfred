@@ -193,7 +193,7 @@ class Settings(BaseSettings):
     )
     finance_extracts_dir: str = Field(
         default="99_Attachments/Finanzas/Extractos",
-        description="Carpeta del vault con los extractos financieros (la de finance_sync y broker_sync)",
+        description="Carpeta del vault donde se guardan los extractos que llegan con #extracto",
     )
     read_later_note: str = Field(
         default="03_Resources/Leer_despues.md",
@@ -274,6 +274,20 @@ class Settings(BaseSettings):
             "Días de antelación del recordatorio de renovación de consentimientos bancarios de "
             "Folio; 0 = vigilante desactivado"
         ),
+    )
+    # Recordatorio mensual de los extractos de ING que no ofrece PSD2 (ADR-029)
+    folio_ing_monthly_reminder_enabled: bool = Field(
+        default=True,
+        description=(
+            "Recordatorio mensual (primer domingo) para cargar en Folio los extractos de ING "
+            "fuera de PSD2: Cuenta Naranja, Plan de Pensiones y Préstamo Personal"
+        ),
+    )
+    folio_ing_monthly_reminder_hour: int = Field(
+        default=18,
+        ge=12,
+        le=22,
+        description="Hora de la tarde (domingo) para el recordatorio mensual de extractos ING no-PSD2",
     )
     weather_latitude: Optional[float] = Field(
         default=None,

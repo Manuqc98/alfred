@@ -45,8 +45,6 @@ DEEP_GATHER_TOOLS: FrozenSet[str] = frozenset(
         "gmail_list_unread",
         "gmail_search",
         "gmail_read_thread",
-        "finance_get_summary",
-        "finance_list_positions",
         "ledger_import_status",
         "ledger_balances",
         "ledger_positions",

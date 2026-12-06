@@ -37,8 +37,7 @@ El agente las invoca de forma autónoma:
 - **Obsidian / Vault (lectura):** `vault_status_and_index`, `vault_search`, `vault_read_note` y las lecturas de `mcp-obsidian` (`obsidian_get_file_contents`, `obsidian_batch_get_file_contents`, `obsidian_list_files_in_vault`, `obsidian_list_files_in_dir`, `obsidian_simple_search`, `obsidian_complex_search`, `obsidian_search_by_tag`, `obsidian_get_frontmatter`, `obsidian_get_periodic_note`, `obsidian_get_recent_periodic_notes`, `obsidian_get_recent_changes`, `obsidian_get_active_note`, `obsidian_list_commands`).
 - **Gimnasio (Hevy):** `hevy_query_sql` (`mode=ro`), `hevy_exercise_progression`, `hevy_get_folders`, `hevy_list_routines`, `hevy_search_exercises`, `hevy_check_new_workouts`, `hevy_sync`, `hevy_sync_csv`, `hevy_sync_incremental`, `hevy_regenerate_dashboards`, `hevy_create_folder`, `hevy_create_routine`, `hevy_update_routine`.
 - **Agenda y Tareas:** `gcal_status`, `gcal_list_events`, `gcal_create_event`, `gcal_update_event`, `gtasks_list_tasks`, `gtasks_create_task`, `gtasks_update_task`.
-- **Finanzas y sincronizaciones:** `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync`.
-- **Folio (MCP HTTP de solo lectura, ADR-028):** `ledger_import_status`, `ledger_balances`, `ledger_positions`, `ledger_net_worth`, `ledger_consents`, `ledger_spending`. Devuelven agregados; `ledger_transactions` (movimientos uno a uno) no se lista, así que nunca es `auto` ni entra en tareas de fondo.
+- **Folio (MCP HTTP de solo lectura, ADR-028/029), única fuente financiera:** `ledger_import_status`, `ledger_balances`, `ledger_positions`, `ledger_net_worth`, `ledger_consents`, `ledger_spending`. Devuelven agregados; `ledger_transactions` (movimientos uno a uno) está en `deny`, así que nunca es `auto` ni entra en tareas de fondo.
 - **Lectura y Cine:** `books_search`, `books_get_summary`, `books_sync`, `letterboxd_search`, `letterboxd_get_summary`, `letterboxd_sync`.
 - **Web:** `web_search`, `web_browse`.
 - **Termo y lavadora (`wiz-termo-pvpc`):** `termo_plan`, `termo_estado`, `pvpc_precios`, `lavadora_mejor_inicio`, `lavadora_reservar`, `lavadora_cancelar`. Consultan el demonio local o guardan reservas de la lavadora; ninguna enciende ni apaga nada.
@@ -70,6 +69,7 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 - `obsidian_execute_command` (comandos arbitrarios en Obsidian).
 - `hevy_delete_account`.
 - `broker_live_login`, `broker_configure` (credenciales y 2FA fuera de prompts).
+- `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync` (ADR-029): la extracción y la sincronización financieras son de Folio; Alfred no puede invocarlas ni desde el LLM ni desde su código (`MCPManager.call_tool` rechaza cualquier `deny`).
 
 ### Caducidad de las confirmaciones y deshacer memoria
 - Las acciones pendientes viven en memoria (`ActionRegistry`) 10 minutos; las instantáneas de deshacer memoria (`MemoryUndoRegistry`), 30 minutos (y se consumen al primer toque).
@@ -106,10 +106,11 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
   - Al rehacer una semana borra solo su carpeta «Semana …» y los eventos que él mismo creó (ids en `kv_state`).
   - `gym_plan_week`, la herramienta con la que la conversación lo lanza, está en `BACKGROUND_EXCLUDED_TOOLS`: ninguna tarea de fondo puede pedirlo.
   - La nota del plan es la única escritura nueva en el vault sin confirmación: `VaultWriter.append_plan_note`, append-only y solo `Planificacion_Semana_…` en `GYM_PLAN_DIR`.
-- Finanzas sin LLM (`finance/update.py`), con solo herramientas 🟢:
-  - El informe de IBKR de los viernes llama a `broker_sync`.
-  - El botón «📊 Actualizar patrimonio» llama a `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary`.
-  - Sus respuestas, con saldos y posiciones, no se registran en el log: solo «ok» o «fallo».
+- Finanzas sin LLM (`finance/`), solo lectura de Folio (ADR-029):
+  - El informe de IBKR de los viernes lee `ledger_positions` y `ledger_net_worth`.
+  - El botón «📊 Actualizar patrimonio» lee `ledger_net_worth`, `ledger_consents` y `ledger_import_status`.
+  - Sus respuestas, con saldos y posiciones, no se registran en el log: solo el tipo de error. Si Folio no responde, el mensaje de Telegram es fijo, sin detalles del error.
+  - Los textos que vienen de Folio (símbolos, nombres, fuentes) se escapan antes de ir en HTML.
 - Vencimientos y vigilante del PC, sin LLM ni herramientas:
   - Los vencimientos solo leen `VENCIMIENTOS.md` del vault. El log registra cuántos avisos se envían y cuántas líneas no se entienden, nunca sus títulos.
   - El vigilante del PC solo mira estado local: `systemctl list-units` con argumentos fijos y sin shell, fechas de modificación de ficheros, espacio en disco y batería. Nunca lee el contenido de los ficheros. Qué vigila se declara en `config/pc_watch.yaml`.
@@ -125,6 +126,10 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
   - Solo toca eventos con su marcador `folio-consent:<proveedor>:<caducidad>` en la descripción; adopta el que ya exista en vez de duplicarlo.
   - `needs_reauth`/`expired` solo generan un aviso por Telegram, sin evento.
   - El log solo guarda el tipo de error y mensajes fijos, nunca proveedores, fechas ni el token.
+- Extractos mensuales de ING (`ing_manual_extracts`, ADR-029), sin LLM:
+  - No lee Folio ni ningún dato financiero: solo calcula fechas. Escribe en Google Calendar con `gcal_list_events` y `gcal_create_event` (🟢); nunca mueve ni borra eventos.
+  - Solo adopta eventos cuyo marcador `folio-ing-monthly:YYYY-MM` sea una línea completa de la descripción.
+  - El checklist no lleva números de cuenta, IBAN ni importes.
 - Duchas tras un entreno (ADR-020): el código, no el LLM, llama a `termo_ducha(omitir=true)` aunque sea 🟡 `confirm`, porque el usuario lo pidió como automatismo.
   - Solo omite duchas de hoy, nunca la primera, cuando hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, y solo una vez al día. Nunca enciende el termo ni toca su modo.
   - Riesgo aceptado: una invitación de calendario de otra persona con esa palabra en el título quitaría la ducha de la noche. El briefing lo dice y el usuario la recupera con una frase.
