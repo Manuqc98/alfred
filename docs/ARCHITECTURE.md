@@ -8,7 +8,7 @@ Este documento describe la arquitectura de Alfred tal y como está implementada:
 
 1. **Desacoplamiento Canales-Lógica:** El bot de Telegram es la interfaz de I/O. El orquestador (`AgentOrchestrator`) no depende de Telegram y opera sobre tipos neutros.
 2. **Capa LLM Agnóstica del Proveedor:** El núcleo trabaja con `Message`, `ToolSpec`, `ToolCall` y `LLMResponse`. Los modelos se conectan mediante adaptadores (`LLMProvider`); hoy solo existe `GeminiProvider`.
-3. **MCP-First + herramientas internas:** Las integraciones externas (Hevy, Google Calendar/Tasks, finanzas, vault, web) llegan por MCP vía `stdio`. Lo que depende del propio Alfred (recordatorios, memoria, búsqueda en conversaciones, captura en el vault) son **herramientas internas** registradas en `LocalToolRegistry` y expuestas al LLM igual que las MCP.
+3. **MCP-First + herramientas internas:** Las integraciones externas (Hevy, Google Calendar/Tasks, finanzas, vault, web) llegan por MCP vía `stdio` (Folio, por Streamable HTTP local con token Bearer, ADR-028). Lo que depende del propio Alfred (recordatorios, memoria, búsqueda en conversaciones, captura en el vault) son **herramientas internas** registradas en `LocalToolRegistry` y expuestas al LLM igual que las MCP.
 4. **Permission Gate en código:** Cada llamada a herramienta pasa por `PermissionGate` antes de ejecutarse; el LLM no decide si algo requiere confirmación.
 5. **Proactivo pero acotado:** Las tareas de fondo (briefings, heartbeat, recordatorios con prompt) se ejecutan sin historial y **solo con herramientas `auto`**; su resultado se añade a la conversación principal para poder responderlo.
 6. **Seguridad Zero-Trust y Long Polling:** Solo se atiende a `TELEGRAM_ALLOWED_USER_ID`, y Telegram va por long polling, sin puertos entrantes. La única excepción es el receptor de salud (ADR-019): HTTPS en la red local, con token y con el certificado fijado en la app del móvil.
@@ -136,9 +136,9 @@ graph TD
 - Ver [`SECURITY.md`](SECURITY.md).
 
 ### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
-- `ProactivityEngine` (`engine.py`, sobre APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y recorre la tabla declarativa `WATCHERS` para programar los siete vigilantes. Centraliza en `_deliver` y `run_watcher` el prólogo, la carga segura de `kv_state`, el envío a Telegram y la regla «guardar estado y registrar en historial solo tras entregar» (ADR-027).
+- `ProactivityEngine` (`engine.py`, sobre APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y recorre la tabla declarativa `WATCHERS` para programar los ocho vigilantes. Centraliza en `_deliver` y `run_watcher` el prólogo, la carga segura de `kv_state`, el envío a Telegram y la regla «guardar estado y registrar en historial solo tras entregar» (ADR-027).
 - `watch.py`: contrato común de vigilantes (`Watcher`, `WatchContext`, `WatchOutcome`, `WatchAlert`) y deserialización tolerante a corrupción en `kv_state`.
-- `watchers.py`: evaluadores puros (`evaluate_*` / `build_sm1_outcome`) y los siete adaptadores (`heartbeat`, `termo_watch`, `termo_showers`, `tradeando_watch`, `due_dates`, `pc_watch`, `sm1_odds_watch`).
+- `watchers.py`: evaluadores puros (`evaluate_*` / `build_sm1_outcome`) y los ocho adaptadores (`heartbeat`, `termo_watch`, `termo_showers`, `tradeando_watch`, `due_dates`, `pc_watch`, `sm1_odds_watch`, `folio_consents`).
 - `briefing_data.py`: previsión de Open-Meteo y construcción determinista de los bloques factuales del Morning Briefing y la Revisión Semanal, más parseo/validación de correos y JSON (ADR-024).
 - `heartbeat.py`: deduplicación de correos por identificador en `kv_state` (`heartbeat_seen_email_ids`) y evaluación pura de alertas JSON del heartbeat (ADR-024).
 - `hevy_week.py`: carpetas/rutinas «Semana …», consultas SQL, y renderizado determinista de entrenos realizados y nuevos récords de 1RM (ADR-024).

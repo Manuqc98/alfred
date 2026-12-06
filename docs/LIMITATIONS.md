@@ -59,6 +59,14 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
   2. Se los reenvías a Alfred con `#extracto`.
   3. Pulsas «📊 Actualizar patrimonio».
 
+- **Folio (`ledger_*`, ADR-028):**
+  - Cubre de momento ING, Kutxabank, IBKR y Trade Republic, no todo el patrimonio: el total consolidado sigue saliendo de `finance_get_summary` y las dos fuentes no se suman.
+  - Sus datos son tan recientes como la última sincronización de Folio (`ledger_import_status` lo dice).
+  - Si Folio no estaba en marcha cuando arrancó Alfred, las `ledger_*` no aparecen en la conversación hasta reiniciar Alfred; el vigilante de consentimientos sí reconecta solo a las 09:30.
+  - Si falta `~/.config/folio/token`, Folio se omite al arrancar (aviso en el log).
+  - El vigilante de consentimientos no borra eventos: si renuevas antes de tiempo, el evento se mueve a la nueva fecha; si caduca y Folio lo marca `expired`, solo avisa por Telegram y el evento antiguo queda en el calendario. Un evento movido o duplicado a mano no se detecta salvo por su marcador.
+  - Una conexión HTTP abierta en caliente desde el vigilante se cierra al apagar Alfred desde otra tarea; anyio puede dejar un aviso en el log (`debug`) al cerrar, sin efecto en los datos.
+
 ### E. Vencimientos, vigilante del PC y «Casa y día»
 - El vigilante del PC y los vencimientos solo funcionan con Alfred y el portátil en marcha: no pueden avisar de su propia caída ni de lo que pase con el portátil apagado. Al volver, los vencimientos avisan solo del umbral más cercano que se haya cruzado.
 - En horario de silencio no avisan de nada: lo pendiente llega al terminar.

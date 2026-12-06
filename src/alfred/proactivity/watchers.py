@@ -1,4 +1,4 @@
-"""Los siete vigilantes periódicos de Alfred y su lógica pura de estado a avisos (ADR-027).
+"""Los ocho vigilantes periódicos de Alfred y su lógica pura de estado a avisos (ADR-027).
 
 Cada vigilante se compone de:
 1. Funciones puras (`evaluate_*` / `build_*`) que transforman estado + lectura en `WatchOutcome`,
@@ -10,8 +10,10 @@ Cada vigilante se compone de:
 import asyncio
 import json
 import logging
+import re
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Literal, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -104,6 +106,24 @@ PC_WATCH_STATE_KEY = "pc_watch_state"
 
 SM1_ODDS_STATE_KEY = "sm1_odds_watch"
 SM1_ODDS_DEADLINE_SECONDS = 120
+
+FOLIO_SERVER = "folio"
+FOLIO_CONSENTS_TOOL = "ledger_consents"
+FOLIO_CONSENTS_STATE_KEY = "folio_consent_reminders"
+FOLIO_CONSENTS_HOUR = 9
+FOLIO_CONSENTS_MINUTE = 30
+FOLIO_CALENDAR_TOOLS: FrozenSet[str] = frozenset(
+    {"gcal_list_events", "gcal_create_event", "gcal_update_event"}
+)
+FOLIO_MARKER_PREFIX = "folio-consent"
+# Identificador de proveedor admitido: evita inyectar saltos de línea o «:» en el marcador
+FOLIO_PROVIDER_PATTERN = re.compile(r"[a-z0-9_-]{1,32}")
+FOLIO_PROVIDER_LABELS: Dict[str, str] = {
+    "ing": "ING",
+    "kutxabank": "Kutxabank",
+    "trade_republic": "Trade Republic",
+    "ibkr": "IBKR",
+}
 
 
 # ----------------------------------------------------------------------
@@ -594,7 +614,283 @@ async def _check_heartbeat(
 
 
 # ----------------------------------------------------------------------
-# Registro declarativo de los siete vigilantes
+# 8. Consentimientos bancarios de Folio (ADR-028)
+# ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FolioCalendarAction:
+    """Evento de día completo que el adaptador debe crear, adoptar o mover en Google Calendar.
+
+    - `ensure`: busca el marcador en el calendario y adopta el evento; si no está, lo crea.
+    - `update`: mueve el evento ya conocido (`event_id`) a la nueva fecha de renovación.
+    """
+
+    kind: Literal["ensure", "update"]
+    provider: str
+    valid_until: str
+    event_date: str
+    title: str
+    marker: str
+    description: str
+    event_id: str = ""
+
+
+@dataclass(frozen=True)
+class FolioConsentPlan:
+    """Decisión pura del vigilante: estado base, acciones de calendario y avisos de Telegram."""
+
+    state: Dict[str, Dict[str, Any]]
+    actions: Tuple[FolioCalendarAction, ...] = ()
+    alerts: Tuple[WatchAlert, ...] = ()
+
+
+def folio_provider_label(provider: str) -> str:
+    """Nombre legible del proveedor de Folio (`trade_republic` → «Trade Republic»)."""
+    return FOLIO_PROVIDER_LABELS.get(provider, provider.replace("_", " ").title())
+
+
+def folio_consent_marker(provider: str, valid_until: str) -> str:
+    """Marcador idempotente que se guarda en la descripción del evento de renovación."""
+    return f"{FOLIO_MARKER_PREFIX}:{provider}:{valid_until}"
+
+
+def _parse_valid_until(raw: Any, tz: Optional[ZoneInfo]) -> Optional[date]:
+    """Fecha local de caducidad desde `validUntil` (ISO con o sin hora); None si falta o no vale."""
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is not None and tz is not None:
+        moment = moment.astimezone(tz)
+    return moment.date()
+
+
+def _reminders_commit(
+    provider: str, updates: Mapping[str, Any]
+) -> Callable[[Mapping[str, str]], Mapping[str, str]]:
+    def _apply(current_state: Mapping[str, str]) -> Mapping[str, str]:
+        data = load_json_dict(current_state.get(FOLIO_CONSENTS_STATE_KEY))
+        entry = data.get(provider)
+        entry = dict(entry) if isinstance(entry, Mapping) else {}
+        entry.update(updates)
+        data[provider] = entry
+        return {FOLIO_CONSENTS_STATE_KEY: dump_json(data, sort_keys=True)}
+
+    return _apply
+
+
+def _reauth_hint(provider: str) -> str:
+    if provider == "trade_republic":
+        return "Vuelve a iniciar sesión con <code>tools/tr-fetch.py login</code> en Folio."
+    return "Renueva el consentimiento desde Folio."
+
+
+def evaluate_folio_consents(
+    consents: Sequence[Mapping[str, Any]],
+    state: Mapping[str, Any],
+    today: date,
+    lead_days: int,
+    tz: Optional[ZoneInfo] = None,
+) -> FolioConsentPlan:
+    """Decide eventos de renovación y avisos a partir de `ledger_consents` (sin E/S).
+
+    - `active` sin `validUntil` (IBKR): se ignora.
+    - `active` con `validUntil`: evento de día completo en `max(hoy, caducidad - lead_days)` y un
+      aviso por Telegram cuando quedan `lead_days` días o menos (una vez por caducidad).
+    - Cualquier otro estado (`needs_reauth`, `expired`): solo aviso por Telegram, una vez hasta
+      que vuelva a `active`. Nunca se crea, mueve ni borra un evento por ello.
+    """
+    reminders: Dict[str, Dict[str, Any]] = {
+        str(k): dict(v) for k, v in state.items() if isinstance(v, Mapping)
+    }
+    actions: List[FolioCalendarAction] = []
+    alerts: List[WatchAlert] = []
+
+    for item in consents:
+        provider = str(item.get("provider") or "").strip()
+        if not FOLIO_PROVIDER_PATTERN.fullmatch(provider):
+            continue
+        status = str(item.get("status") or "").strip().lower()
+        label = folio_provider_label(provider)
+        entry = reminders.get(provider, {})
+
+        if status != "active":
+            if entry.get("reauth_notified"):
+                continue
+            what = "ha caducado" if status == "expired" else "necesita reautorización"
+            text = (
+                f"🔐 <b>Folio</b>\n⚠️ El consentimiento de {escape_html(label)} {what}: "
+                f"Folio no puede sincronizarlo hasta renovarlo.\n{_reauth_hint(provider)}"
+            )
+            alerts.append(
+                WatchAlert(
+                    text=text, on_sent=_reminders_commit(provider, {"reauth_notified": True})
+                )
+            )
+            continue
+
+        if entry.get("reauth_notified"):
+            entry = {**entry, "reauth_notified": False}
+            reminders[provider] = entry
+
+        valid_until = _parse_valid_until(item.get("validUntil", item.get("valid_until")), tz)
+        if valid_until is None:
+            continue
+
+        valid_iso = valid_until.isoformat()
+        try:
+            event_date = max(today, valid_until - timedelta(days=lead_days))
+            # El evento de día completo termina al día siguiente: también debe ser representable
+            _ = event_date + timedelta(days=1)
+        except OverflowError:
+            continue
+        marker = folio_consent_marker(provider, valid_iso)
+        known_id = str(entry.get("event_id") or "")
+        if not (known_id and entry.get("valid_until") == valid_iso):
+            actions.append(
+                FolioCalendarAction(
+                    kind="update" if known_id else "ensure",
+                    provider=provider,
+                    valid_until=valid_iso,
+                    event_date=event_date.isoformat(),
+                    title=f"🔐 Renovar consentimiento {label} (Folio)",
+                    marker=marker,
+                    description=(
+                        f"El consentimiento de {label} en Folio caduca el "
+                        f"{valid_until:%d/%m/%Y}. Recordatorio automático de Alfred.\n{marker}"
+                    ),
+                    event_id=known_id,
+                )
+            )
+
+        days_remaining = (valid_until - today).days
+        if days_remaining <= lead_days and entry.get("soon_notified_for") != valid_iso:
+            if days_remaining > 0:
+                when = f"caduca el {valid_until:%d/%m/%Y} (quedan {days_remaining} días)"
+            else:
+                when = f"caduca el {valid_until:%d/%m/%Y}"
+            text = (
+                f"🔐 <b>Folio</b>\nEl consentimiento de {escape_html(label)} {when}. "
+                f"{_reauth_hint(provider)}"
+            )
+            alerts.append(
+                WatchAlert(
+                    text=text,
+                    on_sent=_reminders_commit(provider, {"soon_notified_for": valid_iso}),
+                )
+            )
+
+    return FolioConsentPlan(state=reminders, actions=tuple(actions), alerts=tuple(alerts))
+
+
+def _created_event_id(result: Mapping[str, Any]) -> str:
+    event = result.get("event")
+    return str(event.get("id") or "") if isinstance(event, Mapping) else ""
+
+
+async def _find_folio_event(
+    mcp: Any, action: FolioCalendarAction, today: date, lead_days: int
+) -> str:
+    """Busca en el calendario un evento con el marcador exacto; devuelve su id o ""."""
+    days_ahead = max(0, (date.fromisoformat(action.event_date) - today).days) + 1
+    listing = await mcp.call_json(
+        "gcal_list_events",
+        {"days_ahead": days_ahead, "days_behind": lead_days + 1, "query": FOLIO_MARKER_PREFIX},
+    )
+    for event in listing.get("events") or []:
+        if not isinstance(event, Mapping):
+            continue
+        # Solo como línea completa: un marcador incrustado en otro texto no se adopta
+        lines = str(event.get("description") or "").splitlines()
+        if action.marker in (line.strip() for line in lines):
+            return str(event.get("id") or "")
+    return ""
+
+
+async def _apply_folio_action(
+    mcp: Any, action: FolioCalendarAction, today: date, lead_days: int
+) -> str:
+    """Ejecuta una acción de calendario y devuelve el id del evento resultante."""
+    end_date = (date.fromisoformat(action.event_date) + timedelta(days=1)).isoformat()
+    fields = {
+        "summary": action.title,
+        "start_time": action.event_date,
+        "end_time": end_date,
+        "description": action.description,
+    }
+    if action.kind == "update":
+        try:
+            await mcp.call_json("gcal_update_event", {"event_id": action.event_id, **fields})
+            return action.event_id
+        except Exception as err:
+            # El evento pudo borrarse a mano: se busca o se vuelve a crear
+            logger.info(
+                "Consentimientos de Folio: no se pudo mover el evento (%s).", type(err).__name__
+            )
+    found = await _find_folio_event(mcp, action, today, lead_days)
+    if found:
+        return found
+    return _created_event_id(await mcp.call_json("gcal_create_event", fields))
+
+
+async def _check_folio_consents(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    mcp = ctx.mcp_manager
+    lead_days = ctx.settings.folio_consent_lead_days
+    if mcp is None or lead_days <= 0:
+        return WatchOutcome()
+    try:
+        # Folio pudo arrancar después que Alfred: se reconecta aquí y no en el prólogo del motor
+        if not mcp.has_tool(FOLIO_CONSENTS_TOOL):
+            await mcp.connect_server(FOLIO_SERVER)
+        if not mcp.has_tool(FOLIO_CONSENTS_TOOL):
+            return WatchOutcome()
+        report = await mcp.call_json(FOLIO_CONSENTS_TOOL)
+        consents = report.get("consents")
+        if not isinstance(consents, list):
+            raise ValueError("campo consents no válido")
+    except Exception as err:
+        logger.warning(
+            "Consentimientos de Folio: no se pudo consultar Folio (%s).", type(err).__name__
+        )
+        return WatchOutcome()
+
+    today = now.astimezone(ctx.tz).date()
+    plan = evaluate_folio_consents(
+        [c for c in consents if isinstance(c, Mapping)],
+        load_json_dict(state.get(FOLIO_CONSENTS_STATE_KEY)),
+        today,
+        lead_days,
+        ctx.tz,
+    )
+    reminders = plan.state
+    for action in plan.actions:
+        try:
+            event_id = await _apply_folio_action(mcp, action, today, lead_days)
+        except Exception as err:
+            # Sin guardar nada: se reintenta en la próxima revisión
+            logger.warning(
+                "Consentimientos de Folio: no se pudo apuntar la renovación (%s).",
+                type(err).__name__,
+            )
+            continue
+        if event_id:
+            entry = reminders.setdefault(action.provider, {})
+            entry.update({"valid_until": action.valid_until, "event_id": event_id})
+            logger.info("Consentimientos de Folio: renovación apuntada en el calendario.")
+
+    previous = state.get(FOLIO_CONSENTS_STATE_KEY, "")
+    new_value = dump_json(reminders, sort_keys=True)
+    base = {FOLIO_CONSENTS_STATE_KEY: new_value} if reminders or previous else {}
+    return WatchOutcome(state_updates=base, alerts=plan.alerts)
+
+
+# ----------------------------------------------------------------------
+# Registro declarativo de los ocho vigilantes
 # ----------------------------------------------------------------------
 
 HEARTBEAT_WATCHER = Watcher(
@@ -698,6 +994,22 @@ SM1_ODDS_WATCHER = Watcher(
     respects_quiet_hours=True,
 )
 
+FOLIO_CONSENTS_WATCHER = Watcher(
+    id="folio_consents",
+    name="Consentimientos de Folio",
+    state_keys=(FOLIO_CONSENTS_STATE_KEY,),
+    trigger=lambda s, tz: (
+        CronTrigger(hour=FOLIO_CONSENTS_HOUR, minute=FOLIO_CONSENTS_MINUTE, timezone=tz)
+        if s.folio_consent_lead_days > 0
+        else None
+    ),
+    check=_check_folio_consents,
+    # Sin ledger_consents: el adaptador reconecta Folio si arrancó después que Alfred
+    required_mcp_tools=FOLIO_CALENDAR_TOOLS,
+    run_while_sleeping=True,
+    respects_quiet_hours=True,
+)
+
 WATCHERS: Tuple[Watcher, ...] = (
     HEARTBEAT_WATCHER,
     TERMO_WATCHER,
@@ -706,4 +1018,5 @@ WATCHERS: Tuple[Watcher, ...] = (
     DUE_DATES_WATCHER,
     PC_WATCHER,
     SM1_ODDS_WATCHER,
+    FOLIO_CONSENTS_WATCHER,
 )

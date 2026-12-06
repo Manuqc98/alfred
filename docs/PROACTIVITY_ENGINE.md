@@ -17,6 +17,7 @@ Alfred no solo responde: te escribe cuando hay algo útil que decir, recuerda lo
 | Vencimientos | Cada `DUE_DATES_INTERVAL_MINUTES` (60) fuera del horario de silencio | No | Último umbral avisado de cada fecha en `kv_state` |
 | Vigilante del PC | Cada `PC_WATCH_INTERVAL_MINUTES` (15) fuera del horario de silencio | No | Incidencias vistas y avisadas en `kv_state` |
 | Cuotas de la SM1 | Despierta cada 5 min; consulta solo en la ventana previa al primer partido de la jornada (§14) | No | Calendario, casas avisadas y última revisión en `kv_state` |
+| Consentimientos de Folio | Cada día a las 09:30 si `FOLIO_CONSENT_LEAD_DAYS` > 0 (§15) | No | Evento y avisos por proveedor en `folio_consent_reminders` (`kv_state`) |
 
 ```mermaid
 sequenceDiagram
@@ -294,5 +295,26 @@ Los sábados el usuario apuesta prepartido en la Superliga Masculina de voleibol
 
 **Estado** (`sm1_odds_watch` en `kv_state`): calendario guardado, jornada vigilada, casas avisadas, última revisión, nombres de los partidos y último problema avisado. Una casa solo se marca como avisada si el mensaje se ha enviado.
 
+## 15. Consentimientos bancarios de Folio (ADR-028)
 
-> **Entrega, estado y reintentos (ADR-027):** toda entrega proactiva pasa por `ProactivityEngine._deliver`. Las tareas de sistema o con prompt solo se guardan en la conversación tras enviarse por Telegram (si el envío falla, se reintentan hasta 3 veces). Los siete vigilantes (`watch.py` + `watchers.py`) comparten además un único ejecutor (`run_watcher`) que aplica el prólogo (usuario, hibernación, disparador activo, herramientas MCP y horario de silencio), carga las claves de `kv_state` tolerando valores corruptos y persiste el estado de cada aviso únicamente cuando Telegram acepta el envío (releyendo las claves antes de `on_sent` para no pisar acciones concurrentes como el botón «Hecho»).
+Folio sincroniza ING y Kutxabank por PSD2 (Enable Banking) y Trade Republic con una sesión propia; cada consentimiento caduca y hay que renovarlo a mano. El vigilante `folio_consents` (`watchers.py`) lo vigila **sin LLM** cada día a las 09:30.
+
+- **Fuente:** `ledger_consents` de Folio (`provider`, `status`, `validUntil`). Si `ledger_consents` no está registrada (Folio arrancó después que Alfred), intenta antes `connect_server("folio")`. Si Folio sigue caído, la revisión termina en silencio y sin cambios.
+- **Prólogo:** solo exige las herramientas de calendario (`gcal_list_events`, `gcal_create_event`, `gcal_update_event`), no `ledger_consents`, precisamente para poder reconectar Folio.
+- **Lógica pura (`evaluate_folio_consents`)**, por proveedor:
+
+| Estado en Folio | Calendario | Telegram |
+|---|---|---|
+| `active` sin `validUntil` (IBKR) | Nada | Nada |
+| `active` con `validUntil` | Evento de día completo «🔐 Renovar consentimiento <Proveedor> (Folio)» en `max(hoy, caducidad − FOLIO_CONSENT_LEAD_DAYS)`, con el marcador `folio-consent:<proveedor>:<caducidad>` en la descripción | Un aviso cuando quedan `FOLIO_CONSENT_LEAD_DAYS` días o menos, una vez por caducidad |
+| `needs_reauth` / `expired` | **Nada** (decisión del usuario) | Un aviso inmediato, una sola vez hasta que vuelva a `active` (para Trade Republic indica `tools/tr-fetch.py login`) |
+
+- **Idempotencia del evento:**
+  - Misma caducidad y evento ya conocido → no toca el calendario.
+  - Caducidad nueva (consentimiento renovado) con evento conocido → `gcal_update_event` lo mueve. Si falla (el usuario lo borró), lo busca o lo vuelve a crear.
+  - Sin evento conocido (primera vez o `kv_state` perdido) → busca con `gcal_list_events` un evento con el marcador exacto y **lo adopta**; si no hay, lo crea.
+  - Nunca borra eventos.
+- **Estado** (`folio_consent_reminders` en `kv_state`): `{proveedor: {valid_until, event_id, soon_notified_for, reauth_notified}}`. El evento se guarda aunque no haya aviso; las marcas de aviso solo cuando Telegram acepta el envío (`on_sent`). Si el calendario falla no se guarda nada y se reintenta al día siguiente.
+- `FOLIO_CONSENT_LEAD_DAYS=0` desactiva el vigilante.
+
+> **Entrega, estado y reintentos (ADR-027):** toda entrega proactiva pasa por `ProactivityEngine._deliver`. Las tareas de sistema o con prompt solo se guardan en la conversación tras enviarse por Telegram (si el envío falla, se reintentan hasta 3 veces). Los ocho vigilantes (`watch.py` + `watchers.py`) comparten además un único ejecutor (`run_watcher`) que aplica el prólogo (usuario, hibernación, disparador activo, herramientas MCP y horario de silencio), carga las claves de `kv_state` tolerando valores corruptos y persiste el estado de cada aviso únicamente cuando Telegram acepta el envío (releyendo las claves antes de `on_sent` para no pisar acciones concurrentes como el botón «Hecho»).

@@ -75,7 +75,7 @@ Este repositorio integra el kit modular de agentes (`agents/`, `skills/`, `specs
 - **Python 3.12**, asíncrono de principio a fin (`asyncio`).
 - **python-telegram-bot 22** con long polling (sin webhooks). El único puerto que abre Alfred es el del receptor de salud (ver §6). Las actualizaciones se procesan una a una.
 - **google-genai** con `gemini-3.5-flash-lite` como modelo principal y una cadena de modelos de respaldo (ver §7).
-- **mcp ≥ 2.3**: cliente stdio contra cinco servidores (`segundo-cerebro`, `mcp-obsidian`, `markitdown`, `wiz-termo-pvpc`, `tradeando`).
+- **mcp ≥ 2.3**: cliente stdio contra cinco servidores (`segundo-cerebro`, `mcp-obsidian`, `markitdown`, `wiz-termo-pvpc`, `tradeando`) y Streamable HTTP (`httpx2`) contra `folio` en `127.0.0.1:8791` con token Bearer leído de `FOLIO_TOKEN_PATH` (ADR-028).
 - **APScheduler 3.x** (`AsyncIOScheduler`) para recordatorios, briefings, heartbeat y las tareas semanales (Hevy, IBKR).
 - **aiohttp** solo para el receptor HTTPS de datos del reloj (ADR-019).
 - **aiosqlite** sobre `alfred.db`, con FTS5 para buscar en conversaciones.
@@ -113,7 +113,7 @@ src/alfred/
 │   ├── pricing.py       # Precios por modelo (USD por millón de tokens) y estimate_cost
 │   ├── antigravity.py   # AntigravityClient: `agy -p` aislado (carpeta vacía, --sandbox, sin permisos)
 │   └── factory.py       # get_llm_provider / get_light_llm_provider
-├── mcp/client.py        # MCPManager: conexión stdio, call_json/has_tool, connect_server en caliente, fallbacks de Obsidian
+├── mcp/client.py        # MCPManager: conexión stdio o HTTP, call_json/has_tool, connect_server en caliente, fallbacks de Obsidian
 ├── tools/               # Herramientas internas (no MCP) expuestas al LLM
 │   ├── registry.py      # LocalTool + LocalToolRegistry
 │   ├── schedule.py      # schedule_create / schedule_list / schedule_cancel
@@ -129,7 +129,7 @@ src/alfred/
 ├── proactivity/
 │   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, ejecutor único de vigilantes y entrega segura
 │   ├── watch.py         # Contrato común de vigilantes (Watcher, WatchOutcome, WatchAlert, WatchContext) y helpers de estado
-│   ├── watchers.py      # Lógica pura (`evaluate_*`) y adaptadores de los siete vigilantes registrados en el motor
+│   ├── watchers.py      # Lógica pura (`evaluate_*`) y adaptadores de los ocho vigilantes registrados en el motor
 │   ├── briefing_data.py # Bloques factuales del briefing y revisión semanal (Open-Meteo, agenda, tareas, Tradeando, JSON)
 │   ├── heartbeat.py     # Deduplicación determinista por ID de correo y evaluación pura del heartbeat (ADR-024)
 │   ├── termo_showers.py # Duchas del termo que sobran tras un entreno del calendario (ADR-020)
@@ -225,13 +225,14 @@ alfred.db                # Base de datos en uso (gitignored)
 - El texto final ensamblado (nunca JSON crudo) se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
 - El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: `broker_sync` y un cálculo en código desde el extracto Flex (`finance/ibkr_report.py`).
-- Los siete vigilantes periódicos (`WATCHERS`, ejecutados por `ProactivityEngine.run_watcher`, ADR-027):
+- Los ocho vigilantes periódicos (`WATCHERS`, ejecutados por `ProactivityEngine.run_watcher`, ADR-027):
   - **Termo** (`termo_watch`, cada 15 min, sin LLM): reenvía alertas nuevas de `termo_estado`, marcando «✅ Ya resuelto» las incidencias ya cerradas, avisa si el modo `off` bloquea la próxima ducha y avisa una vez si el demonio no responde.
   - **Tradeando** (`tradeando_watch`, cada 5 min, sin LLM): en horario de sesión, avisa una vez si `tradeando_status` marca `health.alert` dos revisiones seguidas, y otra vez cuando se recupera.
   - **Vencimientos** (`due_dates`, cada hora, sin LLM): lee `VENCIMIENTOS.md` del vault y avisa con antelación, con el botón `due_done`.
   - **PC** (`pc_watch`, cada 15 min, sin LLM): comprueba lo declarado en `config/pc_watch.yaml` y avisa de una incidencia vista en dos revisiones seguidas, una vez, y otra al resolverse.
   - **Cuotas de la SM1** (`sm1_odds_watch`, despierta cada 5 min, sin LLM): desde 18 h antes del primer partido de la jornada (calendario de la RFEVB) consulta en OddsPapi, cada hora y en las últimas 6 h cada 15 min, si Winamax y 1xBet tienen ya la cuota de ganador, y avisa una vez por casa y jornada (ADR-021).
   - **Duchas tras un entreno** (`termo_showers`, 07:45 y 11:45, sin LLM): si hoy hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, omite en el termo con `termo_ducha` todas las duchas del día menos la de la mañana, una vez al día (ADR-020).
+  - **Consentimientos de Folio** (`folio_consents`, 09:30, sin LLM): con `ledger_consents` (reconecta Folio si hace falta) apunta en Google Calendar un evento de día completo para renovar cada consentimiento `active` con caducidad, `FOLIO_CONSENT_LEAD_DAYS` (7) días antes, idempotente por su marcador y sin borrar nunca; avisa por Telegram al entrar en ese plazo y, solo por Telegram y una vez, si pasa a `needs_reauth`/`expired` (ADR-028).
 - El precio de la luz y el horario del termo no van en el briefing: solo se dan si el usuario los pide.
 
 ---

@@ -43,6 +43,8 @@ from alfred.proactivity.watch import (
 from alfred.proactivity.watchers import (
     DUE_DATES_STATE_KEY,
     DUE_DATES_WATCHER,
+    FOLIO_CONSENTS_STATE_KEY,
+    FOLIO_CONSENTS_WATCHER,
     PC_WATCH_STATE_KEY,
     SM1_ODDS_STATE_KEY,
     TERMO_DOWN_SINCE_KEY,
@@ -53,8 +55,10 @@ from alfred.proactivity.watchers import (
     TRADEANDO_PENDING_KEY,
     TRADEANDO_WATCHER,
     WATCHERS,
+    _check_folio_consents,
     build_sm1_outcome,
     evaluate_due_dates,
+    evaluate_folio_consents,
     evaluate_pc_watch,
     evaluate_termo_down,
     evaluate_termo_status,
@@ -607,3 +611,377 @@ async def test_start_registers_all_enabled_watchers_from_single_table(runner_env
     registered_ids = {job.id for job in engine.scheduler.get_jobs()}
     assert {watcher.id for watcher in WATCHERS} <= registered_ids
     engine.stop()
+
+
+# ----------------------------------------------------------------------
+# 8. Consentimientos bancarios de Folio (ADR-028)
+# ----------------------------------------------------------------------
+
+FOLIO_NOW = datetime(2026, 12, 6, 9, 30, tzinfo=TZ)
+FOLIO_TODAY = FOLIO_NOW.date()
+CALENDAR_WRITES = ("gcal_create_event", "gcal_update_event")
+
+
+class FakeFolioMcp:
+    """MCPManager mínimo: Folio (`ledger_consents`) y un Google Calendar en memoria."""
+
+    def __init__(self, consents=None, *, folio_up=True, connect_ok=True, events=None):
+        self.consents = list(consents or [])
+        self.folio_up = folio_up
+        self.connect_ok = connect_ok
+        self.events = {e["id"]: dict(e) for e in (events or [])}
+        self.calls: list = []
+        self._next = 0
+
+    def has_tool(self, name):
+        if name == "ledger_consents":
+            return self.folio_up
+        return name.startswith("gcal_")
+
+    async def connect_server(self, name):
+        self.calls.append(("connect_server", name))
+        if isinstance(self.connect_ok, Exception):
+            raise self.connect_ok
+        if self.connect_ok:
+            self.folio_up = True
+        return self.connect_ok
+
+    async def call_json(self, name, arguments=None):
+        args = dict(arguments or {})
+        self.calls.append((name, args))
+        if name == "ledger_consents":
+            return {"consents": self.consents, "truncated": False}
+        if name == "gcal_list_events":
+            return {"events": list(self.events.values())}
+        if name == "gcal_create_event":
+            self._next += 1
+            event = {"id": f"ev{self._next}", **args}
+            self.events[event["id"]] = event
+            return {"status": "success", "event": event}
+        if name == "gcal_update_event":
+            if args["event_id"] not in self.events:
+                raise MCPToolError(name, "Not Found")
+            self.events[args["event_id"]].update(args)
+            return {"status": "success", "event": self.events[args["event_id"]]}
+        raise AssertionError(name)
+
+    def count(self, name):
+        return sum(1 for call in self.calls if call[0] == name)
+
+
+def _folio_ctx(mcp, lead_days=7):
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=1,
+        folio_consent_lead_days=lead_days,
+    )
+    return WatchContext(settings=settings, tz=TZ, mcp_manager=mcp)
+
+
+def _commit_all(state, outcome):
+    """Simula el motor: estado base y, por cada aviso entregado, su `on_sent`."""
+    state = dict(state)
+    state.update(outcome.state_updates)
+    for alert in outcome.alerts:
+        state.update(alert.commit_updates(state))
+    return state
+
+
+def _reminders(state):
+    return load_json_dict(state.get(FOLIO_CONSENTS_STATE_KEY))
+
+
+def _active(provider, valid_until):
+    return {"provider": provider, "status": "active", "validUntil": valid_until}
+
+
+@pytest.mark.asyncio
+async def test_folio_consents_twice_creates_a_single_all_day_event():
+    mcp = FakeFolioMcp([_active("ing", "2027-03-01T00:00:00+00:00")])
+    ctx = _folio_ctx(mcp)
+
+    first = await _check_folio_consents(ctx, {}, FOLIO_NOW)
+    state = _commit_all({}, first)
+    second = await _check_folio_consents(ctx, state, FOLIO_NOW)
+    state = _commit_all(state, second)
+
+    assert mcp.count("gcal_create_event") == 1
+    created = next(args for name, args in mcp.calls if name == "gcal_create_event")
+    assert created["summary"] == "🔐 Renovar consentimiento ING (Folio)"
+    assert created["start_time"] == "2027-02-22"
+    assert created["end_time"] == "2027-02-23"
+    assert "folio-consent:ing:2027-03-01" in created["description"]
+    assert first.alerts == () and second.alerts == ()
+    assert _reminders(state)["ing"] == {"valid_until": "2027-03-01", "event_id": "ev1"}
+    assert mcp.count("gcal_delete_event") == 0
+
+
+def test_evaluate_folio_consents_is_idempotent_with_known_event():
+    state = {"ing": {"valid_until": "2027-03-01", "event_id": "ev1"}}
+    plan = evaluate_folio_consents([_active("ing", "2027-03-01")], state, FOLIO_TODAY, 7, TZ)
+    assert plan.actions == () and plan.alerts == ()
+
+
+@pytest.mark.asyncio
+async def test_folio_consents_renewed_moves_existing_event_instead_of_creating():
+    mcp = FakeFolioMcp(
+        [_active("ing", "2027-06-01")],
+        events=[{"id": "ev9", "description": "folio-consent:ing:2027-03-01"}],
+    )
+    state = {
+        FOLIO_CONSENTS_STATE_KEY: dump_json(
+            {"ing": {"valid_until": "2027-03-01", "event_id": "ev9"}}
+        )
+    }
+
+    outcome = await _check_folio_consents(_folio_ctx(mcp), state, FOLIO_NOW)
+
+    assert mcp.count("gcal_create_event") == 0
+    update = next(args for name, args in mcp.calls if name == "gcal_update_event")
+    assert update["event_id"] == "ev9"
+    assert update["start_time"] == "2027-05-25"
+    assert "folio-consent:ing:2027-06-01" in update["description"]
+    assert _reminders(_commit_all(state, outcome))["ing"]["valid_until"] == "2027-06-01"
+
+
+@pytest.mark.asyncio
+async def test_folio_consents_deleted_event_falls_back_to_create_on_update():
+    mcp = FakeFolioMcp([_active("ing", "2027-06-01")])
+    state = {
+        FOLIO_CONSENTS_STATE_KEY: dump_json(
+            {"ing": {"valid_until": "2027-03-01", "event_id": "borrado"}}
+        )
+    }
+
+    outcome = await _check_folio_consents(_folio_ctx(mcp), state, FOLIO_NOW)
+
+    assert mcp.count("gcal_update_event") == 1
+    assert mcp.count("gcal_create_event") == 1
+    assert _reminders(_commit_all(state, outcome))["ing"]["event_id"] == "ev1"
+
+
+@pytest.mark.asyncio
+async def test_folio_consents_adopts_existing_marked_event_without_duplicate():
+    mcp = FakeFolioMcp(
+        [_active("kutxabank", "2027-01-10")],
+        events=[
+            {"id": "otro", "description": "Cumpleaños"},
+            {"id": "previo", "description": "Texto\nfolio-consent:kutxabank:2027-01-10"},
+        ],
+    )
+
+    outcome = await _check_folio_consents(_folio_ctx(mcp), {}, FOLIO_NOW)
+
+    assert mcp.count("gcal_create_event") == 0
+    assert mcp.count("gcal_list_events") == 1
+    assert _reminders(_commit_all({}, outcome))["kutxabank"]["event_id"] == "previo"
+
+
+@pytest.mark.asyncio
+async def test_folio_consents_near_expiry_uses_today_and_alerts_once():
+    mcp = FakeFolioMcp([_active("trade_republic", "2026-12-09")])
+    ctx = _folio_ctx(mcp)
+
+    first = await _check_folio_consents(ctx, {}, FOLIO_NOW)
+    state = _commit_all({}, first)
+    second = await _check_folio_consents(ctx, state, FOLIO_NOW)
+
+    created = next(args for name, args in mcp.calls if name == "gcal_create_event")
+    assert created["start_time"] == "2026-12-06"
+    assert created["summary"] == "🔐 Renovar consentimiento Trade Republic (Folio)"
+    assert len(first.alerts) == 1
+    assert "quedan 3 días" in first.alerts[0].text
+    assert "tools/tr-fetch.py login" in first.alerts[0].text
+    assert second.alerts == ()
+    assert _reminders(state)["trade_republic"]["soon_notified_for"] == "2026-12-09"
+
+
+def test_folio_consents_soon_alert_not_marked_until_delivered():
+    plan = evaluate_folio_consents([_active("ing", "2026-12-10")], {}, FOLIO_TODAY, 7, TZ)
+    assert len(plan.alerts) == 1
+    # Sin entregar, el estado base no lleva la marca: se reintenta en la siguiente revisión
+    assert "soon_notified_for" not in plan.state.get("ing", {})
+
+
+@pytest.mark.asyncio
+async def test_folio_consents_needs_reauth_only_alerts_once_until_active_again():
+    mcp = FakeFolioMcp(
+        [{"provider": "kutxabank", "status": "needs_reauth", "validUntil": "2027-01-10"}]
+    )
+    ctx = _folio_ctx(mcp)
+
+    first = await _check_folio_consents(ctx, {}, FOLIO_NOW)
+    state = _commit_all({}, first)
+    repeated = await _check_folio_consents(ctx, state, FOLIO_NOW)
+    state = _commit_all(state, repeated)
+
+    assert len(first.alerts) == 1
+    assert "Kutxabank" in first.alerts[0].text
+    assert "reautorización" in first.alerts[0].text
+    assert repeated.alerts == ()
+    assert all(mcp.count(name) == 0 for name in CALENDAR_WRITES + ("gcal_list_events",))
+
+    # Vuelve a active (y sin caducidad próxima): se limpia la marca
+    mcp.consents = [_active("kutxabank", "2027-06-01")]
+    state = _commit_all(state, await _check_folio_consents(ctx, state, FOLIO_NOW))
+    assert _reminders(state)["kutxabank"]["reauth_notified"] is False
+
+    mcp.consents = [{"provider": "kutxabank", "status": "expired", "validUntil": None}]
+    again = await _check_folio_consents(ctx, state, FOLIO_NOW)
+    assert len(again.alerts) == 1
+    assert "ha caducado" in again.alerts[0].text
+
+
+def test_folio_consents_ignores_active_without_valid_until_and_clears_reauth():
+    state = {"ibkr": {"reauth_notified": True}}
+    plan = evaluate_folio_consents(
+        [{"provider": "ibkr", "status": "active", "validUntil": None}], state, FOLIO_TODAY, 7, TZ
+    )
+    assert plan.actions == () and plan.alerts == ()
+    assert plan.state["ibkr"]["reauth_notified"] is False
+
+
+@pytest.mark.asyncio
+async def test_folio_consents_reconnects_folio_when_started_later():
+    mcp = FakeFolioMcp([_active("ing", "2027-03-01")], folio_up=False, connect_ok=True)
+    await _check_folio_consents(_folio_ctx(mcp), {}, FOLIO_NOW)
+    assert ("connect_server", "folio") in mcp.calls
+    assert mcp.count("ledger_consents") == 1
+
+
+@pytest.mark.parametrize("connect_ok", [False, OSError("Connection refused")])
+@pytest.mark.asyncio
+async def test_folio_down_returns_empty_outcome_without_raising(connect_ok):
+    mcp = FakeFolioMcp([_active("ing", "2027-03-01")], folio_up=False, connect_ok=connect_ok)
+    outcome = await _check_folio_consents(_folio_ctx(mcp), {}, FOLIO_NOW)
+    assert outcome == WatchOutcome()
+    assert mcp.count("ledger_consents") == 0
+    assert all(mcp.count(name) == 0 for name in CALENDAR_WRITES)
+
+
+@pytest.mark.asyncio
+async def test_folio_calendar_failure_keeps_state_for_retry():
+    mcp = FakeFolioMcp([_active("ing", "2027-03-01")])
+
+    async def broken_calendar(name, arguments=None):
+        if name.startswith("gcal_"):
+            raise MCPToolError(name, "Google Calendar no está autenticado")
+        return {"consents": mcp.consents}
+
+    mcp.call_json = broken_calendar  # type: ignore[method-assign]
+    outcome = await _check_folio_consents(_folio_ctx(mcp), {}, FOLIO_NOW)
+    assert _reminders(_commit_all({}, outcome)).get("ing", {}).get("event_id") is None
+
+
+@pytest.mark.asyncio
+async def test_folio_consents_disabled_with_zero_lead_days():
+    settings = Settings(
+        telegram_bot_token="fake:token", telegram_allowed_user_id=1, folio_consent_lead_days=0
+    )
+    assert FOLIO_CONSENTS_WATCHER.trigger(settings, TZ) is None
+    mcp = FakeFolioMcp([_active("ing", "2026-12-08")])
+    outcome = await _check_folio_consents(_folio_ctx(mcp, lead_days=0), {}, FOLIO_NOW)
+    assert outcome == WatchOutcome()
+    assert mcp.calls == []
+
+
+def test_folio_watcher_requires_only_calendar_tools_and_runs_at_0930():
+    settings = Settings(telegram_bot_token="fake:token", telegram_allowed_user_id=1)
+    assert settings.folio_consent_lead_days == 7
+    assert FOLIO_CONSENTS_WATCHER.required_mcp_tools == frozenset(
+        {"gcal_list_events", "gcal_create_event", "gcal_update_event"}
+    )
+    trigger = FOLIO_CONSENTS_WATCHER.trigger(settings, TZ)
+    fire = trigger.get_next_fire_time(None, datetime(2026, 12, 6, 8, 0, tzinfo=TZ))
+    assert (fire.hour, fire.minute) == (9, 30)
+    assert FOLIO_CONSENTS_WATCHER in WATCHERS
+
+
+@pytest.mark.parametrize(
+    "side_effect",
+    [
+        MCPToolError("ledger_consents", "detalle privado token-ficticio"),
+        {"consents": "no-es-lista"},
+    ],
+)
+@pytest.mark.asyncio
+async def test_folio_consents_runtime_error_returns_empty_without_leaking_details(
+    side_effect, caplog
+):
+    mcp = FakeFolioMcp()
+
+    async def failing_call(name, arguments=None):
+        if isinstance(side_effect, Exception):
+            raise side_effect
+        return side_effect
+
+    mcp.call_json = failing_call  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING, logger="alfred.proactivity.watchers"):
+        outcome = await _check_folio_consents(_folio_ctx(mcp), {}, FOLIO_NOW)
+
+    assert outcome == WatchOutcome()
+    assert "detalle privado" not in caplog.text
+    assert "token-ficticio" not in caplog.text
+    assert all(mcp.count(name) == 0 for name in CALENDAR_WRITES)
+
+
+def test_folio_consents_ignore_malformed_provider():
+    consents = [
+        _active("ing\nfake", "2027-03-01"),
+        _active("a:b", "2027-03-01"),
+        _active("ING", "2027-03-01"),
+        _active("x" * 33, "2027-03-01"),
+        {"provider": "kutxabank", "status": "expired"},
+    ]
+    plan = evaluate_folio_consents(consents, {}, FOLIO_TODAY, 7, TZ)
+    assert plan.actions == ()
+    assert len(plan.alerts) == 1 and "Kutxabank" in plan.alerts[0].text
+
+
+@pytest.mark.parametrize("lead_days", [0, 7, 90])
+def test_folio_consents_ignore_extreme_dates_without_overflow(lead_days):
+    consents = [_active("ing", "0001-01-01"), _active("ibkr", "9999-12-31")]
+    plan = evaluate_folio_consents(consents, {}, FOLIO_TODAY, lead_days, TZ)
+    # Nunca se planifica un evento cuya fecha o fin de día sea irrepresentable
+    for action in plan.actions:
+        end = date.fromisoformat(action.event_date) + timedelta(days=1)
+        assert end > date.fromisoformat(action.event_date)
+    providers = {a.provider for a in plan.actions}
+    # 0001-01-01 - lead_days desborda; 9999-12-31 + 1 día también si lead_days == 0
+    assert ("ing" in providers) == (lead_days == 0)
+    assert ("ibkr" in providers) == (lead_days > 0)
+
+
+@pytest.mark.asyncio
+async def test_folio_consents_extreme_dates_do_not_break_watcher():
+    mcp = FakeFolioMcp([_active("ing", "0001-01-01"), _active("ibkr", "9999-12-31")])
+    outcome = await _check_folio_consents(_folio_ctx(mcp), {}, FOLIO_NOW)
+    assert outcome is not None
+
+
+@pytest.mark.asyncio
+async def test_folio_consents_marker_embedded_in_text_is_not_adopted():
+    mcp = FakeFolioMcp(
+        [_active("kutxabank", "2027-01-10")],
+        events=[
+            {"id": "ajeno", "description": "ver folio-consent:kutxabank:2027-01-10 aquí"},
+            {"id": "sufijo", "description": "folio-consent:kutxabank:2027-01-10-extra"},
+        ],
+    )
+
+    outcome = await _check_folio_consents(_folio_ctx(mcp), {}, FOLIO_NOW)
+
+    assert mcp.count("gcal_create_event") == 1
+    assert _reminders(_commit_all({}, outcome))["kutxabank"]["event_id"] == "ev1"
+
+
+def test_folio_consent_lead_days_is_bounded():
+    from pydantic import ValidationError
+
+    for bad in (-1, 91):
+        with pytest.raises(ValidationError):
+            Settings(
+                telegram_bot_token="fake:token",
+                telegram_allowed_user_id=1,
+                folio_consent_lead_days=bad,
+            )

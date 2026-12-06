@@ -47,6 +47,7 @@ _PROGRESS_LABELS = [
     ("gmail_", "📧 Consultando el correo…"),
     ("hevy_", "🏋️ Consultando Hevy…"),
     ("finance_", "📈 Consultando finanzas…"),
+    ("ledger_", "📈 Consultando finanzas…"),
     ("broker", "📈 Consultando finanzas…"),
     ("openbanking", "📈 Consultando finanzas…"),
     ("books_", "📚 Consultando la biblioteca…"),

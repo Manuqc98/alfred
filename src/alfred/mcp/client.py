@@ -1,16 +1,20 @@
-"""Cliente unificado para servidores MCP locales vía stdio."""
+"""Cliente unificado para servidores MCP locales vía stdio o Streamable HTTP."""
 
 import asyncio
 import json
 import logging
 import os
 import re
-from contextlib import AsyncExitStack, suppress
+import stat
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
+import httpx2
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
 
 from alfred.config import Settings, get_config_path
 from alfred.llm.types import ToolSpec
@@ -21,6 +25,11 @@ logger = logging.getLogger("alfred.mcp.client")
 OBSIDIAN_SERVER = "mcp-obsidian"
 MCP_INIT_TIMEOUT_SECONDS = 30.0
 MCP_CALL_TIMEOUT_SECONDS = 60.0
+# Mismos plazos que el cliente por defecto del SDK: el servidor puede mantener abierto el flujo SSE
+MCP_HTTP_TIMEOUT = httpx2.Timeout(30.0, read=300.0)
+MAX_TOKEN_FILE_BYTES = 4096
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_ENV_VAR_PATTERN = re.compile(r"\$\{?([A-Za-z0-9_]+)\}?")
 _CONNECTION_ERROR_PHRASES = (
     "Connection aborted",
     "RemoteDisconnected",
@@ -61,13 +70,63 @@ def parse_mcp_json(name: str, raw: str) -> Dict[str, Any]:
 
 def _expand_env_vars(val: str, env_source: Dict[str, str]) -> str:
     """Sustituye variables de entorno con formato ${VAR} o $VAR."""
-    pattern = re.compile(r"\$\{?([A-Za-z0-9_]+)\}?")
 
     def replacer(match):
         var_name = match.group(1)
         return env_source.get(var_name, os.getenv(var_name, ""))
 
-    return pattern.sub(replacer, val)
+    return _ENV_VAR_PATTERN.sub(replacer, val)
+
+
+def _missing_env_vars(val: str, env_source: Dict[str, str]) -> List[str]:
+    """Nombres de las variables ${VAR} de `val` que se resolverían a cadena vacía."""
+    return [
+        name
+        for name in _ENV_VAR_PATTERN.findall(val)
+        if not env_source.get(name, os.getenv(name, ""))
+    ]
+
+
+def read_token_file(path: str) -> str:
+    """Lee un token de un fichero local; devuelve "" sin lanzar si falta, no se puede leer o no vale.
+
+    Exige fichero regular de hasta `MAX_TOKEN_FILE_BYTES`, en POSIX sin permisos de grupo u otros,
+    y un token de una sola línea ASCII imprimible sin espacios (nunca se registra su contenido).
+    """
+    token_path = Path(path).expanduser()
+    try:
+        st = token_path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_TOKEN_FILE_BYTES:
+            return ""
+        if os.name == "posix" and st.st_mode & 0o077:
+            logger.warning("Fichero de token MCP ignorado: tiene permisos inseguros (usa 0600).")
+            return ""
+        token = token_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    if token and all(0x21 <= ord(ch) <= 0x7E for ch in token):
+        return token
+    if token:
+        logger.warning("Fichero de token MCP ignorado: formato no válido (una línea ASCII).")
+    return ""
+
+
+def _first_error(error: BaseException) -> BaseException:
+    """Primer error concreto dentro de un grupo de excepciones (anyio)."""
+    while isinstance(error, BaseExceptionGroup) and error.exceptions:
+        error = error.exceptions[0]
+    return error
+
+
+def _describe_error(error: BaseException) -> str:
+    """Primer error concreto de un grupo de excepciones (anyio) para el log, con su tipo."""
+    error = _first_error(error)
+    return f"{type(error).__name__}: {error}"
+
+
+def _error_type_name(error: BaseException) -> str:
+    """Solo el tipo del primer error concreto, sin su mensaje (puede contener cabeceras)."""
+    return type(_first_error(error)).__name__
 
 
 def _looks_like_obsidian_connection_error(text: str) -> bool:
@@ -82,7 +141,7 @@ def _looks_like_obsidian_connection_error(text: str) -> bool:
 
 
 class MCPManager:
-    """Gestiona conexiones stdio a servidores MCP, descubrimiento y llamada a herramientas."""
+    """Gestiona conexiones MCP (stdio o HTTP), descubrimiento y llamada a herramientas."""
 
     def __init__(
         self,
@@ -126,6 +185,8 @@ class MCPManager:
             "WIZ_TERMO_API_URL": (
                 self.settings.wiz_termo_api_url or os.getenv("WIZ_TERMO_API_URL", "")
             ),
+            # Token de Folio (ADR-028): solo se lee del fichero local, nunca se registra en logs
+            "FOLIO_TOKEN": read_token_file(self.settings.folio_token_path),
         }
 
     def _obsidian_running(self) -> bool:
@@ -162,9 +223,9 @@ class MCPManager:
             self._exit_stack = AsyncExitStack()
         return await self._connect(name, conf)
 
-    async def _connect(self, s_name: str, s_conf: Dict[str, Any]) -> bool:
-        assert self._exit_stack is not None
-        env_map = self._env_map()
+    @staticmethod
+    def _stdio_params(s_conf: Dict[str, Any], env_map: Dict[str, str]) -> StdioServerParameters:
+        """Parámetros del subproceso stdio con las variables ${VAR} ya resueltas."""
         raw_command = s_conf.get("command", "")
         raw_args = s_conf.get("args", [])
         custom_env = s_conf.get("env", {})
@@ -178,19 +239,73 @@ class MCPManager:
             _expand_env_vars(os.path.expanduser(str(raw_command)), env_map) if raw_command else ""
         )
         args = [_expand_env_vars(os.path.expanduser(str(arg)), env_map) for arg in raw_args]
+        return StdioServerParameters(command=command, args=args, env=merged_env)
 
-        server_params = StdioServerParameters(
-            command=command,
-            args=args,
-            env=merged_env,
+    @staticmethod
+    async def _open_http(
+        s_name: str,
+        s_conf: Dict[str, Any],
+        env_map: Dict[str, str],
+        server_stack: AsyncExitStack,
+    ) -> Optional[Any]:
+        """Abre el transporte Streamable HTTP; None si falta una variable de las cabeceras."""
+        raw_headers = {str(k): str(v) for k, v in (s_conf.get("headers") or {}).items()}
+        missing = sorted(
+            {name for value in raw_headers.values() for name in _missing_env_vars(value, env_map)}
+        )
+        if missing:
+            # Solo el nombre de la variable: nunca el valor de la cabecera
+            logger.warning(
+                "Servidor MCP '%s' omitido: falta %s para sus cabeceras.",
+                s_name,
+                ", ".join(missing),
+            )
+            return None
+        url = _expand_env_vars(str(s_conf["url"]), env_map)
+        parsed = urlparse(url)
+        hostname = parsed.hostname or ""
+        has_auth = any(k.lower() == "authorization" for k in raw_headers)
+        if parsed.scheme not in ("http", "https") or not hostname:
+            logger.warning(
+                "Servidor MCP '%s' omitido: URL no válida (se exige http/https).", s_name
+            )
+            return None
+        if has_auth and parsed.scheme == "http" and hostname not in LOOPBACK_HOSTS:
+            # Una credencial nunca viaja en claro fuera de loopback
+            logger.warning(
+                "Servidor MCP '%s' omitido: cabecera Authorization sobre http fuera de loopback.",
+                s_name,
+            )
+            return None
+        headers = {k: _expand_env_vars(v, env_map) for k, v in raw_headers.items()}
+        # Sin proxies del entorno ni redirecciones: la cabecera solo va al destino configurado
+        http_client = await server_stack.enter_async_context(
+            httpx2.AsyncClient(
+                headers=headers,
+                timeout=MCP_HTTP_TIMEOUT,
+                follow_redirects=False,
+                trust_env=False,
+            )
+        )
+        return await server_stack.enter_async_context(
+            streamable_http_client(url, http_client=http_client)
         )
 
+    async def _connect(self, s_name: str, s_conf: Dict[str, Any]) -> bool:
+        assert self._exit_stack is not None
+        env_map = self._env_map()
         server_stack = AsyncExitStack()
         try:
             logger.info("Conectando con servidor MCP '%s'...", s_name)
-            read_stream, write_stream = await server_stack.enter_async_context(
-                stdio_client(server_params)
-            )
+            if s_conf.get("url"):
+                streams = await self._open_http(s_name, s_conf, env_map, server_stack)
+                if streams is None:
+                    return False
+                read_stream, write_stream = streams
+            else:
+                read_stream, write_stream = await server_stack.enter_async_context(
+                    stdio_client(self._stdio_params(s_conf, env_map))
+                )
             session = await server_stack.enter_async_context(
                 ClientSession(read_stream, write_stream)
             )
@@ -217,10 +332,22 @@ class MCPManager:
                 len(tools_res.tools),
             )
             return True
-        except Exception as e:
-            with suppress(Exception):
+        except (Exception, asyncio.CancelledError) as e:
+            # El transporte HTTP falla dentro de un grupo de tareas de anyio: su error llega aquí
+            # como cancelación y solo al cerrar la pila en esta misma tarea aflora el fallo real
+            error: BaseException = e
+            try:
                 await server_stack.aclose()
-            logger.error("Error al conectar con servidor MCP '%s': %s", s_name, e)
+            except Exception as close_error:
+                error = close_error
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            if s_conf.get("url"):
+                # Transporte HTTP: solo el tipo; el mensaje podría incluir valores de cabecera
+                detail = _error_type_name(error)
+            else:
+                detail = _describe_error(error)
+            logger.error("Error al conectar con servidor MCP '%s': %s", s_name, detail)
             return False
 
     def get_tools(self) -> List[ToolSpec]:

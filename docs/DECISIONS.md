@@ -507,3 +507,30 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - `engine.py` pierde ~600 líneas y `tests/test_proactivity.py` ~430 líneas al sustituir pruebas con motor completo por pruebas puras granulares en `tests/test_watchers.py` y un único bloque de tests para `run_watcher`.
   - La regla «guardar y registrar solo tras entregar» y la resiliencia ante `kv_state` corrupto viven en un solo lugar.
   - Desaparece la carrera entre `mark_due_done` y el envío secuencial de varios vencimientos.
+
+---
+
+## ADR-028: Folio por MCP Streamable HTTP y Vigilante de Consentimientos sin LLM
+
+- **Estado**: Aceptado (2026-12-06).
+- **Contexto**:
+  - Folio es el nuevo libro mayor financiero local del usuario (servicio .NET con PostgreSQL). Expone un MCP de solo lectura por **Streamable HTTP** en `127.0.0.1:8791/mcp`, protegido con un token Bearer, con seis herramientas agregadas `ledger_*`.
+  - `MCPManager` solo sabía lanzar servidores `stdio`.
+  - Los consentimientos PSD2 (ING, Kutxabank) y la sesión de Trade Republic caducan; si nadie los renueva, Folio deja de sincronizar sin que el usuario se entere.
+- **Decisión**:
+  1. **Transporte HTTP en `mcp/client.py`**: una entrada de `mcp_servers.json` con `url` (en vez de `command`) se conecta con `httpx2.AsyncClient(headers=...)` + `streamable_http_client` del SDK `mcp` 2.3 dentro de la misma `AsyncExitStack` por servidor; `ClientSession`, `initialize` y `list_tools` son comunes con stdio, que no cambia.
+     - `${FOLIO_TOKEN}` se resuelve desde `FOLIO_TOKEN_PATH` (`~/.config/folio/token`). Si una variable de las cabeceras queda vacía, el servidor se omite con un aviso que solo la nombra.
+     - El fallo del transporte llega como cancelación desde el grupo de tareas de anyio: `_connect` cierra la pila en la misma tarea para que aflore el error real y solo propaga una cancelación genuina. Folio caído o un 401 no impiden arrancar.
+  2. **Permisos**: las seis `ledger_*` en `auto`. `ledger_transactions` no se expone. Las `finance_*` no cambian.
+  3. **Regla de fuentes** en el system prompt, `/pensar` y etiquetas de progreso: patrimonio total consolidado con `finance_get_summary`; gastos, saldos bancarios, posiciones/serie de IBKR y consentimientos con `ledger_*`; nunca se suman ni mezclan totales.
+  4. **Vigilante `folio_consents`** (09:30, sin LLM, contrato ADR-027): `evaluate_folio_consents` decide; el adaptador reconecta Folio si hace falta y aplica en Google Calendar un evento de día completo por caducidad, idempotente por el marcador `folio-consent:<proveedor>:<caducidad>` (adopta el existente, mueve al renovar, nunca borra). `needs_reauth`/`expired` solo avisan por Telegram, una vez por transición (decisión del usuario del 2026-12-06). `FOLIO_CONSENT_LEAD_DAYS` (7) fija la antelación; 0 lo desactiva.
+- **Alternativas descartadas**:
+  - Un puente stdio→HTTP externo (`mcp-remote` o similar): otra dependencia y otro proceso para algo que el SDK ya trae.
+  - Exigir `ledger_consents` en `required_mcp_tools`: el motor no ejecutaría el vigilante si Folio arrancó después que Alfred, justo cuando más falta hace reconectar.
+  - Crear también un evento para `needs_reauth`/`expired`: el usuario prefiere solo el aviso inmediato.
+  - Exponer `ledger_transactions`: movimientos uno a uno hacia el LLM sin una necesidad clara.
+- **Consecuencias**:
+  - `httpx2` pasa a ser dependencia declarada (ya venía con `mcp`; sin paquetes nuevos en `uv.lock`).
+  - Las `ledger_*` solo aparecen en la conversación si Folio estaba activo al arrancar Alfred (o tras reiniciarlo).
+  - Ocho vigilantes en `WATCHERS`.
+

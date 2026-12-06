@@ -96,6 +96,43 @@ def test_default_permissions_file():
         assert gate.get_level("hevy_delete_account") == PermissionLevel.DENY
 
 
+FOLIO_LEDGER_TOOLS = (
+    "ledger_import_status",
+    "ledger_balances",
+    "ledger_positions",
+    "ledger_net_worth",
+    "ledger_consents",
+    "ledger_spending",
+)
+
+
+def test_folio_ledger_tools_are_auto_and_finance_tools_stay():
+    """Folio (ADR-028): solo las 6 lecturas agregadas en auto; finance_* se mantiene intacto."""
+    from pathlib import Path
+
+    import yaml
+
+    config = Path("config/permissions.yaml")
+    raw = yaml.safe_load(config.read_text(encoding="utf-8"))["tools"]
+    gate = PermissionGate(config_path=config)
+    for name in FOLIO_LEDGER_TOOLS:
+        assert gate.get_level(name) == PermissionLevel.AUTO, name
+    auto_ledger = sorted(n for n in raw if n.startswith("ledger_") and raw[n] == "auto")
+    assert auto_ledger == sorted(FOLIO_LEDGER_TOOLS)
+    # Movimientos uno a uno: denegado explícitamente (defensa en profundidad)
+    assert raw["ledger_transactions"] == "deny"
+    assert gate.get_level("ledger_transactions") == PermissionLevel.DENY
+    for name in (
+        "finance_get_summary",
+        "finance_list_positions",
+        "finance_sync",
+        "broker_live_sync",
+        "broker_sync",
+        "openbanking_sync",
+    ):
+        assert gate.get_level(name) == PermissionLevel.AUTO, name
+
+
 def test_permission_gate_fail_closed_on_missing_file(tmp_path):
     """S2: Si el archivo permissions.yaml no existe, se deniegan todas las herramientas (fail-closed)."""
     non_existent = tmp_path / "does_not_exist.yaml"

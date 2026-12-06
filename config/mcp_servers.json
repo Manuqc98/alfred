@@ -43,6 +43,12 @@
         "${HOME}/reposPersonales/tradeando-bot/scripts/mcp_server.py"
       ],
       "env": {}
+    },
+    "folio": {
+      "url": "http://127.0.0.1:8791/mcp",
+      "headers": {
+        "Authorization": "Bearer ${FOLIO_TOKEN}"
+      }
     }
   }
 }

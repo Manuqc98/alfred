@@ -38,6 +38,7 @@ El agente las invoca de forma autónoma:
 - **Gimnasio (Hevy):** `hevy_query_sql` (`mode=ro`), `hevy_exercise_progression`, `hevy_get_folders`, `hevy_list_routines`, `hevy_search_exercises`, `hevy_check_new_workouts`, `hevy_sync`, `hevy_sync_csv`, `hevy_sync_incremental`, `hevy_regenerate_dashboards`, `hevy_create_folder`, `hevy_create_routine`, `hevy_update_routine`.
 - **Agenda y Tareas:** `gcal_status`, `gcal_list_events`, `gcal_create_event`, `gcal_update_event`, `gtasks_list_tasks`, `gtasks_create_task`, `gtasks_update_task`.
 - **Finanzas y sincronizaciones:** `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync`.
+- **Folio (MCP HTTP de solo lectura, ADR-028):** `ledger_import_status`, `ledger_balances`, `ledger_positions`, `ledger_net_worth`, `ledger_consents`, `ledger_spending`. Devuelven agregados; `ledger_transactions` (movimientos uno a uno) no se lista, así que nunca es `auto` ni entra en tareas de fondo.
 - **Lectura y Cine:** `books_search`, `books_get_summary`, `books_sync`, `letterboxd_search`, `letterboxd_get_summary`, `letterboxd_sync`.
 - **Web:** `web_search`, `web_browse`.
 - **Termo y lavadora (`wiz-termo-pvpc`):** `termo_plan`, `termo_estado`, `pvpc_precios`, `lavadora_mejor_inicio`, `lavadora_reservar`, `lavadora_cancelar`. Consultan el demonio local o guardan reservas de la lavadora; ninguna enciende ni apaga nada.
@@ -119,6 +120,11 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
   - Sus avisos se añaden a la conversación como los demás mensajes automáticos. Llevan nombres de equipos que vienen de internet: se limpian en código (solo letras, cifras y signos de nombre; 40 caracteres como mucho).
   - El enlace de cada partido que da OddsPapi solo se pone si es HTTPS y apunta a una de las casas (`LINK_DOMAINS`); otro dominio, como una web que imitara a la casa, se queda sin enlace.
   - Una revisión completa tiene un tope de 120 s, y la espera que pida OddsPapi (`retryMs`) se limita a 10 s: un servidor lento no deja el job colgado.
+- Consentimientos de Folio (`folio_consents`, ADR-028), sin LLM:
+  - Solo lee `ledger_consents` y escribe en Google Calendar con `gcal_list_events`, `gcal_create_event` y `gcal_update_event` (🟢). Nunca llama a `gcal_delete_event`: un evento sobrante lo borra el usuario.
+  - Solo toca eventos con su marcador `folio-consent:<proveedor>:<caducidad>` en la descripción; adopta el que ya exista en vez de duplicarlo.
+  - `needs_reauth`/`expired` solo generan un aviso por Telegram, sin evento.
+  - El log solo guarda el tipo de error y mensajes fijos, nunca proveedores, fechas ni el token.
 - Duchas tras un entreno (ADR-020): el código, no el LLM, llama a `termo_ducha(omitir=true)` aunque sea 🟡 `confirm`, porque el usuario lo pidió como automatismo.
   - Solo omite duchas de hoy, nunca la primera, cuando hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, y solo una vez al día. Nunca enciende el termo ni toca su modo.
   - Riesgo aceptado: una invitación de calendario de otra persona con esa palabra en el título quitaría la ducha de la noche. El briefing lo dice y el usuario la recupera con una frase.
@@ -132,6 +138,7 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 - Los logs (`journalctl`) registran nombre de herramienta y nivel de permiso, nunca el texto de las transcripciones de voz ni credenciales.
 - El manejador de errores de Telegram registra el tipo de la excepción y su traza, nunca el contenido del update que la causó.
 - El receptor de salud registra los días y registros recibidos por tipo y los rechazos, nunca valores ni el token.
+- El token de Folio (`FOLIO_TOKEN`) solo se lee de su fichero local (`FOLIO_TOKEN_PATH`, `0600`) al conectar y viaja en `Authorization: Bearer` hacia `127.0.0.1`. Si falta, el log nombra la variable, nunca un valor; los errores de conexión no lo incluyen (va en cabecera, no en la URL).
 - OddsPapi exige la clave en la URL (`apiKey`). Por eso `httpx` va a `WARNING` en `main.py` y no registra las URLs, y los errores del vigilante de la SM1 solo guardan su tipo o el código de OddsPapi. La respuesta de `/v4/account` lleva la clave y el correo de la cuenta: se lee la cuota y no se guarda ni se registra.
 - El consumo del LLM (`llm_usage` en `alfred.db` y la línea `Uso LLM` del log) guarda solo modelo, nombre de la tarea, recuentos de tokens y coste estimado, nunca contenido.
 

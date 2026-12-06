@@ -6,7 +6,7 @@ Alfred no reinventa la rueda. Reutiliza al 100% las herramientas, APIs y bases d
 
 ## 1. Servidores MCP Integrados
 
-Alfred se conecta como cliente MCP mediante el protocolo oficial sobre transporte `stdio` a cuatro servidores locales:
+Alfred se conecta como cliente MCP mediante el protocolo oficial a cinco servidores locales por `stdio` y a uno, Folio, por **Streamable HTTP** en `127.0.0.1` (ADR-028):
 
 ```mermaid
 graph LR
@@ -19,6 +19,10 @@ graph LR
         TP["wiz-termo-pvpc MCP (8 tools)"]
         TR["tradeando MCP (3 tools)"]
     end
+
+    subgraph HTTPServers ["Servidores MCP Locales (Streamable HTTP)"]
+        FO["folio MCP (6 tools ledger_*)"]
+    end
     
     subgraph DataSources ["Bases de Datos & Servicios"]
         Hevy[(Hevy Fitness SQLite)]
@@ -29,6 +33,7 @@ graph LR
         VaultREST[(Obsidian Local REST API)]
         Termo[(Demonio del termo · API 127.0.0.1:8787)]
         TradeState[(Estado del bot de Tradeando · state/*.json)]
+        Ledger[(Libro mayor de Folio · PostgreSQL)]
     end
     
     Alfred <-->|stdio JSON-RPC| SC
@@ -36,6 +41,7 @@ graph LR
     Alfred <-->|stdio JSON-RPC| MD
     Alfred <-->|stdio JSON-RPC| TP
     Alfred <-->|stdio JSON-RPC| TR
+    Alfred <-->|HTTP + Bearer · 127.0.0.1:8791| FO
     
     SC --> VaultDirect
     SC --> Hevy
@@ -45,6 +51,7 @@ graph LR
     OB --> VaultREST
     TP -->|HTTP| Termo
     TR -->|lectura| TradeState
+    FO -->|rol de solo lectura| Ledger
 ```
 
 ---
@@ -91,12 +98,22 @@ Alfred utiliza los binarios, entornos virtuales y scripts existentes en tu siste
       "command": "${HOME}/reposPersonales/tradeando-bot/.venv/bin/python",
       "args": ["${HOME}/reposPersonales/tradeando-bot/scripts/mcp_server.py"],
       "env": {}
+    },
+    "folio": {
+      "url": "http://127.0.0.1:8791/mcp",
+      "headers": {"Authorization": "Bearer ${FOLIO_TOKEN}"}
     }
   }
 }
 ```
 
-> **Nota de Seguridad:** Las variables de entorno con secretos (`OBSIDIAN_API_KEY`, tokens) se inyectan en tiempo de ejecución desde el archivo `.env` de Alfred, manteniendo `mcp_servers.json` libre de secretos estáticos.
+- **Entradas `command` (stdio):** Alfred lanza el proceso con `args` y `env` resueltos.
+- **Entradas `url` (Streamable HTTP, ADR-028):** Alfred abre un `httpx2.AsyncClient` con las `headers` resueltas y el transporte `streamable_http_client` del SDK `mcp`; el resto (`ClientSession`, `initialize`, `list_tools`) es igual que en stdio.
+  - `${FOLIO_TOKEN}` se lee, sin espacios finales, del fichero `FOLIO_TOKEN_PATH` (por defecto `~/.config/folio/token`, permisos `0600`). Nunca va en `.env`, en `mcp_servers.json` ni en los logs.
+  - Si falta el fichero o una variable de las cabeceras queda vacía, el servidor se omite con un aviso que solo nombra la variable. Si Folio está caído o rechaza el token, el fallo queda contenido y Alfred arranca sin sus herramientas.
+  - El vigilante de consentimientos (`folio_consents`) reintenta la conexión con `connect_server("folio")` a las 09:30 si Folio arrancó después que Alfred. En la conversación, las `ledger_*` vuelven tras `systemctl --user restart alfred`.
+
+> **Nota de Seguridad:** Las variables de entorno con secretos (`OBSIDIAN_API_KEY`, tokens) se inyectan en tiempo de ejecución desde el archivo `.env` de Alfred (o, para `FOLIO_TOKEN`, desde su fichero local), manteniendo `mcp_servers.json` libre de secretos estáticos.
 
 ---
 
@@ -182,6 +199,17 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 - **Llamadas automáticas, sin LLM** (`finance/update.py`):
   - `broker_sync` cada viernes a las 15:00 (`ibkr_weekly`). El informe se calcula leyendo `IBKR_FlexStatement_Live.csv` de `FINANCE_EXTRACTS_DIR`: `CostBasisMoney` y `FifoPnlUnrealized`, que `finance.sqlite` no guarda.
   - `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary` desde el botón «📊 Actualizar patrimonio».
+
+### 4.4b. Folio: libro mayor financiero local (`ledger_*`, ADR-028)
+Seis lecturas agregadas, todas 🟢 `auto` y de solo lectura (Folio las sirve con un rol de PostgreSQL sin escritura):
+- `ledger_import_status()`: 🟢 Estado de las últimas importaciones por fuente.
+- `ledger_balances()`: 🟢 Saldos de las cuentas bancarias (ING, Kutxabank).
+- `ledger_positions()`: 🟢 Posiciones y valor de mercado (IBKR).
+- `ledger_net_worth(from, to)`: 🟢 Serie diaria del patrimonio que cubre Folio.
+- `ledger_consents()`: 🟢 Consentimientos bancarios por proveedor (`status`, `validUntil`, `daysRemaining`). Lo usa también el vigilante `folio_consents`.
+- `ledger_spending(from, to)`: 🟢 Gastos por categoría y divisa, sin traspasos internos.
+- `ledger_transactions` **no se expone** (no está en `permissions.yaml`): los movimientos uno a uno no salen hacia el LLM.
+- **Regla de fuentes** (prompt, `/pensar`): el patrimonio neto total consolidado sigue saliendo de `finance_get_summary` mientras Folio completa su cobertura; gastos, saldos de ING/Kutxabank, posiciones y serie diaria de IBKR y consentimientos, de las `ledger_*`. **Nunca se suman ni mezclan** totales de ambas fuentes.
 
 ### 4.5. Lectura, Cine y Conversión
 - `books_search(query, limit)` / `books_get_summary()`: 🟢 Consulta de biblioteca personal y listas de lectura.

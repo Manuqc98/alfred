@@ -261,6 +261,20 @@ class Settings(BaseSettings):
         ge=0,
         description="Minutos entre revisiones del estado del PC (config/pc_watch.yaml); 0 = desactivado",
     )
+    # Folio (libro mayor financiero local, ADR-028): MCP por HTTP y vigilante de consentimientos
+    folio_token_path: str = Field(
+        default="~/.config/folio/token",
+        description="Fichero local con el token Bearer del MCP de Folio (sin él no se conecta)",
+    )
+    folio_consent_lead_days: int = Field(
+        default=7,
+        ge=0,
+        le=90,
+        description=(
+            "Días de antelación del recordatorio de renovación de consentimientos bancarios de "
+            "Folio; 0 = vigilante desactivado"
+        ),
+    )
     weather_latitude: Optional[float] = Field(
         default=None,
         ge=-90,
