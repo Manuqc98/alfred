@@ -37,7 +37,7 @@ El agente las invoca de forma autónoma:
 - **Obsidian / Vault (lectura):** `vault_status_and_index`, `vault_search`, `vault_read_note` y las lecturas de `mcp-obsidian` (`obsidian_get_file_contents`, `obsidian_batch_get_file_contents`, `obsidian_list_files_in_vault`, `obsidian_list_files_in_dir`, `obsidian_simple_search`, `obsidian_complex_search`, `obsidian_search_by_tag`, `obsidian_get_frontmatter`, `obsidian_get_periodic_note`, `obsidian_get_recent_periodic_notes`, `obsidian_get_recent_changes`, `obsidian_get_active_note`, `obsidian_list_commands`).
 - **Gimnasio (Hevy):** `hevy_query_sql` (`mode=ro`), `hevy_exercise_progression`, `hevy_get_folders`, `hevy_list_routines`, `hevy_search_exercises`, `hevy_check_new_workouts`, `hevy_sync`, `hevy_sync_csv`, `hevy_sync_incremental`, `hevy_regenerate_dashboards`, `hevy_create_folder`, `hevy_create_routine`, `hevy_update_routine`.
 - **Agenda y Tareas:** `gcal_status`, `gcal_list_events`, `gcal_create_event`, `gcal_update_event`, `gtasks_list_tasks`, `gtasks_create_task`, `gtasks_update_task`.
-- **Folio (MCP HTTP de solo lectura, ADR-028/029), única fuente financiera:** `ledger_import_status`, `ledger_balances`, `ledger_positions`, `ledger_net_worth`, `ledger_consents`, `ledger_spending`. Devuelven agregados; `ledger_transactions` (movimientos uno a uno) está en `deny`, así que nunca es `auto` ni entra en tareas de fondo.
+- **Folio (MCP HTTP de solo lectura, ADR-028/029/030), única fuente financiera:** `ledger_import_status`, `ledger_balances`, `ledger_positions`, `ledger_net_worth`, `ledger_consents`, `ledger_spending`. Devuelven agregados; Folio no expone movimientos uno a uno. Cualquier `ledger_*` nueva que apareciera no está en el YAML, así que caería en `confirm` por defecto y nunca sería `auto` ni entraría en tareas de fondo.
 - **Lectura y Cine:** `books_search`, `books_get_summary`, `books_sync`, `letterboxd_search`, `letterboxd_get_summary`, `letterboxd_sync`.
 - **Web:** `web_search`, `web_browse`.
 - **Termo y lavadora (`wiz-termo-pvpc`):** `termo_plan`, `termo_estado`, `pvpc_precios`, `lavadora_mejor_inicio`, `lavadora_reservar`, `lavadora_cancelar`. Consultan el demonio local o guardan reservas de la lavadora; ninguna enciende ni apaga nada.
@@ -68,8 +68,8 @@ Nunca se exponen al LLM y se rechazan también en `MCPManager.call_tool`:
 - `obsidian_delete_file` (el vault no se borra desde Alfred).
 - `obsidian_execute_command` (comandos arbitrarios en Obsidian).
 - `hevy_delete_account`.
-- `broker_live_login`, `broker_configure` (credenciales y 2FA fuera de prompts).
-- `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync` (ADR-029): la extracción y la sincronización financieras son de Folio; Alfred no puede invocarlas ni desde el LLM ni desde su código (`MCPManager.call_tool` rechaza cualquier `deny`).
+
+Las herramientas financieras legadas de `segundo-cerebro` (login, extracción y sincronización de brokers y bancos) ya no figuran aquí: se **eliminaron** del servidor y de `permissions.yaml` (ADR-030). La extracción y la sincronización financieras son solo de Folio.
 
 ### Caducidad de las confirmaciones y deshacer memoria
 - Las acciones pendientes viven en memoria (`ActionRegistry`) 10 minutos; las instantáneas de deshacer memoria (`MemoryUndoRegistry`), 30 minutos (y se consumen al primer toque).

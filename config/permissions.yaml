@@ -51,9 +51,8 @@ tools:
   gmail_list_unread: auto
   gmail_read_thread: auto
 
-  # Folio (libro mayor local, ADR-028/029): ÚNICA fuente financiera, MCP HTTP de solo lectura
-  # con agregados. ledger_transactions se deniega a propósito (movimientos uno a uno)
-  ledger_transactions: deny
+  # Folio (libro mayor local, ADR-028/029/030): ÚNICA fuente financiera, MCP HTTP de solo lectura
+  # que expone solo estas 6 herramientas de lectura agregada (sin movimientos uno a uno)
   ledger_import_status: auto
   ledger_balances: auto
   ledger_positions: auto
@@ -154,13 +153,3 @@ tools:
   obsidian_delete_file: deny
   obsidian_execute_command: deny
   hevy_delete_account: deny
-  broker_live_login: deny
-  broker_configure: deny
-  # Finanzas legadas de segundo-cerebro (ADR-029): Folio extrae y sincroniza; Alfred solo lee
-  # sus vistas con las ledger_* de arriba
-  finance_get_summary: deny
-  finance_list_positions: deny
-  finance_sync: deny
-  broker_live_sync: deny
-  broker_sync: deny
-  openbanking_sync: deny

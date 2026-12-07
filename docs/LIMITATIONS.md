@@ -43,7 +43,7 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - **Long Polling**: Alfred utiliza Long Polling en lugar de Webhooks. Esto simplifica el despliegue al no requerir IP pública, puertos abiertos ni certificados SSL, pero introduce una latencia intrínseca de entre 200ms y 500ms en la recepción de mensajes.
 
 ### D. Finanzas: solo Folio, datos tan recientes como su última importación
-- **Alfred no sincroniza ni importa nada financiero** (ADR-029): las `finance_*`, `broker_*` y `openbanking_*` de `segundo-cerebro` están en `deny`. Folio extrae y sincroniza; Alfred solo lee sus vistas (`ledger_*`). Si Folio no responde, no hay otra fuente.
+- **Alfred no sincroniza ni importa nada financiero** (ADR-029/030): las herramientas financieras legadas se eliminaron de `segundo-cerebro` y de `config/permissions.yaml`. Folio extrae y sincroniza; Alfred solo lee sus vistas (`ledger_*`). Si Folio no responde, no hay otra fuente.
 - **Informe de los viernes (`ibkr_weekly`)**: muestra el valor de mercado y el peso de cada posición al último precio que conoce Folio, y por proveedor (IBKR, Trade Republic) posiciones, efectivo o margen, neto y variación semanal.
   - Folio no guarda el coste de compra: **ya no hay rentabilidad latente** (P&L) por activo ni «las que más ganan / pierden».
   - `ledger_positions` no indica el proveedor de cada posición: la lista es de toda la cartera.

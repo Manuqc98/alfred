@@ -1,6 +1,10 @@
 """Tests para el generador de System Prompt."""
 
+import re
+from pathlib import Path
+
 from alfred.agent.prompt import build_system_prompt
+from alfred.security.permissions import PermissionGate, PermissionLevel
 
 
 def test_build_system_prompt_content():
@@ -132,26 +136,26 @@ def test_deep_think_prompt_forbids_mcp_calls_and_write_claims():
 
 
 def test_system_prompt_routes_all_finance_to_folio_only():
-    """ADR-029: toda consulta financiera sale de las ledger_* de Folio; nada de finance_*."""
+    """ADR-029/030: toda consulta financiera sale de las 6 ledger_* de Folio."""
     from alfred.agent.prompt import DEEP_GATHER_PROMPT, DEEP_THINK_PROMPT
 
     prompt = build_system_prompt()
     assert "la única fuente es **Folio**" in prompt
     assert "**Patrimonio neto consolidado**" in prompt
-    for tool in (
+    folio_tools = {
         "ledger_spending",
         "ledger_balances",
         "ledger_positions",
         "ledger_net_worth",
         "ledger_consents",
         "ledger_import_status",
-    ):
+    }
+    for tool in folio_tools:
         assert f"`{tool}`" in prompt, tool
         assert f"`{tool}`" in DEEP_GATHER_PROMPT, tool
+    # Las únicas ledger_* nombradas en los prompts son las 6 de lectura agregada de Folio
     for text in (prompt, DEEP_GATHER_PROMPT, DEEP_THINK_PROMPT):
-        assert "ledger_transactions" not in text
-        for legacy in ("finance_", "broker_", "openbanking_"):
-            assert legacy not in text, legacy
+        assert set(re.findall(r"\bledger_[a-z_]+", text)) <= folio_tools
     assert "consentimientos de Folio" in prompt
     assert "Extractos mensuales de ING" in prompt
     assert "solo de Folio (`ledger_*`" in DEEP_THINK_PROMPT
@@ -171,5 +175,7 @@ def test_deep_think_and_progress_include_folio_read_tools():
         "ledger_consents",
         "ledger_spending",
     }
-    assert not {n for n in DEEP_GATHER_TOOLS if n.startswith(("finance_", "broker_"))}
+    # /pensar solo recoge herramientas en auto en permissions.yaml (las 6 ledger_* para finanzas)
+    gate = PermissionGate(config_path=Path("config/permissions.yaml"))
+    assert all(gate.get_level(n) == PermissionLevel.AUTO for n in DEEP_GATHER_TOOLS)
     assert ("ledger_", "📈 Consultando finanzas…") in _PROGRESS_LABELS

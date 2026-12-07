@@ -561,3 +561,22 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - El informe de los viernes pierde el P&L latente y «las que más ganan / pierden» (Folio no guarda el coste de compra); gana el desglose por proveedor y la variación semanal.
   - El botón «📊 Actualizar patrimonio» ya no importa extractos: solo lee de Folio.
   - Nueve vigilantes en `WATCHERS`.
+
+## ADR-030: Retirada Definitiva de las Herramientas Financieras Legadas de `segundo-cerebro`
+
+- **Estado**: Aceptado (2026-12-07).
+- **Contexto**:
+  - Desde ADR-029 Folio es la única fuente financiera y las ocho herramientas financieras legadas de `segundo-cerebro` (consulta, extracción, sincronización y login de brokers y bancos) solo seguían existiendo para estar en `deny`.
+  - Mantenerlas registradas obligaba a conservar en `~/.gemini/config/` sus módulos cliente y credenciales de bancos y brokers sin ningún uso, y a mantener entradas muertas en `config/permissions.yaml` y en los tests.
+  - Folio solo expone seis lecturas agregadas `ledger_*`; la entrada en `deny` de su herramienta de movimientos uno a uno era defensiva frente a una herramienta que no existe.
+- **Decisión**:
+  1. **`segundo-cerebro`** (fuera de git, con respaldo previo en `~/.gemini/config/backups/`): se elimina la sección financiera de `segundo_cerebro_mcp.py` (las 8 herramientas MCP y sus 4 alias Python). Sus 4 módulos cliente y 5 ficheros de credenciales y certificados se **mueven** (no se borran) a una carpeta de respaldo con permisos `0700`. No se tocan `mcp-venv/` ni la sesión de `pytr`, que Folio sigue usando para Trade Republic.
+  2. **Alfred**: se eliminan de `config/permissions.yaml` las ocho entradas legadas en `deny` y la de movimientos uno a uno de Folio; las seis `ledger_*` quedan en `auto` como únicas herramientas financieras. Se retiran las etiquetas de progreso legadas de `gateway/turn.py` (se conserva `ledger_`).
+  3. **Tests en positivo**: en vez de listar nombres prohibidos, comprueban que las `ledger_*` del YAML son exactamente las seis de Folio, que ninguna clave usa los prefijos legados, que el código financiero solo llama a las `ledger_*` y que `/pensar` solo recoge herramientas en `auto`.
+- **Alternativas descartadas**:
+  - Mantener las entradas en `deny` como defensa en profundidad: protegen contra herramientas que ya no existen en ningún servidor y ensucian la configuración.
+  - Borrar los módulos y credenciales legados: irreversible; moverlos a un respaldo `0700` permite restaurarlos si hiciera falta.
+- **Consecuencias**:
+  - `segundo-cerebro` pasa de 53 a 45 herramientas tras reiniciarlo.
+  - Si un servidor volviera a exponer una herramienta financiera no listada, el `PermissionGate` la clasificaría en `confirm` (por defecto) y no en `deny`: nunca sería `auto`, pero sería visible para el LLM con confirmación. Cualquier herramienta nueva debe clasificarse en `permissions.yaml` (`AGENTS.md`).
+  - Restaurar: copiar el respaldo `.bak` sobre `segundo_cerebro_mcp.py` y devolver los ficheros de la carpeta de respaldo a `~/.gemini/config/`.

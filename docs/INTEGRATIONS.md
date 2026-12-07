@@ -188,9 +188,7 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 - Sin envío, borradores, etiquetado ni borrado (el scope no lo permite). Activación: habilitar la Gmail API en el proyecto de Google Cloud y reautorizar con `setup_gcal_oauth.py`.
 
 ### 4.4. Finanzas e Inversiones
-Desde ADR-029, **Folio es la única fuente financiera** de Alfred (§4.4b). Las herramientas financieras legadas de `segundo-cerebro` siguen existiendo en su servidor, pero están 🔴 **bloqueadas** (`deny`) para el LLM y para el código de Alfred: Folio extrae y sincroniza; Alfred solo lee sus vistas.
-- 🔴 `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync`, `openbanking_sync`: denegadas.
-- 🔴 `broker_live_login`, `broker_configure`: denegadas (2FA y credenciales fuera de prompts).
+Desde ADR-029, **Folio es la única fuente financiera** de Alfred (§4.4b): Folio extrae y sincroniza; Alfred solo lee sus vistas. Las herramientas financieras legadas de `segundo-cerebro` (extracción, sincronización y login de brokers y bancos) **se eliminaron** de su servidor y de `config/permissions.yaml` (ADR-030); sus módulos y credenciales quedan archivados fuera de uso en `~/.gemini/config/backups/`.
 - **Llamadas automáticas, sin LLM** (solo lectura de Folio):
   - `ledger_positions` y `ledger_net_worth` cada viernes a las 15:00 (`ibkr_weekly`, `engine.py:run_ibkr_report`).
   - `ledger_net_worth`, `ledger_consents` y `ledger_import_status` desde el botón «📊 Actualizar patrimonio» (`finance/update.py`).
@@ -203,7 +201,7 @@ Seis lecturas agregadas, todas 🟢 `auto` y de solo lectura (Folio las sirve co
 - `ledger_net_worth(from, to)`: 🟢 Serie diaria del patrimonio que cubre Folio.
 - `ledger_consents()`: 🟢 Consentimientos bancarios por proveedor (`status`, `validUntil`, `daysRemaining`). Lo usa también el vigilante `folio_consents`.
 - `ledger_spending(from, to)`: 🟢 Gastos por categoría y divisa, sin traspasos internos.
-- `ledger_transactions` **no se expone** (`deny` en `permissions.yaml`): los movimientos uno a uno no salen hacia el LLM.
+- Folio no expone ninguna herramienta de movimientos uno a uno: solo estas seis lecturas agregadas están en `permissions.yaml` (ADR-030).
 - **Regla de fuentes** (prompt, `/pensar`, ADR-029): toda consulta financiera (patrimonio neto consolidado y por proveedor, posiciones, saldos, gastos y consentimientos) sale **solo** de las `ledger_*`.
 - **Extractos de ING fuera de PSD2** (Cuenta Naranja, Plan de Pensiones y Préstamo Personal): Folio no puede sincronizarlos; el vigilante `ing_manual_extracts` recuerda cargarlos el primer domingo de cada mes (`PROACTIVITY_ENGINE.md` §16).
 

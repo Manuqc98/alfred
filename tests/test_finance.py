@@ -12,14 +12,14 @@ from alfred.finance.ibkr_report import _week_before, as_float, format_ibkr_repor
 from alfred.finance.update import FOLIO_UNAVAILABLE, update_wealth
 from alfred.vault.capture import ExtractStore
 
-# Herramientas que Alfred ya no puede invocar (ADR-029): extracción directa o datos legados
-DENIED_FINANCE_TOOLS = {
-    "finance_get_summary",
-    "finance_list_positions",
-    "finance_sync",
-    "broker_live_sync",
-    "broker_sync",
-    "openbanking_sync",
+# Únicas herramientas financieras que Alfred invoca (ADR-029/030): lecturas agregadas de Folio
+FOLIO_LEDGER_TOOLS = {
+    "ledger_import_status",
+    "ledger_balances",
+    "ledger_positions",
+    "ledger_net_worth",
+    "ledger_consents",
+    "ledger_spending",
 }
 
 POSITIONS = {
@@ -237,7 +237,7 @@ async def test_update_wealth_reads_only_folio_and_summarises_net_worth():
     assert "⚠️ Kutxabank: necesita reautorización" in text
     assert "Última importación: ing_pdf el 05/12/2026" in text
     assert _called(mcp) == {"ledger_net_worth", "ledger_consents", "ledger_import_status"}
-    assert not _called(mcp) & DENIED_FINANCE_TOOLS
+    assert _called(mcp) <= FOLIO_LEDGER_TOOLS
 
 
 @pytest.mark.parametrize(
@@ -248,7 +248,7 @@ async def test_update_wealth_reports_folio_unavailable_without_details(net_worth
     mcp = _mcp({"ledger_net_worth": net_worth})
     text = await update_wealth(mcp)
     assert text == FOLIO_UNAVAILABLE and "detalle-privado" not in text
-    assert not _called(mcp) & DENIED_FINANCE_TOOLS
+    assert _called(mcp) <= FOLIO_LEDGER_TOOLS
 
 
 async def test_update_wealth_reconnects_folio_and_tolerates_missing_status():
@@ -303,7 +303,7 @@ async def test_ibkr_weekly_job_reads_folio_reports_and_records(tmp_path):
     await engine._run_job(job.id)
 
     assert _called(mcp) == {"ledger_positions", "ledger_net_worth"}
-    assert not _called(mcp) & DENIED_FINANCE_TOOLS
+    assert _called(mcp) <= FOLIO_LEDGER_TOOLS
     sent = app.bot.send_message.await_args.kwargs
     assert sent["parse_mode"] == ParseMode.HTML and "Datos de Folio" in sent["text"]
     recorded = orchestrator.record_proactive_message.await_args.args
@@ -326,7 +326,7 @@ async def test_run_ibkr_report_when_folio_is_down(tmp_path, bot_data_mcp):
 
     assert "No he podido consultar Folio" in text and "detalle-privado" not in text
     if bot_data_mcp:
-        assert not _called(mcp) & DENIED_FINANCE_TOOLS
+        assert _called(mcp) <= FOLIO_LEDGER_TOOLS
 
 
 async def test_run_ibkr_report_without_net_worth_still_lists_positions(tmp_path):

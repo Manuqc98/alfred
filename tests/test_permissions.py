@@ -13,7 +13,7 @@ tools:
   vault_read_note: auto
   vault_write_note: confirm
   obsidian_delete_file: confirm_destructive
-  broker_live_login: deny
+  hevy_delete_account: deny
 """
     )
 
@@ -22,7 +22,7 @@ tools:
     assert gate.get_level("vault_read_note") == PermissionLevel.AUTO
     assert gate.get_level("vault_write_note") == PermissionLevel.CONFIRM
     assert gate.get_level("obsidian_delete_file") == PermissionLevel.CONFIRM_DESTRUCTIVE
-    assert gate.get_level("broker_live_login") == PermissionLevel.DENY
+    assert gate.get_level("hevy_delete_account") == PermissionLevel.DENY
 
     # Herramienta no registrada en yaml -> fail-safe CONFIRM por defecto
     assert gate.get_level("herramienta_desconocida") == PermissionLevel.CONFIRM
@@ -35,7 +35,7 @@ def test_permission_gate_filter_deny(tmp_path):
         """
 tools:
   vault_search: auto
-  broker_live_login: deny
+  hevy_delete_account: deny
   obsidian_execute_command: deny
 """
     )
@@ -43,7 +43,7 @@ tools:
 
     tools = [
         ToolSpec(name="vault_search", description="Buscar", parameters={}),
-        ToolSpec(name="broker_live_login", description="2FA", parameters={}),
+        ToolSpec(name="hevy_delete_account", description="Borrar cuenta", parameters={}),
         ToolSpec(name="obsidian_execute_command", description="Exec", parameters={}),
     ]
 
@@ -92,7 +92,6 @@ def test_default_permissions_file():
             assert gate.get_level(name) == PermissionLevel.AUTO, name
         # Gmail es solo lectura: no hay herramientas de envío registradas como auto
         assert gate.get_level("gmail_send") == PermissionLevel.CONFIRM
-        assert gate.get_level("broker_live_login") == PermissionLevel.DENY
         assert gate.get_level("hevy_delete_account") == PermissionLevel.DENY
 
 
@@ -106,20 +105,12 @@ FOLIO_LEDGER_TOOLS = (
 )
 
 
-LEGACY_FINANCE_TOOLS = (
-    "finance_get_summary",
-    "finance_list_positions",
-    "finance_sync",
-    "broker_live_sync",
-    "broker_sync",
-    "openbanking_sync",
-    "broker_live_login",
-    "broker_configure",
-)
+# Prefijos de las herramientas financieras de segundo-cerebro retiradas (ADR-030)
+RETIRED_FINANCE_PREFIXES = ("finance", "broker", "openbanking")
 
 
-def test_folio_ledger_tools_are_the_only_finance_tools_in_auto():
-    """Folio (ADR-028/029): solo las 6 lecturas agregadas en auto; extracción legada en deny."""
+def test_folio_ledger_tools_are_the_only_finance_tools():
+    """Folio (ADR-028/029/030): solo las 6 lecturas agregadas, en auto; nada legado en el YAML."""
     from pathlib import Path
 
     import yaml
@@ -129,27 +120,11 @@ def test_folio_ledger_tools_are_the_only_finance_tools_in_auto():
     gate = PermissionGate(config_path=config)
     for name in FOLIO_LEDGER_TOOLS:
         assert gate.get_level(name) == PermissionLevel.AUTO, name
-    auto_ledger = sorted(n for n in raw if n.startswith("ledger_") and raw[n] == "auto")
-    assert auto_ledger == sorted(FOLIO_LEDGER_TOOLS)
-    # Movimientos uno a uno: denegado explícitamente (defensa en profundidad)
-    assert raw["ledger_transactions"] == "deny"
-    assert gate.get_level("ledger_transactions") == PermissionLevel.DENY
-    for name in LEGACY_FINANCE_TOOLS:
-        assert raw[name] == "deny", name
-        assert gate.get_level(name) == PermissionLevel.DENY, name
-    finance_auto = sorted(
-        n
-        for n, level in raw.items()
-        if level == "auto" and n.startswith(("finance_", "broker_", "openbanking_", "ledger_"))
-    )
-    assert finance_auto == sorted(FOLIO_LEDGER_TOOLS)
-    # Ocultas al LLM: el modelo no ve ninguna herramienta de extracción directa
-    specs = [
-        ToolSpec(name=n, description="", parameters={})
-        for n in (*LEGACY_FINANCE_TOOLS, "ledger_transactions", *FOLIO_LEDGER_TOOLS)
-    ]
-    visible = {t.name for t in gate.filter_tools_for_llm(specs)}
-    assert visible == set(FOLIO_LEDGER_TOOLS)
+    # Las ledger_* del YAML son exactamente las 6 de Folio y todas en auto
+    ledger = {n: level for n, level in raw.items() if n.startswith("ledger_")}
+    assert ledger == dict.fromkeys(FOLIO_LEDGER_TOOLS, "auto")
+    # Ninguna clave de las finanzas legadas sigue registrada (ni siquiera en deny)
+    assert not [n for n in raw if n.split("_", 1)[0] in RETIRED_FINANCE_PREFIXES]
 
 
 def test_permission_gate_fail_closed_on_missing_file(tmp_path):
