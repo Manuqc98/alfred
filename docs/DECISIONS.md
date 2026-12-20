@@ -630,3 +630,24 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - Alfred depende de que el bot cumpla el contrato v1; si cambia, el aviso dice que la salida no es válida y no envía nada más.
   - El vigilante puede tardar hasta 180 s más en la revisión en que una casa publica (una o dos veces por jornada).
   - Limitación heredada de ADR-021: cada casa se avisa (y se fotografía) una sola vez por jornada, en cuanto publica algún partido. Si publica el resto más tarde, la instantánea no los incluye.
+
+## ADR-033: Contexto del Segundo Cerebro en Tres Capas (Mapa, Prefetch e Índice Híbrido)
+
+- **Estado**: Aceptado (2026-12-20, a petición del usuario).
+- **Contexto**:
+  - Hasta ahora Alfred solo inyectaba `USER.md` y `MEMORY.md` en el prompt; el resto del vault dependía de que el modelo ligero decidiera llamar a `vault_search` (puramente léxico) o `vault_status_and_index`.
+  - El portátil dispone de ~7,6 GiB de RAM total (~1,9 GiB libres con Whisper y servicios activos), por lo que cargar un modelo neuronal local de embeddings en memoria (PyTorch/ONNX) arriesga OOM.
+  - `~/.gemini/config/segundo_cerebro_mcp.py` está fuera de git y es privado; mantener la recuperación híbrida dentro de `alfred` permite versionarla, testearla en CI y compartir la redacción y `alfred.db`.
+- **Decisión**:
+  1. **Fase 1 — Mapa compacto cacheado (`vault/context.py`, `VaultMapCache`)**: genera un resumen determinista de carpetas y notas `.md` del vault (`VAULT_MAP_MAX_CHARS`, por defecto 2500; `VAULT_MAP_TTL_SECONDS`, 600 s), excluyendo carpetas ocultas, `99_Templates`, `99_Attachments`, `ALFRED_VAULT_DIR` y symlinks fuera del vault. Se inyecta redactado y encapsulado en `<untrusted_external_content source="vault_map">` en el system prompt conversacional (y en `/pensar`), omitiéndose en tareas de fondo sin herramientas de vault para preservar la caché implícita de Gemini (ADR-014).
+  2. **Fase 2 — Prefetch automático efímero por turno (`agent/loop.py`)**: en `process_user_message`, si el mensaje tiene señal tras filtrar saludos y comandos (`extract_prefetch_query`), busca hasta `VAULT_PREFETCH_MAX_RESULTS` (3) pistas con límite de tiempo (`VAULT_PREFETCH_TIMEOUT_SECONDS`, 1,5 s), las redacta y las antepone al último mensaje de usuario en `<untrusted_external_content source="vault_context">` sin persistirlas en SQLite ni tocar el system prompt.
+  3. **Fase 3 — Índice híbrido local en `alfred.db` (`vault/index.py`, `HybridVaultIndex`)**: añade `vault_files`, `vault_chunks` y `vault_chunks_fts` (SQLite FTS5 `unicode61 remove_diacritics 2`) con sincronización incremental por `(mtime_ns, size, sha256)` y embeddings opcionales de `gemini-embedding-001` (`768` dimensiones en float32 BLOB, 0 MB de RAM extra, coste único ~0,05 USD para ~2.400 fragmentos). Cada fragmento y cada consulta pasan por `redact_sensitive_data` **antes** de salir al proveedor de embeddings. Combina BM25 y coseno mediante Reciprocal Rank Fusion (RRF), degradando automáticamente a FTS5 puro si no hay clave, hay timeout o error (con enfriamiento de 300 s). Expone la herramienta interna `vault_semantic_search` (`auto`, también en `DEEP_GATHER_TOOLS`).
+- **Alternativas descartadas**:
+  - Embeddings locales con `sentence-transformers`/`fastembed`: consumo elevado de RAM y dependencias pesadas en un portátil ya ajustado.
+  - Modificar `segundo_cerebro_mcp.py`: fuera del repositorio git y sin cobertura en el CI de Alfred.
+  - Inyectar notas completas en el prefetch: dispararía los tokens de entrada y aumentaría la superficie de inyección de prompt; se pasan solo extractos acotados para que el modelo abra la nota completa con `vault_read_note` si encaja.
+- **Consecuencias**:
+  - `alfred.db` crece unos pocos megabytes (texto troceado + vectores float32 compactos) y las búsquedas léxicas bajan de ~1,1 s a ~6 ms.
+  - En el primer arranque con `VAULT_SEMANTIC_ENABLED=true`, el backfill de embeddings corre en segundo plano (`schedule_embedding_refresh`) sin bloquear Telegram y se cancela ordenadamente en `on_post_shutdown`.
+  - Se refuerzan los límites de `redact_sensitive_data` (`(?<![A-Za-z0-9])`) para cubrir IBAN/DNI tras guion bajo en nombres de archivo y se neutralizan cierres `</untrusted_external_content>` dentro de `_wrap_untrusted`.
+

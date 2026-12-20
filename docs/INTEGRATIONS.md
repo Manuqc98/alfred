@@ -221,6 +221,7 @@ Seis lecturas agregadas, todas 🟢 `auto` y de solo lectura (Folio las sirve co
 - `schedule_create(title, when, message?, prompt?)` / `schedule_list()` / `schedule_cancel(id)`: 🟢 Recordatorios y tareas programadas (ver `PROACTIVITY_ENGINE.md`).
 - `memory_add` / `memory_replace` / `memory_remove(file, …)`: 🟢 Memoria a largo plazo en `USER.md` / `MEMORY.md` del vault.
 - `conversation_search(query, limit)`: 🟢 Búsqueda FTS5 en todas las conversaciones (incluidas las archivadas).
+- `vault_semantic_search(query, folder?, limit?)`: 🟢 Búsqueda híbrida (SQLite FTS5 + embeddings `gemini-embedding-001` redactados con RRF) en el Segundo Cerebro (ADR-033); degrada a FTS5 local si no hay API o falla la red.
 - `vault_append(text, note?)`: 🟢 Añade al inbox o a notas de captura sin sobrescribir.
 - `health_summary(fecha?)`: 🟢 Datos del reloj ya resumidos en código (`night_summary` y `week_summary`, §7): el día y los 7 últimos frente a los 7 anteriores. El prompt pide consultarlo antes de recomendar sobre nutrición, sueño, descanso o entreno.
 - `gym_plan_week(semana?, indicaciones?)`: 🟢 Lanza en segundo plano el planificador de gimnasio (ADR-022) para la semana siguiente («actual» para esta) y responde al momento; el plan llega en un mensaje aparte. El prompt pide usarla siempre que el usuario quiera las rutinas de la semana, en vez de crearlas con `hevy_create_routine`. Vetada en tareas de fondo (`BACKGROUND_EXCLUDED_TOOLS`).

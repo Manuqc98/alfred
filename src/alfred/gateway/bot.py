@@ -52,6 +52,7 @@ from alfred.memory.longterm import LongTermMemory
 from alfred.proactivity.engine import ProactivityEngine
 from alfred.vault.capture import ExtractStore, VaultWriter
 from alfred.vault.documents import SUMMARY_TAG, DocumentLibrary, DocumentRoute
+from alfred.vault.index import HybridVaultIndex
 from alfred.voice.transcriber import GeminiTranscriber, WhisperTranscriber
 
 logger = logging.getLogger("alfred.gateway.bot")
@@ -83,6 +84,7 @@ def create_bot_application(
     mcp_manager: Optional[MCPManager] = None,
     long_term_memory: Optional[LongTermMemory] = None,
     vault_writer: Optional[VaultWriter] = None,
+    vault_index: Optional[HybridVaultIndex] = None,
     deep_thinker: Optional[DeepThinker] = None,
     gym_planner: Optional[GymPlanner] = None,
 ) -> Application:
@@ -100,6 +102,15 @@ def create_bot_application(
 
         if long_term_memory:
             long_term_memory.ensure_files()
+
+        if vault_index:
+            try:
+                await vault_index.sync_lexical(force=True)
+            except Exception as exc:
+                logger.warning(
+                    "No se pudo sincronizar el índice léxico del vault (%s).", type(exc).__name__
+                )
+            vault_index.schedule_embedding_refresh()
 
         if mcp_manager:
             logger.info("Iniciando conexiones con servidores MCP...")
@@ -130,6 +141,9 @@ def create_bot_application(
 
     async def on_post_shutdown(app: Application) -> None:
         """Cierre ordenado de subprocesos, motor proactivo y sesiones MCP."""
+        if vault_index:
+            await vault_index.close()
+
         if "proactivity_engine" in app.bot_data:
             app.bot_data["proactivity_engine"].stop()
 
@@ -157,6 +171,7 @@ def create_bot_application(
     application.bot_data["alfred_tone"] = settings.alfred_tone
     application.bot_data["read_later_note"] = settings.read_later_note
     application.bot_data["timezone"] = settings.timezone
+    application.bot_data["vault_index"] = vault_index
     application.bot_data["health_receiver"] = HealthReceiver.from_settings(settings)
     application.bot_data["orchestrator"] = orchestrator
     application.bot_data["transcriber"] = transcriber

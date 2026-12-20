@@ -83,6 +83,7 @@ tools:
 
   # Herramientas internas de Alfred (lectura)
   conversation_search: auto
+  vault_semantic_search: auto
   schedule_list: auto
   # Datos del reloj ya resumidos en código, sin texto libre (ADR-019)
   health_summary: auto

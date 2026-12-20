@@ -30,6 +30,13 @@ from alfred.security.approval import ActionRegistry, MemoryUndoRegistry, Pending
 from alfred.security.permissions import PermissionGate, PermissionLevel
 from alfred.security.redaction import parse_allowlist, redact_sensitive_data
 from alfred.tools.registry import LocalToolRegistry
+from alfred.vault.context import (
+    VaultMapCache,
+    VaultRetriever,
+    extract_prefetch_query,
+    format_vault_hints,
+    sanitize_vault_text,
+)
 
 logger = logging.getLogger("alfred.agent.loop")
 
@@ -38,6 +45,9 @@ SILENT_TOKEN = "[SILENT]"
 STEP_LIMIT_REPLY = "He completado las consultas pero alcancé el límite de pasos operativos."
 
 MEMORY_TOOLS: FrozenSet[str] = frozenset({"memory_add", "memory_replace", "memory_remove"})
+VAULT_CONTEXT_TOOLS: FrozenSet[str] = frozenset(
+    {"vault_read_note", "vault_search", "vault_status_and_index", "vault_semantic_search"}
+)
 # Borrados que el usuario permite sin confirmar en la conversación, pero no a una tarea de
 # fondo: el heartbeat lee correo no confiable y nadie revisaría lo que borra.
 AUTO_DELETE_TOOLS: FrozenSet[str] = frozenset(
@@ -174,7 +184,8 @@ def _prune_proactive_noise(
 
 
 def _wrap_untrusted(source: str, body: str, extra_attrs: str = "") -> str:
-    return f'<untrusted_external_content source="{source}"{extra_attrs}>\n{body}\n</untrusted_external_content>'
+    safe_body = sanitize_vault_text(body)
+    return f'<untrusted_external_content source="{source}"{extra_attrs}>\n{safe_body}\n</untrusted_external_content>'
 
 
 def _shorten_result(result: ToolResult, max_chars: int) -> ToolResult:
@@ -259,6 +270,8 @@ class AgentOrchestrator:
         max_tool_iterations: Optional[int] = None,
         local_tools: Optional[LocalToolRegistry] = None,
         long_term_memory: Optional[LongTermMemory] = None,
+        vault_map: Optional[VaultMapCache] = None,
+        vault_retriever: Optional[VaultRetriever] = None,
         light_provider: Optional[LLMProvider] = None,
         budget: Optional[BudgetMonitor] = None,
     ) -> None:
@@ -272,6 +285,8 @@ class AgentOrchestrator:
         self.memory_undo_registry = MemoryUndoRegistry()
         self.local_tools = local_tools or LocalToolRegistry()
         self.long_term_memory = long_term_memory
+        self.vault_map = vault_map
+        self.vault_retriever = vault_retriever
         self.db_path = db_path or settings.database_path
         self.max_tool_iterations = max_tool_iterations or settings.max_tool_iterations
         self._redaction_allowlist = parse_allowlist(settings.redaction_allowlist)
@@ -295,16 +310,22 @@ class AgentOrchestrator:
     def _resolve_tone(self, tone: Optional[str]) -> str:
         return str(tone or self.settings.alfred_tone or "jarvis")
 
-    def _system_prompt(self, tone: str) -> str:
-        profile = memory = ""
+    def _system_prompt(self, tone: str, *, include_vault_map: bool = True) -> str:
+        profile = memory = vault_map_text = ""
         if self.long_term_memory:
             profile = self.redact(self.long_term_memory.read("user"))
             memory = self.redact(self.long_term_memory.read("memory"))
+        if include_vault_map and self.vault_map:
+            try:
+                vault_map_text = self.redact(self.vault_map.get())
+            except Exception as exc:
+                logger.warning("No se pudo generar el mapa del vault (%s).", type(exc).__name__)
         return build_system_prompt(
             timezone_str=self.settings.timezone,
             tone=tone,
             user_profile=profile,
             long_term_memory=memory,
+            vault_map=vault_map_text,
         )
 
     def _available_tools(
@@ -468,6 +489,34 @@ class AgentOrchestrator:
     # Turnos conversacionales
     # ------------------------------------------------------------------
 
+    async def _build_vault_context_note(self, text: str) -> str:
+        """Busca pistas breves en el vault para este turno, sin bloquear ni fallar si hay error."""
+        if (
+            not self.vault_retriever
+            or not self.settings.vault_prefetch_enabled
+            or self.settings.vault_prefetch_max_results <= 0
+        ):
+            return ""
+        query = extract_prefetch_query(text)
+        if not query:
+            return ""
+        try:
+            hits = await asyncio.wait_for(
+                self.vault_retriever.search(query, limit=self.settings.vault_prefetch_max_results),
+                timeout=self.settings.vault_prefetch_timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Prefetch del vault superó el tiempo límite; continuando sin pistas.")
+            return ""
+        except Exception as exc:
+            logger.warning("Prefetch del vault omitido (%s).", type(exc).__name__)
+            return ""
+
+        hints = format_vault_hints(hits, max_chars=self.settings.vault_prefetch_max_chars)
+        if not hints:
+            return ""
+        return _wrap_untrusted("vault_context", self.redact(hints))
+
     async def process_user_message(
         self,
         text: str,
@@ -481,13 +530,22 @@ class AgentOrchestrator:
             history = await self._load_history(session_id)
             await self._close_orphan_calls(history, session_id)
 
-            # Los adjuntos se envían al LLM en este turno pero solo el texto se persiste
+            # Los adjuntos y pistas del vault se envían al LLM en este turno pero solo el texto se persiste
             user_msg = Message.user(text, attachments=attachments)
             await save_message(self.db_path, user_msg, session_id=session_id)
 
+            vault_note = await self._build_vault_context_note(text)
+            if vault_note:
+                ephemeral_user_msg = replace(
+                    user_msg,
+                    content=f"{vault_note}\n\n{user_msg.content or ''}",
+                )
+            else:
+                ephemeral_user_msg = user_msg
+
             active_tone = self._resolve_tone(tone)
             messages_to_send = (
-                [Message.system(self._system_prompt(active_tone))] + history + [user_msg]
+                [Message.system(self._system_prompt(active_tone))] + history + [ephemeral_user_msg]
             )
 
             return await self._run_tool_loop(
@@ -887,7 +945,12 @@ class AgentOrchestrator:
             include=include_tools,
             exclude=BACKGROUND_EXCLUDED_TOOLS if include_tools is None else frozenset(),
         )
-        system = system_prompt if system_prompt is not None else self._system_prompt(active_tone)
+        has_vault_tools = any(t.name in VAULT_CONTEXT_TOOLS for t in tools)
+        system = (
+            system_prompt
+            if system_prompt is not None
+            else self._system_prompt(active_tone, include_vault_map=has_vault_tools)
+        )
         messages = [Message.system(system), Message.user(prompt)]
         llm = provider or (
             self.light_provider if (light and self.light_provider) else self.provider

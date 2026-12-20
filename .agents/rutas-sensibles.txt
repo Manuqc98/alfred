@@ -15,9 +15,12 @@ src/alfred/gateway/auth.py
 src/alfred/health/receiver.py
 src/alfred/health/schema.py
 
-# Fronteras de escritura en el vault, transporte MCP y aislamiento de agy
+# Fronteras de lectura/escritura en el vault, transporte MCP y aislamiento de agy
 src/alfred/vault/capture.py
 src/alfred/vault/documents.py
+src/alfred/vault/context.py
+src/alfred/vault/index.py
+src/alfred/tools/vault.py
 src/alfred/mcp/client.py
 src/alfred/llm/antigravity.py
 

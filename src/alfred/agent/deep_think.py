@@ -35,6 +35,7 @@ DEEP_GATHER_TOOLS: FrozenSet[str] = frozenset(
     {
         "vault_status_and_index",
         "vault_search",
+        "vault_semantic_search",
         "vault_read_note",
         "hevy_query_sql",
         "hevy_exercise_progression",

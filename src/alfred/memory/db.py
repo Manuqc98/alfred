@@ -143,6 +143,53 @@ async def init_db(db_path: Path) -> None:
         )
         if not fts_exists:
             await db.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');")
+
+        # Índice híbrido del Segundo Cerebro (FTS5 + embeddings opcionales, ADR-033)
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS vault_files (
+                rel_path TEXT PRIMARY KEY,
+                mtime_ns INTEGER NOT NULL,
+                size INTEGER NOT NULL,
+                content_hash TEXT NOT NULL,
+                title TEXT NOT NULL,
+                tags TEXT NOT NULL DEFAULT '',
+                indexed_at TEXT NOT NULL
+            );
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS vault_chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rel_path TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                heading TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                embedding BLOB,
+                embedding_model TEXT,
+                embedding_dim INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(rel_path, chunk_index)
+            );
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_vault_chunks_path ON vault_chunks(rel_path);"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_vault_chunks_model ON vault_chunks(embedding_model);"
+        )
+        await db.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS vault_chunks_fts USING fts5(
+                title,
+                rel_path,
+                heading,
+                content,
+                tokenize='unicode61 remove_diacritics 2'
+            );
+            """
+        )
         await db.commit()
 
 

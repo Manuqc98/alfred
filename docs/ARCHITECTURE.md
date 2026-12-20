@@ -113,6 +113,7 @@ graph TD
 - `db.py` — `alfred.db` (modo WAL y espera de 15 s ante bloqueos, mediante `connect_db`, que usan también `schedules.py`, `usage.py` y `health/store.py`; las lecturas JSON de `kv_state` usan `get_json_state` con protección frente a valores corruptos o cambios de tipo):
   - `messages`: historial de todas las sesiones (`/clear` renombra la sesión a `archived_*`, no borra).
   - `messages_fts`: índice FTS5 sobre el contenido, alimentado por trigger; base de `conversation_search`.
+  - `vault_files`, `vault_chunks` y `vault_chunks_fts`: índice híbrido incremental del Segundo Cerebro (SQLite FTS5 + embeddings float32 opcionales, ADR-033).
   - `kv_state`: estado persistente (tono, avisos recientes e IDs de correo ya evaluados del heartbeat `heartbeat_seen_email_ids`, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, aviso diario de termo en `off`, caída del bot de Tradeando, vencimientos ya avisados, incidencias del PC, vigilante de cuotas de la SM1, última recepción de datos del reloj y lo que creó el planificador de gimnasio en cada semana).
   - `health_records`: datos del reloj enviados por la app «Alfred Salud» (ver §3.10).
   - `llm_usage` (`usage.py`): modelo, tarea, tokens y coste estimado de cada petición, sin contenido.
@@ -125,6 +126,7 @@ graph TD
 | `schedule_create` / `schedule_list` / `schedule_cancel` | `schedule.py` | Recordatorios y tareas programadas (ISO 8601 o crontab) |
 | `memory_add` / `memory_replace` / `memory_remove` | `memory.py` | Memoria a largo plazo en el vault |
 | `conversation_search` | `memory.py` | Búsqueda FTS5 en todas las conversaciones |
+| `vault_semantic_search` | `vault.py` | Búsqueda híbrida (FTS5 + embeddings con RRF) en el vault (ADR-033) |
 | `vault_append` | `capture.py` | Añadir al inbox o a notas de captura (append-only) |
 | `health_summary` | `health.py` | Datos del reloj ya resumidos en código, para recomendaciones |
 
@@ -151,6 +153,7 @@ graph TD
 ### 3.8. Vault, Obsidian y PC (`src/alfred/vault/`, `src/alfred/system/`)
 - `VaultWriter`: escritura append-only con rutas canonicalizadas, sin carpetas ocultas, limitada al inbox y a las notas de captura (`config/capture_routes.yaml` + nota de lectura).
 - `documents.py` (`DocumentLibrary`, ADR-031): receta `#resumen`. Guarda el original en `99_Attachments/` sin sobrescribir, valida el JSON del resumen y crea una nota nueva (inbox o carpeta de `config/document_routes.yaml`), con una línea opcional en la nota índice de la ruta.
+- `context.py` e `index.py` (ADR-033): `VaultMapCache` genera el mapa compacto cacheado para el system prompt; `HybridVaultIndex` mantiene el índice incremental FTS5 + embeddings redactados en `alfred.db`, alimenta el prefetch efímero por turno y respalda `vault_semantic_search`.
 - `start_obsidian` lanza Obsidian (Flatpak, `DISPLAY=:0`); tras arrancarlo desde `/status`, `MCPManager.connect_server("mcp-obsidian")` lo conecta en caliente.
 - `pc_watch.py`: comprobaciones del vigilante del PC (servicios de systemd fallidos, ficheros que deben renovarse, discos y batería), declaradas en `config/pc_watch.yaml`.
 

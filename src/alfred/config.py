@@ -213,6 +213,61 @@ class Settings(BaseSettings):
         le=400000,
         description="Caracteres del documento convertido que se envían al LLM para resumirlo",
     )
+    # Contexto automático del Segundo Cerebro (ADR-033)
+    vault_map_max_chars: int = Field(
+        default=2500,
+        ge=0,
+        le=12000,
+        description="Caracteres máximos del mapa compacto del vault en el system prompt (0 = desactivado)",
+    )
+    vault_map_ttl_seconds: int = Field(
+        default=600,
+        ge=0,
+        le=86400,
+        description="TTL en segundos de la caché del mapa del vault (mantiene estable el caché de prompt)",
+    )
+    vault_prefetch_enabled: bool = Field(
+        default=True,
+        description="Prefetch automático ligero de pistas del vault antes de invocar al LLM",
+    )
+    vault_prefetch_max_results: int = Field(
+        default=3,
+        ge=0,
+        le=8,
+        description="Número máximo de notas sugeridas automáticamente en cada turno",
+    )
+    vault_prefetch_max_chars: int = Field(
+        default=1200,
+        ge=200,
+        le=4000,
+        description="Límite de caracteres del bloque de pistas del vault por turno",
+    )
+    vault_prefetch_timeout_seconds: float = Field(
+        default=1.5,
+        ge=0.1,
+        le=10.0,
+        description="Tiempo máximo de espera del prefetch automático del vault antes de continuar sin él",
+    )
+    vault_semantic_enabled: bool = Field(
+        default=True,
+        description="Activa embeddings semánticos en el índice híbrido del vault (si no, usa solo FTS5 local)",
+    )
+    vault_embedding_model: str = Field(
+        default="gemini-embedding-001",
+        description="Modelo de embeddings de Gemini para la búsqueda semántica del vault",
+    )
+    vault_embedding_dimensions: int = Field(
+        default=768,
+        ge=128,
+        le=3072,
+        description="Dimensionalidad de los vectores de embeddings guardados en SQLite",
+    )
+    vault_semantic_min_score: float = Field(
+        default=0.55,
+        ge=0.0,
+        le=1.0,
+        description="Similitud coseno mínima para incluir un resultado puramente semántico",
+    )
 
     # Persistencia & Memoria Conversacional
     database_path: Path = Field(

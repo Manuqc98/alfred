@@ -120,9 +120,10 @@ src/alfred/
 │   ├── memory.py        # memory_add / memory_replace / memory_remove + conversation_search
 │   ├── capture.py       # vault_append
 │   ├── health.py        # health_summary: datos del reloj ya resumidos, para recomendaciones
-│   └── gym.py           # gym_plan_week: lanza el planificador de gimnasio en segundo plano
+│   ├── gym.py           # gym_plan_week: lanza el planificador de gimnasio en segundo plano
+│   └── vault.py         # vault_semantic_search: búsqueda híbrida (FTS5 + embeddings) en el vault (ADR-033)
 ├── memory/
-│   ├── db.py            # Esquema SQLite: messages (+ messages_fts), kv_state; get/get_json/set_state, search_messages
+│   ├── db.py            # Esquema SQLite: messages (+ messages_fts), vault_files/chunks (+ vault_chunks_fts), kv_state; get/get_json/set_state, search_messages
 │   ├── schedules.py     # Tabla scheduled_jobs
 │   ├── usage.py         # Tabla llm_usage: tokens y coste por petición (sin contenido)
 │   └── longterm.py      # USER.md, MEMORY.md, HEARTBEAT.md y VENCIMIENTOS.md del vault
@@ -145,6 +146,8 @@ src/alfred/
 │   └── redaction.py     # redact_sensitive_data (IBAN, tarjetas, CCC, DNI/NIE)
 ├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
 ├── vault/documents.py   # Receta «documento → vault» (#resumen, ADR-031): DocumentLibrary, rutas y validación
+├── vault/context.py     # VaultMapCache (mapa compacto para prompt) y prefetch efímero por turno (ADR-033)
+├── vault/index.py       # HybridVaultIndex: índice local FTS5 + embeddings redactados con RRF (ADR-033)
 ├── finance/             # Sin LLM: informe de cartera, patrimonio y gastos del mes leídos de Folio (solo lectura)
 ├── health/              # Datos del reloj: contrato v1 (schema), health_records (store), resúmenes y receptor HTTPS
 ├── gym/                 # Planificador de gimnasio (ADR-022): plan (esquema y validate_plan), data, prompts y planner
@@ -188,6 +191,7 @@ alfred.db                # Base de datos en uso (gitignored)
    - Carga la ventana de historial (`MEMORY_WINDOW_SIZE`) y la recorta para que empiece en un mensaje de usuario.
    - Recorta a 500 caracteres los resultados de herramientas anteriores a los 2 últimos intercambios (`_compact_old_tool_results`, solo en lo que se envía; la base de datos guarda el original).
    - Cierra las llamadas huérfanas e invalida sus botones.
+   - Inyecta en el system prompt el mapa cacheado del vault (`VaultMapCache`, redactado y como `vault_map`) y, si el mensaje tiene señal, antepone al último mensaje de usuario pistas efímeras del índice híbrido (`HybridVaultIndex`, redactadas como `vault_context`, sin persistirlas en SQLite; ADR-033).
    - Ejecuta `_run_tool_loop`.
 4. En `_run_tool_loop`, cada iteración hace **una llamada a Gemini**:
    - Antes, la fecha y hora se anteponen al último mensaje del usuario (`current_time_note`), sin persistirlas. El system prompt no lleva hora para que Gemini lo sirva desde su caché.
