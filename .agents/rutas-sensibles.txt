@@ -5,6 +5,7 @@
 config/permissions.yaml
 config/mcp_servers.json
 config/pc_watch*.yaml
+config/document_routes*.yaml
 
 # Capa de seguridad, redacción, aprobaciones y whitelist Zero-Trust
 src/alfred/security/*
@@ -16,11 +17,15 @@ src/alfred/health/schema.py
 
 # Fronteras de escritura en el vault, transporte MCP y aislamiento de agy
 src/alfred/vault/capture.py
+src/alfred/vault/documents.py
 src/alfred/mcp/client.py
 src/alfred/llm/antigravity.py
 
 # Integraciones con claves en URL o datos financieros
 src/alfred/proactivity/sm1_odds.py
+
+# Ejecución del bot de apuestas del usuario (subproceso) y su salida (ADR-032)
+src/alfred/proactivity/sm1_pass.py
 src/alfred/finance/*
 
 # App Android (pinning TLS, firma y envío de datos de salud)

@@ -84,6 +84,8 @@ android/local-secrets.properties
 
 # Configuración local del vigilante del PC (rutas y discos reales). Plantilla: config/pc_watch.example.yaml
 config/pc_watch.yaml
+# Destinos locales de la receta «documento → vault» (carpetas reales del vault). Plantilla: config/document_routes.example.yaml
+config/document_routes.yaml
 
 # Paquetes de la app Android (firmados con la clave local)
 *.apk

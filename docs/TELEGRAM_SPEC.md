@@ -52,6 +52,9 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 ### 2.4. Fotos y Documentos
 - **Fotos:** se envían a Gemini como imagen junto al pie de foto. Sin pie, Alfred la describe y propone la acción útil (ticket → registrar gasto con `#gasto`, cartel/captura con fecha → evento, pizarra → nota), preguntando antes de guardar.
 - **Documentos** (PDF, Office, etc., ≤20 MB): se convierten a Markdown con `markitdown` (los de texto plano se leen directamente), se enmascaran y se pasan al LLM como contenido no confiable junto al pie del mensaje (por defecto: resumir y preguntar qué hacer).
+- **Documento → vault** (`#resumen` en el pie de un PDF o `.docx`, ADR-031): Alfred guarda el original en `DOCUMENT_ATTACHMENTS_DIR`, lo resume con IA y crea una nota nueva en el inbox con el frontmatter del vault, las pepitas de oro, las ideas clave y el original incrustado. Responde con el título, las pepitas y las rutas de la nota y del original, sin vista previa de enlaces; en el historial solo quedan las rutas (para seguir hablando del documento, Alfred lee la nota).
+  - Otros hashtags con su propio destino (carpeta de notas, de adjuntos y nota índice a la que se añade el enlace) en `config/document_routes.yaml`, p. ej. una serie de un curso.
+  - Si no puede extraer texto o el resumen no sale bien, deja el original guardado y lo dice.
 - **Extractos financieros** (`#extracto` en el pie; PDF, CSV o Excel): no pasan por el LLM. Se guardan tal cual en `FINANCE_EXTRACTS_DIR` del vault, sin sobrescribir; si el nombre existe, se añade la fecha. La respuesta trae el botón `[📊 Actualizar patrimonio]`:
   - No importa nada (ADR-029): los extractos se cargan en Folio. Lee de Folio en solo lectura `ledger_net_worth`, `ledger_consents` y `ledger_import_status`.
   - Responde con el patrimonio neto (fecha, activos y deudas), el desglose por proveedor, el estado de los consentimientos y la última importación.

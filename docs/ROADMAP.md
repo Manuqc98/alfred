@@ -191,6 +191,7 @@ flowchart LR
 
 ### Fase 18: Cuotas de la SM1
 - [x] Aviso sin LLM cuando Winamax y 1xBet publican la cuota de ganador de los partidos de la jornada, con el calendario de la RFEVB y las cuotas de OddsPapi (ADR-021).
+- [x] Pase del sábado: instantáneas de las cuotas al publicarse y apuestas calculadas por el bot del usuario con esas cuotas, enviadas sin LLM (ADR-032).
 
 ### Fase 19: Planificador de gimnasio
 - [x] Argon por la API diseña la semana con el historial de Hevy, las notas del vault y el calendario; el código la valida y crea rutinas, eventos y nota (ADR-022).
@@ -198,9 +199,12 @@ flowchart LR
 - [x] La revisión del viernes compara lo planificado con lo hecho.
 - [x] Catálogo de ejercicios completo y búsqueda de ejercicios en español en segundo-cerebro.
 
+### Fase 20: Documentos al vault y gastos del mes
+- [x] Receta «documento → vault»: un PDF o Word con `#resumen` deja el original en `99_Attachments/` y una nota con las pepitas de oro; otros destinos por hashtag en `config/document_routes.yaml` (ADR-031).
+- [x] Gastos del mes en la Revisión Semanal del domingo, desde Folio y sin LLM (`ledger_spending`). Bajo demanda se responden con `ledger_spending` en la conversación.
+
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).
 - [ ] Temas de foro de Telegram por dominio (Gym, Dinero, Notas) con sesiones separadas.
 - [ ] Vigilantes por condición (p. ej. caída de un valor > 5 %).
-- [ ] Procedimientos guardados ("recetas") reutilizables.
-- [ ] Gastos del mes, bajo demanda o en el briefing.
+- [ ] Procedimientos guardados ("recetas") reutilizables y definidos por el usuario. La primera, fija en código, es la de documentos (ADR-031).

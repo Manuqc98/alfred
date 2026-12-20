@@ -27,6 +27,7 @@ from telegram.ext import Application
 
 from alfred.config import Settings
 from alfred.finance.ibkr_report import format_ibkr_report
+from alfred.finance.spending import SPENDING_HISTORY_NOTE, monthly_spending_section
 from alfred.finance.update import folio_json
 from alfred.gateway.formatting import (
     escape_html,
@@ -360,10 +361,16 @@ class ProactivityEngine:
                 text = await self.run_ibkr_report()
                 await self._deliver(user_id, job.title, text, fmt="html", raise_on_failure=True)
             elif job.system_key == "weekly_review":
-                text = await self.generate_weekly_review(None, title=job.title)
-                if text:
+                review = await self.build_weekly_review(title=job.title)
+                if review:
+                    text, history_text = review
                     await self._deliver(
-                        user_id, job.title, text, fmt="markdown", raise_on_failure=True
+                        user_id,
+                        job.title,
+                        text,
+                        fmt="markdown",
+                        raise_on_failure=True,
+                        record_text=history_text,
                     )
             elif job.system_key == "morning_briefing":
                 # El prompt guardado en la fila es el de la siembra: el actual vive en el código
@@ -710,7 +717,27 @@ class ProactivityEngine:
         title: str = "Revisión Semanal",
         now: Optional[datetime] = None,
     ) -> Optional[str]:
-        """Revisión del domingo híbrida (ADR-024): hechos precargados en código + 3 focos de IA."""
+        """Revisión del domingo híbrida (ADR-024): hechos precargados en código + 3 focos de IA.
+
+        Devuelve el texto completo; en el historial se guarda sin los gastos del mes.
+        """
+        review = await self.build_weekly_review(title=title, now=now)
+        if review is None:
+            return None
+        text, history_text = review
+        orchestrator = self.app.bot_data.get("orchestrator")
+        if deliver_session_id and orchestrator:
+            await orchestrator.record_proactive_message(deliver_session_id, title, history_text)
+        return text
+
+    async def build_weekly_review(
+        self, title: str = "Revisión Semanal", now: Optional[datetime] = None
+    ) -> Optional[Tuple[str, str]]:
+        """(texto para Telegram, texto para el historial).
+
+        El del historial no lleva el bloque de gastos: así sus cifras no llegan a Gemini en los
+        turnos siguientes. Si el usuario pregunta por ellos, Alfred usa `ledger_spending`.
+        """
         orchestrator, _, tone = self._context()
         if not orchestrator:
             return None
@@ -784,19 +811,27 @@ class ProactivityEngine:
                 f"({describe_llm_error(err, self.tz) or type(err).__name__})."
             )
 
-        text = assemble_weekly_review(
-            week_start,
-            today,
-            workouts_section=workouts_section,
-            past_events_section=past_events,
-            next_events_section=next_events,
-            tasks_section=tasks_section,
-            inbox_section=inbox_section,
-            focuses_text=focuses,
-        )
-        if deliver_session_id:
-            await orchestrator.record_proactive_message(deliver_session_id, title, text)
-        return text
+        # Gastos del mes de Folio: en código y fuera del prompt de los focos
+        spending = await monthly_spending_section(mcp_manager, today)
+
+        def _assemble(spending_section: Optional[str]) -> str:
+            return assemble_weekly_review(
+                week_start,
+                today,
+                workouts_section=workouts_section,
+                past_events_section=past_events,
+                next_events_section=next_events,
+                tasks_section=tasks_section,
+                inbox_section=inbox_section,
+                focuses_text=focuses,
+                spending_section=spending_section,
+            )
+
+        text = _assemble(spending)
+        history_text = _assemble(None)
+        if spending:
+            history_text += f"\n\n{SPENDING_HISTORY_NOTE}"
+        return text, history_text
 
     async def _health_block(
         self, summary: Callable[[Path, date, ZoneInfo], Awaitable[Optional[str]]], day: date

@@ -90,6 +90,8 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - Solo revisa con Alfred y el portátil en marcha y fuera del horario de silencio.
 - La ventana depende del calendario de la RFEVB, que se relee cada 3 horas: un cambio de horario tarda hasta 3 horas en notarse. Los partidos que se juegan fuera de la fecha de su jornada no cuentan para la ventana.
 - El grupo de la SM1 en la RFEVB cambia cada temporada (`SM1_RFEVB_GROUP_ID`).
+- Pase del sábado (ADR-032): cada casa se fotografía una sola vez por jornada, cuando se detecta que publica algún partido. Si publica el resto más tarde, la instantánea no los incluye y el bot no los ve hasta que publique la otra casa. Los movimientos de cuota posteriores tampoco quedan registrados.
+- Si el bot cambia su salida sin respetar el contrato v1, Alfred solo avisa de que no es válida.
 
 ### H. Planificador de gimnasio (ADR-022)
 - La cuenta gratuita de Hevy admite 4 rutinas (`HEVY_MAX_ROUTINES`). Si las rutinas fuera de la semana que se planifica ya las ocupan, el planificador avisa y no crea nada. Pidiendo la semana siguiente a mitad de semana, las rutinas de la actual siguen ocupando sitio hasta el viernes.

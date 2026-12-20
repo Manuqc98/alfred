@@ -4,14 +4,24 @@ Sin LLM ni navegador. El calendario sale del API público de la RFEVB (el mismo 
 SM1 de los viernes) y las cuotas, de OddsPapi (plan gratuito con clave): Winamax y 1xBet no se
 dejan leer sin saltarse su protección anti-bots. Alfred solo avisa: nunca apuesta, ni entra en
 ninguna casa, ni maneja sus credenciales.
+
+Pase del sábado (ADR-032): con `SM1_PREMATCH_DIR`, cada vez que una casa publica la jornada se
+guarda una instantánea JSON de sus cuotas para que el bot de apuestas del usuario las use.
 """
 
 import asyncio
+import contextlib
 import html
+import json
 import logging
+import math
+import os
 import re
+import stat
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -71,6 +81,10 @@ MAX_RETRY_MS = 10_000
 # Quedan peticiones, pero menos que casas por consultar
 QUOTA_LOW = "REQUEST_LIMIT_LOW"
 
+# Instantáneas de cuotas para el pase del sábado (contrato v1 con el bot de apuestas, ADR-032)
+SNAPSHOT_VERSION = 1
+_SLUG = re.compile(r"[^\w.-]+")
+
 
 class OddsPapiError(Exception):
     """Error de OddsPapi con su código. Nunca lleva la URL, que incluye la clave."""
@@ -121,6 +135,7 @@ class Sm1Alert:
     text: str
     bookmaker: str = ""  # Casa avisada; vacío si es un aviso de problema
     problem: str = ""  # Problema avisado («jornada:tipo»), para no repetirlo
+    snapshot: str = ""  # Instantánea de cuotas guardada con este aviso (nombre del fichero)
 
 
 def is_enabled(settings: Settings) -> bool:
@@ -204,7 +219,7 @@ def _price(outcome: Any) -> Optional[float]:
         price = float(quote["price"])
     except (TypeError, KeyError, ValueError):
         return None
-    return price if price > 1 else None
+    return price if math.isfinite(price) and price > 1 else None
 
 
 def winner_odds(
@@ -252,6 +267,118 @@ def clean_name(text: Any) -> str:
     """Nombre de equipo apto para el aviso y la conversación: sin símbolos raros y corto."""
     name = " ".join(_NOT_NAME.sub(" ", str(text or "")).split())
     return name[:NAME_MAX_CHARS].strip()
+
+
+def fixture_teams(value: Any) -> Tuple[Optional[str], Optional[str]]:
+    """Local y visitante guardados en el estado: lista `[local, visitante]` o texto «A – B»."""
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        home, away = clean_name(value[0]), clean_name(value[1])
+    elif isinstance(value, str) and " – " in value:
+        first, _, second = value.partition(" – ")
+        home, away = clean_name(first), clean_name(second)
+    else:
+        return None, None
+    return home or None, away or None
+
+
+def display_names(teams: Dict[str, Any]) -> Dict[str, str]:
+    """{fixtureId: [local, visitante]} → {fixtureId: «Local – Visitante»} para el aviso."""
+    names: Dict[str, str] = {}
+    for fixture_id, value in teams.items():
+        home, away = fixture_teams(value)
+        if home and away:
+            names[fixture_id] = f"{home} – {away}"
+    return names
+
+
+def snapshot_payload(
+    bookmaker: str,
+    jornada: Jornada,
+    published: Sequence[PublishedMatch],
+    teams: Dict[str, Any],
+    captured: datetime,
+) -> Dict[str, Any]:
+    """Instantánea v1: cuotas de ganador de una casa para los partidos publicados."""
+    matches = []
+    for match in published:
+        home, away = fixture_teams(teams.get(match.fixture_id))
+        matches.append(
+            {
+                "fixture_id": match.fixture_id,
+                "inicio": match.start.isoformat(),
+                "local": home,
+                "visitante": away,
+                "cuota_local": match.home_price,
+                "cuota_visitante": match.away_price,
+            }
+        )
+    return {
+        "version": SNAPSHOT_VERSION,
+        "fuente": "oddspapi",
+        "casa": bookmaker,
+        "jornada": jornada.number,
+        "capturado": captured.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "partidos": matches,
+    }
+
+
+def snapshot_name(bookmaker: str, jornada: str, captured: datetime) -> str:
+    """`j{jornada}_{casa}_{AAAAMMDDTHHMMSSZ}.json`, sin caracteres fuera de [\\w.-]."""
+    stamp = captured.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return f"j{_SLUG.sub('_', jornada)}_{_SLUG.sub('_', bookmaker)}_{stamp}.json"
+
+
+def save_snapshot(directory: str, name: str, payload: Dict[str, Any]) -> Path:
+    """Escritura atómica con permisos 0600 en una carpeta 0700.
+
+    El temporal se crea con `mkstemp` (nombre aleatorio, `O_EXCL`, 0600): no sigue un enlace
+    simbólico plantado ni pisa otro fichero, y se borra si algo falla. Un precio no finito
+    hace fallar el `json.dump` (`allow_nan=False`) en vez de escribir `NaN` o `Infinity`.
+    """
+    folder = Path(directory).expanduser()
+    if not folder.is_absolute():
+        raise ValueError("SM1_PREMATCH_DIR debe ser una ruta absoluta")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if stat.S_IMODE(folder.stat().st_mode) != 0o700:
+        os.chmod(folder, 0o700)
+    target = folder / name
+    descriptor, temporary = tempfile.mkstemp(dir=folder, prefix=f".{name}.", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
+        raise
+    return target
+
+
+def _store_snapshot(
+    settings: Settings,
+    bookmaker: str,
+    jornada: Jornada,
+    published: Sequence[PublishedMatch],
+    teams: Dict[str, Any],
+    now: datetime,
+) -> str:
+    """Guarda la instantánea si hay carpeta configurada; devuelve su nombre o vacío."""
+    if not settings.sm1_prematch_dir.strip():
+        return ""
+    name = snapshot_name(bookmaker, jornada.number, now)
+    try:
+        save_snapshot(
+            settings.sm1_prematch_dir,
+            name,
+            snapshot_payload(bookmaker, jornada, published, teams, now),
+        )
+    except (OSError, ValueError) as err:
+        logger.warning("SM1: no se pudo guardar la instantánea de cuotas (%s).", type(err).__name__)
+        return ""
+    logger.info("SM1: instantánea de cuotas guardada (%s, %d partidos).", bookmaker, len(published))
+    return name
 
 
 def format_alert(
@@ -400,8 +527,8 @@ async def fetch_bookmaker_fixtures(
 
 async def fetch_fixture_names(
     client: httpx.AsyncClient, api_key: str, tournament_id: int, start: datetime, end: datetime
-) -> Dict[str, str]:
-    """Nombres de los partidos del torneo entre dos fechas: {fixtureId: «Local – Visitante»}."""
+) -> Dict[str, List[str]]:
+    """Equipos de los partidos del torneo entre dos fechas: {fixtureId: [local, visitante]}."""
     data = await _oddspapi(
         client,
         api_key,
@@ -412,15 +539,15 @@ async def fetch_fixture_names(
             "to": (end.astimezone(UTC).date() + timedelta(days=1)).isoformat(),
         },
     )
-    names: Dict[str, str] = {}
+    teams: Dict[str, List[str]] = {}
     for fixture in data if isinstance(data, list) else []:
         if not isinstance(fixture, dict):
             continue
         home = clean_name(fixture.get("participant1Name"))
         away = clean_name(fixture.get("participant2Name"))
         if fixture.get("fixtureId") and home and away:
-            names[str(fixture["fixtureId"])] = f"{home} – {away}"
-    return names
+            teams[str(fixture["fixtureId"])] = [home, away]
+    return teams
 
 
 # ----------------------------------------------------------------------
@@ -546,7 +673,7 @@ async def check_sm1_odds(
     if jornada is None:
         return []
     if state.get("jornada") != jornada.key:
-        for key in ("notified", "last_check", "names", "problem"):
+        for key in ("notified", "last_check", "names", "problem", "pass_sent"):
             state.pop(key, None)
         state["jornada"] = jornada.key
 
@@ -587,7 +714,8 @@ async def check_sm1_odds(
         published = winner_odds(fixtures, bookmaker, start, end)
         if not published:
             continue
-        names: Dict[str, str] = state.get("names") or {}
+        # {fixtureId: [local, visitante]} (o «Local – Visitante» en estados antiguos)
+        names: Dict[str, Any] = state.get("names") or {}
         # Otra casa puede publicar partidos que la primera aún no tenía: se piden los que falten
         missing = any(match.fixture_id not in names for match in published)
         if missing and (spare is None or spare > 0):
@@ -615,9 +743,10 @@ async def check_sm1_odds(
             bookmaker,
             jornada,
             published,
-            names,
+            display_names(names),
             links.get(bookmaker, ""),
             ZoneInfo(settings.timezone),
         )
-        alerts.append(Sm1Alert(text, bookmaker=bookmaker))
+        snapshot = _store_snapshot(settings, bookmaker, jornada, published, names, now)
+        alerts.append(Sm1Alert(text, bookmaker=bookmaker, snapshot=snapshot))
     return alerts

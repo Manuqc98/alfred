@@ -195,6 +195,11 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
 - **Estado**: `uv run python -c "import sqlite3; print(sqlite3.connect('alfred.db').execute(\"SELECT value FROM kv_state WHERE key='sm1_odds_watch'\").fetchone())"`. Borrar esa fila hace que la jornada se vuelva a vigilar desde cero.
 - **Nueva temporada**: el grupo de la SM1 en la RFEVB cambia (`SM1_RFEVB_GROUP_ID`; el informe SM1 de los viernes lo tiene en `superliga_bot/league/teams_catalog.py`). El torneo de OddsPapi (`SM1_ODDSPAPI_TOURNAMENT_ID=1480`) no debería cambiar; se comprueba con `/v4/tournaments?sportId=23`, que gasta 1 petición.
 - Fuera de temporada no hay jornada próxima y no se gasta ninguna petición.
+- **Pase del sábado (ADR-032)**: `SM1_PREMATCH_DIR` (ruta absoluta; Alfred la crea `0700`) y `SM1_BOT_DIR` (el repo del bot con su `.venv`) en `.env`, y reiniciar Alfred. Log:
+  - `SM1: instantánea de cuotas guardada (casa, N partidos).`
+  - `SM1: pase del sábado con N apuestas.` / `Pase del sábado: las apuestas no cambian; no se repite el aviso.`
+  - `SM1: el pase del sábado terminó con el código N.` / `… superó 180 s …` / `… no cumple el contrato v1.` / `no encuentro el bot de apuestas …`: el usuario recibe un aviso corto. Para ver qué falla, ejecuta el bot a mano: `cd "$SM1_BOT_DIR" && SM1_PREMATCH_DIR=… .venv/bin/python main.py --pase-sabado`.
+  - Las instantáneas no se borran solas: ocupan unos pocos KB por jornada.
 
 ### P. Planificador de gimnasio (ADR-022)
 - **Lanzarlo a mano**: `/rutinas` (semana siguiente), `/rutinas actual` o `/rutinas sin pierna pesada, rodilla cargada`. El botón «🔁 Rehacer» del mensaje sustituye esa semana.

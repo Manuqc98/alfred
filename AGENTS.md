@@ -135,7 +135,8 @@ src/alfred/
 │   ├── termo_showers.py # Duchas del termo que sobran tras un entreno del calendario (ADR-020)
 │   ├── due_dates.py     # VENCIMIENTOS.md: formato de línea y umbral de aviso de cada fecha
 │   ├── hevy_week.py     # Revisión del viernes: carpetas «Semana …», SQL, sesiones/récords en código y resumen del plan
-│   ├── sm1_odds.py      # Cuotas de la SM1: calendario de la RFEVB, cuotas de OddsPapi y aviso (ADR-021)
+│   ├── sm1_odds.py      # Cuotas de la SM1: calendario de la RFEVB, cuotas de OddsPapi, aviso e instantáneas (ADR-021/032)
+│   ├── sm1_pass.py      # Pase del sábado: ejecuta el bot de apuestas, valida su JSON v1 y lo formatea (ADR-032)
 │   └── prompts.py       # Prompts autocontenidos de las tareas proactivas
 ├── security/
 │   ├── permissions.py   # PermissionGate (lee config/permissions.yaml, fail-closed)
@@ -143,7 +144,8 @@ src/alfred/
 │   ├── actions.py       # Descripciones de confirmación, respuestas directas y filtro de memoria (ADR-023/025)
 │   └── redaction.py     # redact_sensitive_data (IBAN, tarjetas, CCC, DNI/NIE)
 ├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
-├── finance/             # Sin LLM: informe de cartera y resumen de patrimonio leídos de Folio (solo lectura)
+├── vault/documents.py   # Receta «documento → vault» (#resumen, ADR-031): DocumentLibrary, rutas y validación
+├── finance/             # Sin LLM: informe de cartera, patrimonio y gastos del mes leídos de Folio (solo lectura)
 ├── health/              # Datos del reloj: contrato v1 (schema), health_records (store), resúmenes y receptor HTTPS
 ├── gym/                 # Planificador de gimnasio (ADR-022): plan (esquema y validate_plan), data, prompts y planner
 ├── voice/transcriber.py # Whisper local (CUDA → CPU) o Gemini
@@ -154,6 +156,8 @@ config/
 ├── permissions.yaml     # Nivel de permiso de CADA herramienta (MCP e internas)
 ├── mcp_servers.json     # Servidores MCP; ${VAR} se resuelve desde Settings/entorno
 ├── capture_routes.yaml  # Hashtag → nota de destino para las capturas (#idea, #gasto, #leer)
+├── document_routes.example.yaml # Plantilla de los destinos de la receta de documentos (ADR-031)
+├── document_routes.yaml # Hashtag → carpetas de la receta de documentos: local, sin versionar
 ├── pc_watch.example.yaml # Plantilla del vigilante del PC
 └── pc_watch.yaml        # Qué comprueba el vigilante del PC: local, sin versionar (rutas y discos reales)
 
@@ -177,6 +181,7 @@ alfred.db                # Base de datos en uso (gitignored)
 1. `auth_guard` descarta lo que no venga de `TELEGRAM_ALLOWED_USER_ID` y los mensajes de más de 10 minutos tras un reinicio. Los callbacks de botones no se filtran por antigüedad.
 2. El handler decide el tipo de entrada:
    - Captura directa (`+texto`, `/nota`) → `VaultWriter`, sin pasar por el LLM.
+   - Documento PDF o Word con `#resumen` (o un hashtag de `config/document_routes.yaml`) en el pie → receta «documento → vault» (ADR-031): el código guarda el original en `99_Attachments/`, lo convierte con markitdown, pide al LLM sin herramientas y con un system prompt mínimo (sin perfil ni memoria) un JSON (título, resumen, pepitas, ideas, etiquetas), lo valida y lo deja en texto plano (sin enlaces, imágenes ni URLs con esquema) y crea una nota nueva con el frontmatter del vault; responde con las pepitas y las rutas, sin vista previa de enlaces, y en el historial solo guarda las rutas. `#extracto` tiene prioridad.
    - Control directo del termo (`/termo [estado|auto|boost [min|Xh]|off <hoy|Xh|Xd|ISO>]`, ADR-025) → `gateway/termo.py` + `MCPManager`, sin pasar por el LLM (0 tokens), con botones inline y confirmación explícita de 1 toque + `hasta` obligatorio para `off`.
    - Cualquier otra cosa → `_run_agent_turn`: si el usuario respondió a un mensaje en Telegram (`reply_to_message` / `quote`), recupera su texto, cita parcial y/o foto (`_extract_reply_context`, también en `/pensar`), reacciona 👀, mantiene "escribiendo…" y muestra el progreso editable.
 3. `AgentOrchestrator.process_user_message`:
@@ -221,7 +226,7 @@ alfred.db                # Base de datos en uso (gitignored)
   - **Heartbeat** (`proactivity/heartbeat.py`): deduplica correos sin leer en código por su identificador en `kv_state` (`heartbeat_seen_email_ids`). Si la checklist solo mira correos y no hay correos nuevos, termina con **0 llamadas al LLM**. Si los hay, pide al LLM JSON estricto sin tools (`{"notificar": [{"id", "motivo"}]}`), valida cada `id` contra Gmail y formatea la alerta en Python. Las checklists personalizadas conservan `HEARTBEAT_TOOLS` y la deduplicación de correos.
   - **Morning Briefing** (`proactivity/briefing_data.py`): renderiza en código «Agenda del día» (eventos de hoy + tareas de hoy o vencidas) y «Casa y día» (Open-Meteo, aviso del termo solo si está en `off` o se omitió ducha, y Tradeando). Invoca al LLM una sola vez en JSON estricto sin tools para elegir correos importantes por `id` (validados y formateados en código) y redactar el «Enfoque del día». Si el LLM falla, entrega los bloques factuales igualmente.
   - **Revisión semanal de Hevy** (`proactivity/hevy_week.py`): regenera notas del vault (`hevy_regenerate_dashboards`), calcula en código los **Entrenos realizados** y los **Nuevos récords** (`mejor_1rm_semana > mejor_1rm_antes` con `mejor_1rm_antes > 0`), pide al LLM sin tools solo el análisis conciso y el «Plan frente a lo hecho», borra rutinas/carpetas «Semana …» y lanza el planificador.
-  - **Revisión Semanal del domingo** (`proactivity/briefing_data.py`): precarga en código entrenos de 7 días, calendario (-7/+7 días), tareas completadas/pendientes e inbox de 7 días, renderiza los hechos en Python y pide al LLM sin tools solo los 3 focos para la próxima semana (con las recomendaciones del reloj integradas).
+  - **Revisión Semanal del domingo** (`proactivity/briefing_data.py`): precarga en código entrenos de 7 días, calendario (-7/+7 días), tareas completadas/pendientes e inbox de 7 días, renderiza los hechos en Python y pide al LLM sin tools solo los 3 focos para la próxima semana (con las recomendaciones del reloj integradas). Añade, renderizados en código y fuera del prompt, los **gastos del mes** de Folio (`finance/spending.py`, `ledger_spending` del 1 a hoy frente al mismo tramo del mes anterior y 5 categorías principales); si Folio no responde, sale sin ese bloque. Ese bloque no se guarda en el historial (`build_weekly_review` devuelve el texto para Telegram y el del historial), para que sus cifras no lleguen a Gemini en el turno siguiente.
 - El texto final ensamblado (nunca JSON crudo) se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
 - El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: lee de Folio en solo lectura `ledger_positions` y `ledger_net_worth` y formatea la cartera en código (`finance/ibkr_report.py`). Alfred no sincroniza ni importa datos financieros: Folio es la única fuente (ADR-029) y las herramientas financieras legadas se retiraron de `segundo-cerebro` y de `config/permissions.yaml` (ADR-030).
@@ -230,7 +235,7 @@ alfred.db                # Base de datos en uso (gitignored)
   - **Tradeando** (`tradeando_watch`, cada 5 min, sin LLM): en horario de sesión, avisa una vez si `tradeando_status` marca `health.alert` dos revisiones seguidas, y otra vez cuando se recupera.
   - **Vencimientos** (`due_dates`, cada hora, sin LLM): lee `VENCIMIENTOS.md` del vault y avisa con antelación, con el botón `due_done`.
   - **PC** (`pc_watch`, cada 15 min, sin LLM): comprueba lo declarado en `config/pc_watch.yaml` y avisa de una incidencia vista en dos revisiones seguidas, una vez, y otra al resolverse.
-  - **Cuotas de la SM1** (`sm1_odds_watch`, despierta cada 5 min, sin LLM): desde 18 h antes del primer partido de la jornada (calendario de la RFEVB) consulta en OddsPapi, cada hora y en las últimas 6 h cada 15 min, si Winamax y 1xBet tienen ya la cuota de ganador, y avisa una vez por casa y jornada (ADR-021).
+  - **Cuotas de la SM1** (`sm1_odds_watch`, despierta cada 5 min, sin LLM): desde 18 h antes del primer partido de la jornada (calendario de la RFEVB) consulta en OddsPapi, cada hora y en las últimas 6 h cada 15 min, si Winamax y 1xBet tienen ya la cuota de ganador, y avisa una vez por casa y jornada (ADR-021). Con `SM1_PREMATCH_DIR` guarda una instantánea JSON de las cuotas de cada publicación y, con `SM1_BOT_DIR`, ejecuta el pase del sábado del bot de apuestas (`main.py --pase-sabado`, entorno mínimo, 180 s) y envía sus apuestas validadas detrás del aviso, solo si cambian (ADR-032).
   - **Duchas tras un entreno** (`termo_showers`, 07:45 y 11:45, sin LLM): si hoy hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, omite en el termo con `termo_ducha` todas las duchas del día menos la de la mañana, una vez al día (ADR-020).
   - **Consentimientos de Folio** (`folio_consents`, 09:30, sin LLM): con `ledger_consents` (reconecta Folio si hace falta) apunta en Google Calendar un evento de día completo para renovar cada consentimiento `active` con caducidad, `FOLIO_CONSENT_LEAD_DAYS` (7) días antes, idempotente por su marcador y sin borrar nunca; avisa por Telegram al entrar en ese plazo y, solo por Telegram y una vez, si pasa a `needs_reauth`/`expired` (ADR-028).
   - **Extractos mensuales de ING** (`ing_manual_extracts`, cada día a las `FOLIO_ING_MONTHLY_REMINDER_HOUR` (18:00), sin LLM): deja agendado en Google Calendar un evento de 30 minutos el próximo primer domingo de mes a esa hora (idempotente por el marcador `folio-ing-monthly:YYYY-MM` en línea completa, adopta el existente y nunca borra) y, el primer domingo de cada mes, avisa una vez por Telegram con el checklist de las 3 cuentas de ING fuera de PSD2 (Cuenta Naranja, Plan de Pensiones y Préstamo Personal) y el comando `tools/convert-bank-extracts.py` de Folio (ADR-029).
@@ -301,6 +306,7 @@ alfred.db                # Base de datos en uso (gitignored)
    - Excepciones:
      - `ExtractStore`. Guarda PDF, CSV o Excel enviados con `#extracto` solo en `FINANCE_EXTRACTS_DIR` y nunca sobrescribe.
      - `VaultWriter.append_plan_note` (ADR-022): el planificador de gimnasio añade, sin sobrescribir, a la nota `Planificacion_Semana_AAAA-MM-DD_a_AAAA-MM-DD.md` de `GYM_PLAN_DIR`. Ninguna otra nota de esa carpeta.
+     - `DocumentLibrary` (ADR-031): solo con `#resumen` o un hashtag de `config/document_routes.yaml` en el pie de un PDF o Word. Crea el original en `99_Attachments/` (nunca sobrescribe) y una nota **nueva** en el inbox o en la carpeta de la ruta, y añade una línea a la `index_note` de la ruta si la tiene. Las carpetas salen del código o del YAML, nunca del LLM, y nunca `ALFRED_VAULT_DIR`.
    - Borrar notas está en `deny`.
 7. **Pares tool-call/tool-result**:
    - Cada `ToolCall` guardado en SQLite tiene su `ToolResult` en el mensaje siguiente.
@@ -318,8 +324,9 @@ alfred.db                # Base de datos en uso (gitignored)
    - Siempre HTTPS con el certificado de `HEALTH_TLS_DIR`, token de 32+ caracteres comparado en tiempo constante, solo IP de `HEALTH_ALLOWED_NETWORKS` (o privadas, si está vacía) y una sola ruta. La clave del certificado, 0600.
    - Lo recibido solo se guarda: nunca dispara herramientas, tareas ni mensajes, y al LLM solo le llegan resúmenes calculados en código, sin texto libre.
    - Sin puerto, token o certificado no se abre nada. Los valores de salud nunca van al log.
-12. **Apuestas** (ADR-021): Alfred solo avisa de que hay cuotas.
+12. **Apuestas** (ADR-021/032): Alfred avisa de que hay cuotas, guarda sus instantáneas y muestra las apuestas que calcula el bot del usuario.
    - Nunca apuesta, deposita, inicia sesión en una casa ni maneja sus credenciales.
+   - El bot se ejecuta sin shell, con un entorno mínimo (nada del `.env` de Alfred) y un límite de tiempo. Su salida se valida (contrato v1) y nunca va al log.
    - No se lee ninguna web que obligue a saltarse protecciones anti-bot, CAPTCHAs o límites, y no se usan servicios de pago sin permiso del usuario.
    - La clave de OddsPapi va en la URL: `httpx` se queda en `WARNING` (`main.py`) y los errores solo registran su tipo.
 
@@ -380,6 +387,7 @@ alfred.db                # Base de datos en uso (gitignored)
 | MCP `wiz-termo-pvpc` | `~/reposPersonales/wiz-termo-pvpc` (su propio servicio `wiz-termo-pvpc`) | Termo y lavadora. El servidor MCP llama a la API del demonio en `127.0.0.1:8787` |
 | MCP `tradeando` | `~/reposPersonales/tradeando-bot` (`scripts/mcp_server.py` con su `.venv`) | Solo lectura del bot de alertas de Tradeando (`state/`). El bot lo lanza un cron, no Alfred |
 | Receptor de salud | `HEALTH_TLS_DIR` (`~/.config/alfred/health-tls`, fuera del repo) | Certificado y clave (0600) para la IP fija del portátil. Puerto 8790, abierto en ufw solo para la subred de casa (`OPERATIONS.md` §5.L) |
+| Bot de apuestas de la SM1 | `SM1_BOT_DIR` (`~/reposPersonales/sportsBettingVolleyInfo`, su propio `.venv`) | Pase del sábado (ADR-032): Alfred ejecuta `main.py --pase-sabado`, que lee las instantáneas de `SM1_PREMATCH_DIR` (`~/.local/share/sm1/cuotas_prepartido`) |
 | Cuenta de OddsPapi | oddspapi.io, plan gratuito del usuario; clave en `ODDSPAPI_API_KEY` | 250 peticiones al mes (se renuevan el día 1). Consulta la cuota sin gastarla (`OPERATIONS.md` §5.O); cada prueba a mano de `odds-by-tournaments` gasta una |
 | Antigravity CLI (`agy`) | `~/.local/bin/agy`, sesión en `~/.gemini/antigravity-cli/` | Modo `/pensar`. Ajustes del usuario: no los modifiques; si añade `permissions.allow`, Alfred deja de usarlo |
 

@@ -4,8 +4,10 @@ import asyncio
 import logging
 import re
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ParseMode
@@ -19,8 +21,21 @@ from alfred.gateway.turn import (
     _run_agent_turn,
     _wake_if_sleeping,
     keep_typing,
+    send_safe_reply,
 )
+from alfred.llm.errors import describe_llm_error
 from alfred.llm.types import Attachment
+from alfred.vault.documents import (
+    DOCUMENT_SYSTEM_PROMPT,
+    SUMMARY_SUFFIXES,
+    SUMMARY_TAG,
+    DocumentRecipeError,
+    DocumentRoute,
+    build_summary_prompt,
+    document_block_body,
+    parse_summary,
+    render_reply,
+)
 
 logger = logging.getLogger("alfred.gateway.handlers.media")
 
@@ -189,6 +204,11 @@ async def document_message_handler(
     if EXTRACT_TAG in (update.message.caption or "").lower():
         await _save_extract(update, context)
         return
+    library = context.bot_data.get("document_library")
+    route = library.route_for(update.message.caption or "") if library else None
+    if route is not None:
+        await _summarize_document(update, context, route)
+        return
 
     orchestrator = context.bot_data.get("orchestrator")
     _wake_if_sleeping(context, "document")
@@ -225,6 +245,105 @@ async def document_message_handler(
         "</untrusted_external_content>"
     )
     await _run_agent_turn(update, context, text)
+
+
+async def _summarize_document(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, route: DocumentRoute
+) -> None:
+    """Receta «documento → vault» (ADR-031): original, resumen con IA en JSON y nota nueva.
+
+    El código decide carpetas y nombres; el LLM, sin herramientas, solo redacta el contenido.
+    """
+    message = update.message
+    library = context.bot_data.get("document_library")
+    orchestrator = context.bot_data.get("orchestrator")
+    if not message or not message.document or not update.effective_user:
+        return
+    if not library or not orchestrator:
+        await message.reply_text("❌ La receta de resúmenes no está disponible.")
+        return
+    file_name = message.document.file_name or "documento.pdf"
+    if Path(file_name).suffix.lower() not in SUMMARY_SUFFIXES:
+        await message.reply_text(f"⚠️ Con {SUMMARY_TAG} solo resumo documentos PDF o Word (.docx).")
+        return
+    _wake_if_sleeping(context, "document")
+    tz = ZoneInfo(context.bot_data.get("timezone") or "Europe/Madrid")
+    attachment = ""
+    try:
+        async with keep_typing(context.bot, message.chat_id, ChatAction.UPLOAD_DOCUMENT):
+            telegram_file = await message.document.get_file()
+            data = bytes(await telegram_file.download_as_bytearray())
+            attachment = library.save_original(route, file_name, data, now=datetime.now(tz))
+            markdown = await _document_to_markdown(
+                library.absolute(attachment), context.bot_data.get("mcp_manager")
+            )
+            if not markdown or not markdown.strip():
+                await message.reply_text(
+                    f"⚠️ Guardé el original en <code>{escape_html(attachment)}</code>, pero no "
+                    "pude extraer su texto (¿es un PDF escaneado?).",
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+            max_chars = orchestrator.settings.document_summary_max_chars
+            truncated_at = max_chars if len(markdown) > max_chars else None
+            # Todo lo que viene del documento (también su nombre, ya saneado) va dentro del bloque
+            block = orchestrator.external_block(
+                "documento", document_block_body(attachment, markdown[:max_chars])
+            )
+            raw = await orchestrator.run_background_task(
+                build_summary_prompt(block, truncated_at),
+                title="Resumen de documento",
+                include_tools=frozenset(),
+                response_mime_type="application/json",
+                temperature=0.2,
+                # Sin el perfil, la memoria ni el historial: el documento no puede pedírselos
+                system_prompt=DOCUMENT_SYSTEM_PROMPT,
+            )
+            summary = parse_summary(raw)
+            if summary is None:
+                await message.reply_text(
+                    f"⚠️ Guardé el original en <code>{escape_html(attachment)}</code>, pero el "
+                    "resumen no salió bien. Vuelve a enviarlo o pídeme que lo lea.",
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+            now = datetime.now(tz)
+            note = library.write_note(
+                route, summary, attachment=attachment, truncated_at=truncated_at, now=now
+            )
+            index_note: Optional[str] = None
+            try:
+                index_note = library.append_index(route, note, summary, now=now)
+            except (DocumentRecipeError, OSError) as err:
+                logger.warning("Resumen: no se pudo enlazar en el índice (%s).", type(err).__name__)
+    except DocumentRecipeError as err:
+        await message.reply_text(f"⚠️ {err}")
+        return
+    except Exception as err:
+        friendly = describe_llm_error(err, tz)
+        logger.error("Error en la receta de documentos (%s).", type(err).__name__)
+        saved = (
+            f" El original quedó en <code>{escape_html(attachment)}</code>." if attachment else ""
+        )
+        detail = escape_html(friendly or type(err).__name__)
+        await message.reply_text(
+            f"⚠️ No pude resumir el documento ({detail}).{saved}", parse_mode=ParseMode.HTML
+        )
+        return
+
+    reply = render_reply(
+        summary, note=note, attachment=attachment, index_note=index_note, truncated_at=truncated_at
+    )
+    await send_safe_reply(update, reply, disable_preview=True)
+    # En el historial solo van las rutas, no el resumen: lo redactó el LLM a partir de un
+    # documento no confiable y en el turno siguiente se leería junto al perfil y la memoria.
+    # Para seguir hablando del documento, Alfred lee la nota (su salida va como no confiable).
+    await orchestrator.record_exchange(
+        str(update.effective_user.id),
+        f"[📄 Documento enviado con {route.tag}]",
+        f"Guardé el resumen en la nota `{note}` y el original en `{attachment}`. "
+        "Si me preguntas por el documento, leo esa nota.",
+    )
 
 
 async def _save_extract(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

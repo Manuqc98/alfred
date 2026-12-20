@@ -832,12 +832,14 @@ class AgentOrchestrator:
         provider: Optional[LLMProvider] = None,
         temperature: Optional[float] = None,
         thinking_level: Optional[str] = None,
+        system_prompt: Optional[str] = None,
     ) -> Optional[str]:
         """Ejecuta un prompt autocontenido sin historial y solo con herramientas AUTO.
 
         Devuelve None si el modelo responde `[SILENT]` o no produce texto. Si se indica
         `deliver_session_id`, la respuesta se añade a esa conversación para que el usuario
-        pueda contestarla con contexto.
+        pueda contestarla con contexto. `system_prompt` sustituye al de Alfred (sin perfil ni
+        memoria): lo usan las tareas que procesan contenido no confiable (ADR-031).
         """
         result = await self.run_research(
             prompt,
@@ -849,6 +851,7 @@ class AgentOrchestrator:
             provider=provider,
             temperature=temperature,
             thinking_level=thinking_level,
+            system_prompt=system_prompt,
         )
         text = (result.text or "").strip()
         if not text or SILENT_TOKEN in text:
@@ -870,11 +873,13 @@ class AgentOrchestrator:
         provider: Optional[LLMProvider] = None,
         temperature: Optional[float] = None,
         thinking_level: Optional[str] = None,
+        system_prompt: Optional[str] = None,
     ) -> ProcessResult:
         """Bucle de fondo (sin historial, solo AUTO) que devuelve también los resultados de herramientas.
 
         `/pensar` lo usa para pasar a otro modelo los datos consultados tal cual, sin depender
-        de que el modelo pequeño los resuma.
+        de que el modelo pequeño los resuma. Con `system_prompt` no se usa el de Alfred, así que
+        no van ni el perfil (`USER.md`) ni la memoria (`MEMORY.md`).
         """
         active_tone = self._resolve_tone(tone)
         tools = self._available_tools(
@@ -882,7 +887,8 @@ class AgentOrchestrator:
             include=include_tools,
             exclude=BACKGROUND_EXCLUDED_TOOLS if include_tools is None else frozenset(),
         )
-        messages = [Message.system(self._system_prompt(active_tone)), Message.user(prompt)]
+        system = system_prompt if system_prompt is not None else self._system_prompt(active_tone)
+        messages = [Message.system(system), Message.user(prompt)]
         llm = provider or (
             self.light_provider if (light and self.light_provider) else self.provider
         )

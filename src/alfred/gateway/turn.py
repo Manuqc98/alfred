@@ -9,7 +9,13 @@ from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    Message,
+    Update,
+)
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
@@ -104,8 +110,13 @@ async def send_safe_reply(
     update: Update,
     text: Optional[str],
     reply_markup: Optional[InlineKeyboardMarkup] = None,
+    disable_preview: bool = False,
 ) -> None:
-    """Envía un texto dividiéndolo en fragmentos si excede 4000 caracteres con formateo HTML nativo y fallback seguro."""
+    """Envía un texto dividiéndolo en fragmentos si excede 4000 caracteres con formateo HTML nativo y fallback seguro.
+
+    `disable_preview` desactiva la vista previa de enlaces: Telegram no visita ninguna URL del
+    texto (lo usa la receta de documentos, cuyo contenido sale de un fichero no confiable).
+    """
     msg = update.effective_message
     if not msg or not hasattr(msg, "reply_text") or not text:
         return
@@ -121,6 +132,8 @@ async def send_safe_reply(
         extra: Dict[str, Any] = (
             {"reply_markup": reply_markup} if (reply_markup is not None and idx == last_idx) else {}
         )
+        if disable_preview:
+            extra["link_preview_options"] = LinkPreviewOptions(is_disabled=True)
         try:
             await msg.reply_text(chunk, parse_mode=ParseMode.HTML, **extra)
         except BadRequest as e:

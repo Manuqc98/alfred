@@ -199,6 +199,20 @@ class Settings(BaseSettings):
         default="03_Resources/Leer_despues.md",
         description="Nota donde se guardan los enlaces para leer después",
     )
+    # Receta «documento → vault» (#resumen, ADR-031)
+    document_attachments_dir: str = Field(
+        default="99_Attachments/Documentos",
+        description=(
+            "Carpeta del vault (dentro de 99_Attachments) donde se guardan los PDF y Word que "
+            "llegan con #resumen; las notas van al inbox"
+        ),
+    )
+    document_summary_max_chars: int = Field(
+        default=60000,
+        ge=2000,
+        le=400000,
+        description="Caracteres del documento convertido que se envían al LLM para resumirlo",
+    )
 
     # Persistencia & Memoria Conversacional
     database_path: Path = Field(
@@ -344,6 +358,21 @@ class Settings(BaseSettings):
     sm1_oddspapi_tournament_id: int = Field(
         default=1480,
         description="Torneo de la Superliga Masculina española en OddsPapi",
+    )
+    # Pase del sábado (ADR-032): instantáneas de cuotas y apuestas calculadas por el bot del usuario
+    sm1_prematch_dir: str = Field(
+        default="",
+        description=(
+            "Carpeta donde se guarda una instantánea JSON de las cuotas cada vez que una casa "
+            "publica la jornada; vacío = no se guardan"
+        ),
+    )
+    sm1_bot_dir: str = Field(
+        default="",
+        description=(
+            "Repositorio del bot de apuestas de la SM1 (con su .venv): tras guardar una "
+            "instantánea se ejecuta su `main.py --pase-sabado`; vacío = no se ejecuta"
+        ),
     )
 
     # Datos del reloj (app «Alfred Salud» → receptor HTTPS en la red local, ADR-019)

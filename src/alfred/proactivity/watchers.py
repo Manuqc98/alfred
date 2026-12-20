@@ -49,6 +49,11 @@ from alfred.proactivity.sm1_odds import TICK_MINUTES as SM1_ODDS_TICK_MINUTES
 from alfred.proactivity.sm1_odds import Sm1Alert, check_sm1_odds, mark_sent
 from alfred.proactivity.sm1_odds import is_enabled as sm1_odds_enabled
 from alfred.proactivity.sm1_odds import needs_network as sm1_odds_needs_network
+from alfred.proactivity.sm1_pass import format_failure as format_sm1_pass_failure
+from alfred.proactivity.sm1_pass import format_pass as format_sm1_pass
+from alfred.proactivity.sm1_pass import is_enabled as sm1_pass_enabled
+from alfred.proactivity.sm1_pass import report_signature as sm1_pass_signature
+from alfred.proactivity.sm1_pass import run_pass as run_sm1_pass
 from alfred.proactivity.termo_showers import (
     first_matching_event,
     handled_today,
@@ -489,16 +494,56 @@ def _sm1_state_commit(
 
 
 def build_sm1_outcome(
-    working_state: Mapping[str, Any], alerts: Sequence[Sm1Alert], now: datetime
+    working_state: Mapping[str, Any],
+    alerts: Sequence[Sm1Alert],
+    now: datetime,
+    extra: Sequence[WatchAlert] = (),
 ) -> WatchOutcome:
-    """Convierte el estado actualizado y los `Sm1Alert` en un `WatchOutcome` aviso a aviso."""
+    """Convierte el estado actualizado y los `Sm1Alert` en un `WatchOutcome` aviso a aviso.
+
+    `extra` (el pase del sábado) va detrás de los avisos de cuotas.
+    """
     watch_alerts = tuple(
         WatchAlert(text=alert.text, on_sent=_sm1_state_commit(alert, now)) for alert in alerts
     )
     return WatchOutcome(
         state_updates={SM1_ODDS_STATE_KEY: dump_json(dict(working_state), sort_keys=True)},
-        alerts=watch_alerts,
+        alerts=watch_alerts + tuple(extra),
     )
+
+
+def _sm1_pass_commit(signature: str) -> Callable[[Mapping[str, str]], Mapping[str, str]]:
+    def _apply(current_state: Mapping[str, str]) -> Mapping[str, str]:
+        data = load_json_dict(current_state.get(SM1_ODDS_STATE_KEY))
+        data["pass_sent"] = signature
+        return {SM1_ODDS_STATE_KEY: dump_json(data, sort_keys=True)}
+
+    return _apply
+
+
+async def sm1_pass_alerts(
+    working_state: Mapping[str, Any], alerts: Sequence[Sm1Alert], ctx: WatchContext
+) -> List[WatchAlert]:
+    """Pase del sábado (ADR-032) si esta revisión guardó una instantánea de cuotas.
+
+    Solo se envía si las apuestas cambian respecto al último pase entregado de la jornada.
+    """
+    if not sm1_pass_enabled(ctx.settings) or not any(alert.snapshot for alert in alerts):
+        return []
+    try:
+        result = await run_sm1_pass(ctx.settings)
+    except Exception as err:
+        logger.warning("Pase del sábado: fallo inesperado (%s).", type(err).__name__)
+        return [WatchAlert(text=format_sm1_pass_failure("fallo inesperado al ejecutar el bot"))]
+    if result.report is None:
+        return [WatchAlert(text=format_sm1_pass_failure(result.error))]
+    signature = sm1_pass_signature(result.report)
+    if working_state.get("pass_sent") == signature:
+        logger.info("Pase del sábado: las apuestas no cambian; no se repite el aviso.")
+        return []
+    return [
+        WatchAlert(text=format_sm1_pass(result.report, ctx.tz), on_sent=_sm1_pass_commit(signature))
+    ]
 
 
 async def _check_sm1_odds(
@@ -518,7 +563,9 @@ async def _check_sm1_odds(
         # Solo el tipo: un error de httpx lleva la URL, con la clave de OddsPapi
         logger.warning("Cuotas de la SM1: no se pudo revisar (%s).", type(err).__name__)
         alerts = []
-    return build_sm1_outcome(working, alerts, now)
+    # Fuera del plazo de OddsPapi: el bot tiene su propio límite (PASS_TIMEOUT_SECONDS)
+    extra = await sm1_pass_alerts(working, alerts, ctx)
+    return build_sm1_outcome(working, alerts, now, extra)
 
 
 # ----------------------------------------------------------------------

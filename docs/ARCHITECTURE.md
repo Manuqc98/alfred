@@ -84,7 +84,7 @@ graph TD
 - `auth_guard` (grupo `-100`) descarta usuarios no autorizados y mensajes de más de 10 minutos tras un reinicio. Los **callbacks de botones no** se filtran por antigüedad: su caducidad la gestiona `ActionRegistry` / `MemoryUndoRegistry`.
 - `_run_agent_turn` es el turno común de texto, voz, fotos, documentos y enlaces: recupera el mensaje citado de Telegram si el usuario respondió a uno (`_extract_reply_context`: texto, cita parcial y foto adjunta, enmascarados), reacciona con 👀, mantiene la acción "escribiendo", muestra un mensaje de estado editado con las herramientas en curso (`ProgressReporter`) y entrega la respuesta (con pie "📌 Anotado" y botón inline `↩️ Deshacer cambio en memoria` si se actualizó `USER.md`/`MEMORY.md` en automático; ADR-025). `/pensar` también incluye el mensaje citado.
 - Entradas directas sin LLM: `+texto` y `/nota` (captura en el vault), `#extracto` (extractos financieros) y `/termo` (`gateway/termo.py`, estado en vivo y control del termo con teclado inline y confirmación para `off`, ADR-025).
-- Otras entradas especiales: URL sola (resumen + guardado en "Leer después"), fotos (adjunto multimodal), documentos (conversión con `markitdown` o lectura directa de texto plano).
+- Otras entradas especiales: URL sola (resumen + guardado en "Leer después"), fotos (adjunto multimodal), documentos (conversión con `markitdown` o lectura directa de texto plano) y documentos con `#resumen` o un hashtag de `config/document_routes.yaml` (receta «documento → vault», ADR-031: original en `99_Attachments/`, JSON del LLM sin herramientas validado en código y nota nueva).
 - Formateo: `split_long_message` (antes de convertir) + `markdown_to_telegram_html` + `send_safe_reply` con fallback a texto plano.
 - Manejador de errores (`application.add_error_handler`): los fallos de red y el `409 Conflict` quedan como un aviso de una línea; cualquier otra excepción se registra con su tipo y su traza y, si el update venía del usuario autorizado, se le avisa de un error interno. Nunca se registra el contenido del update.
 
@@ -144,11 +144,13 @@ graph TD
 - `hevy_week.py`: carpetas/rutinas «Semana …», consultas SQL, y renderizado determinista de entrenos realizados y nuevos récords de 1RM (ADR-024).
 - `termo_showers.py`: duchas del termo que sobran tras un entreno del calendario (ADR-020), aviso de modo `off` y su línea del briefing.
 - `due_dates.py`: lectura de `VENCIMIENTOS.md` y cálculo del umbral de aviso de cada fecha.
-- `sm1_odds.py`: vigilante de cuotas de la SM1 (ADR-021). Calendario de la RFEVB, cuotas de OddsPapi, ventana de revisión y texto del aviso.
+- `sm1_odds.py`: vigilante de cuotas de la SM1 (ADR-021). Calendario de la RFEVB, cuotas de OddsPapi, ventana de revisión, texto del aviso e instantáneas JSON de cada publicación (ADR-032).
+- `sm1_pass.py`: pase del sábado (ADR-032). Ejecuta el bot de apuestas del usuario (`main.py --pase-sabado`, entorno mínimo y 180 s), valida su JSON v1 y lo formatea en HTML; `watchers.py` lo envía detrás del aviso de cuotas solo si cambia lo apostado.
 - Ver [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md).
 
 ### 3.8. Vault, Obsidian y PC (`src/alfred/vault/`, `src/alfred/system/`)
 - `VaultWriter`: escritura append-only con rutas canonicalizadas, sin carpetas ocultas, limitada al inbox y a las notas de captura (`config/capture_routes.yaml` + nota de lectura).
+- `documents.py` (`DocumentLibrary`, ADR-031): receta `#resumen`. Guarda el original en `99_Attachments/` sin sobrescribir, valida el JSON del resumen y crea una nota nueva (inbox o carpeta de `config/document_routes.yaml`), con una línea opcional en la nota índice de la ruta.
 - `start_obsidian` lanza Obsidian (Flatpak, `DISPLAY=:0`); tras arrancarlo desde `/status`, `MCPManager.connect_server("mcp-obsidian")` lo conecta en caliente.
 - `pc_watch.py`: comprobaciones del vigilante del PC (servicios de systemd fallidos, ficheros que deben renovarse, discos y batería), declaradas en `config/pc_watch.yaml`.
 
@@ -156,6 +158,7 @@ graph TD
 - Folio es la única fuente financiera (ADR-029): este paquete solo lee sus herramientas `ledger_*` de solo lectura; nunca sincroniza ni importa.
 - `ibkr_report.py`: formatea el informe HTML de los viernes (`ibkr_weekly`) con `ledger_positions` (valor y peso por activo) y `ledger_net_worth` (IBKR y Trade Republic: posiciones, efectivo o margen, neto y variación semanal). Folio no guarda coste de compra, así que no hay P&L latente.
 - `update.py`: resume para el botón «📊 Actualizar patrimonio» el patrimonio neto de `ledger_net_worth` (último día, desglose por proveedor), los consentimientos (`ledger_consents`) y la última importación (`ledger_import_status`); reconecta Folio si arrancó después que Alfred.
+- `spending.py`: gastos del mes para la Revisión Semanal del domingo con `ledger_spending` (del día 1 a hoy frente al mismo tramo del mes anterior, 5 categorías principales), renderizados en código, fuera del prompt de los focos y fuera del historial (allí queda `SPENDING_HISTORY_NOTE`).
 - `vault/capture.py` → `ExtractStore`: guarda los documentos enviados con `#extracto` en la carpeta de extractos.
 
 ### 3.9. Integración MCP (`src/alfred/mcp/client.py`)

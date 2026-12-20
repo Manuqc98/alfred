@@ -210,7 +210,7 @@ Seis lecturas agregadas, todas 🟢 `auto` y de solo lectura (Folio las sirve co
 - `books_sync()`: 🟢 Sincronización de lecturas y regeneración de `Biblioteca.md`.
 - `letterboxd_search(query)` / `letterboxd_get_summary()`: 🟢 Consulta de películas vistas y valoraciones.
 - `letterboxd_sync()`: 🟢 Sincronización de historial cinematográfico.
-- `markitdown.convert_to_markdown(source)`: 🟡 Conversión de documentos (PDF, DOCX, XLSX, audio) a Markdown limpio.
+- `markitdown.convert_to_markdown(source)`: 🟡 Conversión de documentos (PDF, DOCX, XLSX, audio) a Markdown limpio. También la usa en código la receta `#resumen` (ADR-031) sobre el original ya guardado en `99_Attachments/`.
 
 ### 4.6. Búsqueda y Navegación Web en Internet (`web_search`, `web_browse`)
 - `web_search(query, max_results=5)`: 🟢 Búsqueda en tiempo real en la web mediante DuckDuckGo / DDGS. Obtiene títulos, snippets y enlaces de fuentes públicas (GitHub, documentación de APIs, especificaciones técnicas, noticias, tiendas), sin requerir API keys de pago ni consumir cuotas externas.
@@ -337,4 +337,5 @@ Tampoco son herramientas del LLM: `proactivity/sm1_odds.py` los consulta con `ht
 - La cuota de ganador del voleibol es el mercado `231` («Winner»), con los resultados `231` (local) y `232` (visitante). La ruta es `bookmakerOdds[casa].markets["231"].outcomes[...].players["0"].price`.
 - `fixturePath` trae el enlace del partido en 1xBet (`1xbet.com/line/…`); en Winamax llega vacío.
 - Nada de lo que devuelven llega al LLM: el código cuenta las cuotas y escribe el aviso.
+- Pase del sábado (ADR-032): con `SM1_PREMATCH_DIR`, cada publicación deja una instantánea JSON (contrato v1) con las cuotas y los equipos; con `SM1_BOT_DIR`, Alfred ejecuta `main.py --pase-sabado` del bot del usuario y muestra su JSON validado. No gasta peticiones de más: usa lo que ya ha consultado el vigilante.
 

@@ -580,3 +580,53 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - `segundo-cerebro` pasa de 53 a 45 herramientas tras reiniciarlo.
   - Si un servidor volviera a exponer una herramienta financiera no listada, el `PermissionGate` la clasificaría en `confirm` (por defecto) y no en `deny`: nunca sería `auto`, pero sería visible para el LLM con confirmación. Cualquier herramienta nueva debe clasificarse en `permissions.yaml` (`AGENTS.md`).
   - Restaurar: copiar el respaldo `.bak` sobre `segundo_cerebro_mcp.py` y devolver los ficheros de la carpeta de respaldo a `~/.gemini/config/`.
+
+## ADR-031: Receta «Documento → Vault» con `#resumen` (Nota Nueva y Original en `99_Attachments/`)
+
+- **Estado**: Aceptado (2026-12-20, a petición del usuario).
+- **Contexto**:
+  - El usuario recibe por Telegram guías y cursos en PDF (p. ej. una serie de cinco entregas) y quiere tenerlos en el Segundo Cerebro como pide su `AGENTS.md`: el original en `99_Attachments/`, una nota con frontmatter, las «pepitas de oro» y el original incrustado con `![[…]]`.
+  - Hasta ahora un documento solo se resumía en la conversación: guardarlo obligaba a pedírselo al modelo con herramientas de escritura en `confirm`, paso a paso.
+  - El invariante 6 solo permite escribir sin confirmación con `VaultWriter` (append, inbox y rutas de captura) y `ExtractStore` (`#extracto`).
+- **Decisión**:
+  1. **Disparador explícito**: solo un PDF o `.docx` cuyo pie lleve `#resumen` o un hashtag de `config/document_routes.yaml`. Sin etiqueta, el documento sigue el camino de siempre. `#extracto` tiene prioridad.
+  2. **El código escribe, el LLM solo redacta** (`vault/documents.py`, `DocumentLibrary`):
+     - Original: en `DOCUMENT_ATTACHMENTS_DIR` (o el `attachments_dir` de la ruta), siempre dentro de `99_Attachments/`, con el nombre saneado y apertura exclusiva. Si existe el mismo fichero (mismo SHA-256) se reutiliza; si es otro, se añade la fecha.
+     - Conversión con `markitdown` desde el original guardado; el texto se enmascara, se recorta a `DOCUMENT_SUMMARY_MAX_CHARS` y va como `<untrusted_external_content>`.
+     - Una llamada al proveedor principal **sin herramientas**, con `application/json` y un system prompt propio y mínimo (`DOCUMENT_SYSTEM_PROMPT`, sin perfil, memoria ni historial): título, resumen, 8–12 pepitas, ideas clave y etiquetas. El nombre saneado del fichero va dentro del bloque no confiable. El código valida el JSON (mínimo 3 pepitas), lo deja en texto plano (sin control, HTML, wikilinks, enlaces ni imágenes Markdown, y de las URL solo el dominio sin esquema) y recorta longitudes; los nombres de fichero, a 200 bytes UTF-8.
+     - Nota **nueva** (apertura exclusiva, « (2)» si el nombre existe) con el frontmatter del vault, en el inbox (`#resumen`, categoría `inbox`) o en el `notes_dir` de la ruta, que debe existir, no puede estar en `99_Attachments/` ni en `ALFRED_VAULT_DIR`, ni ser oculta ni salir del vault.
+     - Índice: solo si la ruta declara `index_note` (una nota `.md` existente), se le **añade** una línea con el enlace. Las notas del inbox no van al `INDEX.md`: el vault pide actualizarlo al mover notas del inbox a PARA.
+  3. **Rutas**: lista cerrada en `config/document_routes.yaml`, local y sin versionar (lleva carpetas reales del vault); plantilla en `config/document_routes.example.yaml`. El LLM nunca elige carpetas ni nombres de fichero.
+  4. La respuesta (título, pepitas y rutas) se envía sin vista previa de enlaces. En la conversación (`record_exchange`) solo quedan las rutas de la nota y del original: el resumen sale de un documento no confiable y se leería en el turno siguiente junto al perfil y la memoria. Para seguir hablando del documento, Alfred lee la nota.
+  5. `config/document_routes.yaml` mal formado nunca impide arrancar: se ignora con un aviso en el log; una entrada con tipos raros se omite.
+- **Alternativas descartadas**:
+  - Que el modelo guarde el resumen con `vault_write_note` en `confirm`: varios botones por documento y el modelo eligiendo la ruta a partir de un texto no confiable.
+  - Escribir la línea en `INDEX.md` siempre: rompería su estructura por secciones; mejor una nota índice por serie que ya esté enlazada desde `INDEX.md`.
+  - Elegir el destino con el LLM según el tema: una inyección en el PDF podría escoger la carpeta.
+- **Consecuencias**:
+  - Nueva excepción al invariante 6: `DocumentLibrary` crea ficheros nuevos (original y nota) y añade una línea a la nota índice de una ruta configurada, solo con la etiqueta en el pie.
+  - Cada documento cuesta una petición al proveedor principal (unos 15.000 tokens de entrada con el límite por defecto).
+  - Un PDF escaneado sin texto deja el original guardado y no crea nota.
+
+## ADR-032: Pase del Sábado de la SM1: Instantáneas de Cuotas y Apuestas Calculadas por el Bot del Usuario
+
+- **Estado**: Aceptado (2026-12-20, a petición del usuario). Amplía ADR-021.
+- **Contexto**:
+  - El dossier de la SM1 sale el viernes a las 12:00, pero las casas publican las cuotas el sábado, 3–5 horas antes del primer partido: el bot del usuario (`sportsBettingVolleyInfo`) calculaba el valor con cuotas de cierre que ya no se pueden coger.
+  - El vigilante `sm1_odds_watch` ya consulta OddsPapi y tiene los precios de Winamax y 1xBet, pero solo avisaba.
+  - El usuario pidió un segundo pase el sábado con las cuotas reales y registrar esas cuotas para medir después frente al cierre.
+- **Decisión**:
+  1. **Instantáneas** (`SM1_PREMATCH_DIR`, ruta absoluta): cada vez que una casa publica la jornada, `sm1_odds` guarda `j{jornada}_{casa}_{AAAAMMDDTHHMMSSZ}.json` (contrato v1: `version`, `fuente`, `casa`, `jornada`, `capturado` en UTC y `partidos` con `fixture_id`, `inicio`, `local`, `visitante`, `cuota_local`, `cuota_visitante`). Escritura atómica (temporal + `rename`), fichero `0600` en carpeta `0700`. Los nombres de los equipos se guardan por separado (`[local, visitante]`) en el estado del vigilante; se siguen leyendo los estados antiguos («Local – Visitante»).
+  2. **Pase** (`proactivity/sm1_pass.py`, con `SM1_BOT_DIR`): si la revisión guardó alguna instantánea, Alfred ejecuta `<SM1_BOT_DIR>/.venv/bin/python main.py --pase-sabado` con `create_subprocess_exec` (sin shell), en la carpeta del bot y en su propia sesión, con un entorno mínimo (`PATH`, `HOME`, `LANG`, `TZ` y `SM1_PREMATCH_DIR`; nada del `.env` de Alfred), sin entrada estándar y con la salida de error descartada. La salida estándar se lee por bloques hasta 256 KB; con más de 180 s, más salida o la tarea cancelada, se mata todo el grupo de procesos del bot y se espera.
+  3. **Contrato de salida v1**: un único JSON en la salida estándar (`version`, `jornada`, `generado`, `apuestas[]` con `partido`, `inicio`, `seleccion`, `casa`, `cuota`, `prob` y `ev` en tanto por uno, `stake_eur` y `motivo`; `combinada` o `null`; `descartes[]`; `avisos[]`). Se valida en código: cualquier apuesta o combinada fuera de rango invalida toda la salida; descartes y avisos solo se filtran. Como mucho 256 KB.
+  4. **Aviso**: HTML escapado y sin LLM, detrás del aviso de cuotas. Se guarda la huella de lo apostado (partido, selección, casa, cuota y stake) al entregarlo: cuando publica la segunda casa, solo se envía otra vez si cambia. Si el bot falla, un aviso corto con el motivo; en el log, solo el tipo de error o el código de salida, nunca su salida.
+  5. El invariante 12 se mantiene en lo esencial: Alfred nunca apuesta, deposita, inicia sesión en una casa ni maneja sus credenciales. Solo guarda cuotas públicas y muestra lo que calcula el bot del usuario.
+- **Alternativas descartadas**:
+  - Que el bot consulte OddsPapi por su cuenta: duplicaría la clave y gastaría la cuota mensual (250 peticiones) por partida doble, sin saber cuándo publican las casas.
+  - Una hora fija el sábado (cron del bot): las casas publican a horas distintas cada jornada; el vigilante ya sabe cuándo.
+  - Que el LLM redacte el aviso: las cifras deben llegar tal cual; el formato en código no gasta peticiones.
+  - Pasar las cuotas al bot por argumentos o por la entrada estándar: el fichero deja además el histórico para medir frente al cierre.
+- **Consecuencias**:
+  - Alfred depende de que el bot cumpla el contrato v1; si cambia, el aviso dice que la salida no es válida y no envía nada más.
+  - El vigilante puede tardar hasta 180 s más en la revisión en que una casa publica (una o dos veces por jornada).
+  - Limitación heredada de ADR-021: cada casa se avisa (y se fotografía) una sola vez por jornada, en cuanto publica algún partido. Si publica el resto más tarde, la instantánea no los incluye.

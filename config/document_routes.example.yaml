@@ -1,0 +1,27 @@
+# ========================================================
+# Alfred - Destinos de la receta «documento → vault» (ADR-031)
+# ========================================================
+# Un PDF o Word enviado por Telegram con `#resumen` en el pie se guarda en
+# DOCUMENT_ATTACHMENTS_DIR (dentro de 99_Attachments/), se resume con IA y deja una nota
+# nueva en el inbox. Este fichero añade hashtags con otros destinos: una lista cerrada que
+# decide el usuario, nunca el LLM.
+#
+# Cópialo a `config/document_routes.yaml` (local, sin versionar) y edítalo. Se lee al arrancar.
+#
+# Cada ruta:
+#   notes_dir        Carpeta del vault donde se crea la nota. Debe existir.
+#   attachments_dir  Carpeta del original. Siempre dentro de 99_Attachments/ (se crea si falta).
+#   index_note       Opcional: nota .md existente a la que se añade, al final, un enlace a la nota.
+#   category         project | area | resource | archive | inbox (por defecto: resource).
+#   tags             Opcional: etiquetas fijas que se añaden a las del resumen.
+#
+# Los valores siguientes son solo un ejemplo.
+# ========================================================
+
+routes:
+  "#curso":
+    notes_dir: "03_Resources/Cursos/Curso de ejemplo"
+    attachments_dir: "99_Attachments/Cursos/Curso_de_ejemplo"
+    index_note: "03_Resources/Cursos/Curso de ejemplo.md"
+    category: resource
+    tags: [curso]

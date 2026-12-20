@@ -3,7 +3,7 @@
   "scripts": [
     {
       "name": "Preparar worktree",
-      "command": "umask 077 && (cp \"$T3CODE_PROJECT_ROOT/.env\" . 2>/dev/null || true) && (cp \"$T3CODE_PROJECT_ROOT/config/pc_watch.yaml\" config/ 2>/dev/null || true)",
+      "command": "umask 077 && (cp \"$T3CODE_PROJECT_ROOT/.env\" . 2>/dev/null || true) && (cp \"$T3CODE_PROJECT_ROOT/config/pc_watch.yaml\" config/ 2>/dev/null || true) && (cp \"$T3CODE_PROJECT_ROOT/config/document_routes.yaml\" config/ 2>/dev/null || true)",
       "runOnWorktreeCreate": true,
       "async": false
     },

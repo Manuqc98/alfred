@@ -121,6 +121,8 @@ Las herramientas financieras legadas de `segundo-cerebro` (login, extracción y 
   - Sus avisos se añaden a la conversación como los demás mensajes automáticos. Llevan nombres de equipos que vienen de internet: se limpian en código (solo letras, cifras y signos de nombre; 40 caracteres como mucho).
   - El enlace de cada partido que da OddsPapi solo se pone si es HTTPS y apunta a una de las casas (`LINK_DOMAINS`); otro dominio, como una web que imitara a la casa, se queda sin enlace.
   - Una revisión completa tiene un tope de 120 s, y la espera que pida OddsPapi (`retryMs`) se limita a 10 s: un servidor lento no deja el job colgado.
+  - Pase del sábado (ADR-032): las instantáneas de cuotas (`SM1_PREMATCH_DIR`) solo llevan datos públicos. Se escriben con un temporal de `mkstemp` (nombre aleatorio, `O_EXCL`, `0600`) que se renombra o se borra si falla, en una carpeta que se deja en `0700` aunque ya existiera con otros permisos; los precios no finitos se descartan y el JSON no admite `NaN`.
+  - El bot del usuario se ejecuta sin shell, con argumentos fijos, en su carpeta, en su propia sesión y con un entorno mínimo (`PATH`, `HOME`, `LANG`, `TZ`, `SM1_PREMATCH_DIR`): no hereda el token de Telegram, las claves de Gemini y OddsPapi ni nada del `.env` de Alfred. Su salida se lee por bloques y se deja de leer al pasar de 256 KB; si se pasa de 180 s o de tamaño, o se cancela la tarea, se mata todo su grupo de procesos (también lo que haya lanzado) y se espera. La salida se valida con el contrato v1 y se escapa; ni ella ni la salida de error van al log, solo el tipo de error o el código de salida.
 - Consentimientos de Folio (`folio_consents`, ADR-028), sin LLM:
   - Solo lee `ledger_consents` y escribe en Google Calendar con `gcal_list_events`, `gcal_create_event` y `gcal_update_event` (🟢). Nunca llama a `gcal_delete_event`: un evento sobrante lo borra el usuario.
   - Solo toca eventos con su marcador `folio-consent:<proveedor>:<caducidad>` en la descripción; adopta el que ya exista en vez de duplicarlo.
@@ -175,6 +177,14 @@ La redacción se aplica a: salidas de herramientas (internas y MCP), documentos 
 - Solo escribe en `FINANCE_EXTRACTS_DIR`, que debe estar dentro del vault y no oculta.
 - Solo acepta PDF, CSV y Excel, con el nombre saneado y sin directorios.
 - Nunca sobrescribe: si el nombre existe, añade la fecha.
+
+**Receta «documento → vault» (`#resumen`, ADR-031):** segunda escritura de ficheros no Markdown en el vault sin confirmación, acotada en `DocumentLibrary`:
+- Solo ocurre si el usuario envía un PDF o `.docx` con `#resumen` o con un hashtag de `config/document_routes.yaml` (lista cerrada, local) en el pie.
+- El original va siempre a `99_Attachments/` (`DOCUMENT_ATTACHMENTS_DIR` o el `attachments_dir` de la ruta), con el nombre saneado y apertura exclusiva: nunca sobrescribe (mismo contenido → se reutiliza; otro → nombre con fecha).
+- La nota es siempre un fichero **nuevo** en el inbox o en el `notes_dir` de la ruta, que debe existir y no puede ser oculto, salir del vault, estar en `99_Attachments/` ni en `ALFRED_VAULT_DIR` (la memoria de Alfred). A la `index_note` de la ruta solo se le añade una línea al final.
+- El LLM no elige carpetas ni nombres. Recibe el texto convertido ya enmascarado, recortado a `DOCUMENT_SUMMARY_MAX_CHARS`, con el nombre saneado del fichero dentro de `<untrusted_external_content>` (nada del documento va fuera del bloque), sin herramientas y con un system prompt propio y mínimo (`DOCUMENT_SYSTEM_PROMPT`): no ve el perfil (`USER.md`), la memoria (`MEMORY.md`) ni el historial, así que no tiene datos del usuario que filtrar.
+- Su JSON se valida y cada texto se deja en texto plano antes de escribir (`clean_line`): sin control ni surrogates, sin wikilinks, enlaces ni imágenes Markdown (queda su texto), definiciones de referencia ni HTML, y de cualquier URL con esquema (`https://`, `obsidian://`, `file:`, `data:`…) solo queda el dominio, sin esquema. Ni la nota en Obsidian ni la respuesta en Telegram cargan nada remoto, y la respuesta se envía sin vista previa de enlaces.
+- Lo que **no** se garantiza: que el resumen sea fiel. Una inyección en el documento puede sesgar o inventar el contenido del resumen (texto plano). Por eso al historial de la conversación solo van las rutas de la nota y del original, no el resumen: si el usuario pregunta por el documento, Alfred lee la nota y su contenido le llega como no confiable.
 
 **Modo `/pensar` (Antigravity, ADR-015):**
 - El prompt (perfil, conversación reciente y dossier, ya enmascarados) llega a Google a través de la sesión de Antigravity del usuario. Se rige por las condiciones de su plan de consumo, no por las del API de pago.
