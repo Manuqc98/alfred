@@ -64,6 +64,42 @@ def test_clean_schema_for_gemini():
     assert "$defs" not in cleaned["properties"]["query"]
 
 
+def test_clean_schema_for_gemini_nullable_types_and_anyof():
+    """Regresión: MCP/FastMCP con type=['integer', 'null'] o anyOf+[null] no rompe Gemini."""
+    from google.genai import types
+
+    raw_schema = {
+        "type": "object",
+        "properties": {
+            "days": {"type": ["integer", "null"], "description": "Días opcionales"},
+            "tag": {
+                "anyOf": [{"type": "string"}, {"type": "null"}],
+                "description": "Etiqueta opcional",
+            },
+            "ids": {
+                "type": "array",
+                "items": {"type": ["integer", "null"]},
+            },
+        },
+    }
+    cleaned = clean_schema_for_gemini(raw_schema)
+    assert cleaned["properties"]["days"]["type"] == "integer"
+    assert cleaned["properties"]["days"]["nullable"] is True
+    assert cleaned["properties"]["tag"]["type"] == "string"
+    assert cleaned["properties"]["tag"]["nullable"] is True
+    assert "anyOf" not in cleaned["properties"]["tag"]
+    assert cleaned["properties"]["ids"]["items"]["type"] == "integer"
+    assert cleaned["properties"]["ids"]["items"]["nullable"] is True
+
+    # Debe validar sin lanzar ValueError/AttributeError en google-genai
+    decl = types.FunctionDeclaration(
+        name="sample_mcp_tool",
+        description="Herramienta con parámetros opcionales",
+        parameters=cleaned,  # type: ignore[arg-type]
+    )
+    assert decl.name == "sample_mcp_tool"
+
+
 def test_gemini_message_conversion():
     """Verifica la conversión de mensajes neutros a tipos Content de Gemini."""
     provider = GeminiProvider(api_key="fake_key", model_name="gemini-2.5-flash")
@@ -489,3 +525,74 @@ def test_gemini_convert_tools_caches_by_schema(monkeypatch):
 
     assert first is second
     assert calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status_code, payload",
+    [
+        (500, {"error": {"code": 500, "message": "Internal error", "status": "INTERNAL"}}),
+        (
+            504,
+            {"error": {"code": 504, "message": "Deadline exceeded", "status": "DEADLINE_EXCEEDED"}},
+        ),
+    ],
+)
+async def test_gemini_server_error_falls_back_to_next_model(status_code, payload):
+    """Regresión: un ServerError 500/504 en Argon debe conmutar al respaldo del planificador."""
+    from google.genai import errors as genai_errors
+
+    provider = GeminiProvider(
+        api_key="k",
+        model_name="gemini-4-argon",
+        fallback_chain=["gemini-3.1-pro-preview", "gemini-3.8-flash"],
+    )
+    provider._client.aio.models.generate_content = AsyncMock(
+        side_effect=[genai_errors.ServerError(status_code, payload, None), _ok_response()]
+    )
+
+    response = await provider.generate(messages=[Message.user("plan")])
+
+    assert response.content == "ok"
+    assert provider._client.aio.models.generate_content.await_count == 2
+    assert (
+        provider._client.aio.models.generate_content.call_args_list[1].kwargs["model"]
+        == "gemini-3.1-pro-preview"
+    )
+
+
+@pytest.mark.asyncio
+async def test_gemini_timeout_falls_back_and_does_not_retry_last_model():
+    """Un TimeoutError salta al siguiente modelo, pero no reintenta el último si vuelve a expirar."""
+    provider = GeminiProvider(
+        api_key="k",
+        model_name="gemini-4-argon",
+        fallback_chain=["gemini-3.1-pro-preview"],
+    )
+    provider._client.aio.models.generate_content = AsyncMock(
+        side_effect=[TimeoutError("timed out"), _ok_response()]
+    )
+
+    response = await provider.generate(messages=[Message.user("plan")])
+    assert response.content == "ok"
+    assert (
+        provider._client.aio.models.generate_content.call_args_list[1].kwargs["model"]
+        == "gemini-3.1-pro-preview"
+    )
+
+    provider._client.aio.models.generate_content = AsyncMock(side_effect=TimeoutError("timed out"))
+    with pytest.raises(TimeoutError):
+        await provider.generate(messages=[Message.user("plan")])
+    assert provider._client.aio.models.generate_content.await_count == 2
+
+
+def test_describe_llm_error_handles_server_errors():
+    from zoneinfo import ZoneInfo
+
+    from alfred.llm.errors import describe_llm_error
+
+    tz = ZoneInfo("Europe/Madrid")
+    msg_504 = describe_llm_error(Exception("504 DEADLINE_EXCEEDED"), tz)
+    msg_500 = describe_llm_error(Exception("500 INTERNAL"), tz)
+    assert msg_504 and "tardado demasiado" in msg_504
+    assert msg_500 and "servidores de Gemini" in msg_500
