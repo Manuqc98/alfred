@@ -1,6 +1,7 @@
 """Tests de la receta «documento → vault» (ADR-031): rutas, validación, escrituras y handler."""
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -141,6 +142,30 @@ def test_parse_summary_rejects_incomplete_answers(raw):
 def test_clean_line_removes_control_characters_and_cuts():
     assert clean_line("a\nb\tc\x00d", 50) == "a b c d"
     assert clean_line("x" * 20, 10) == "x" * 9 + "…"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "[[[[Nota]]]]",
+        "!![[[[x.png]]]]",
+        "[[[[[[a|b]]]]]]",
+        "[![[x.png]]](http://evil.example/a)",
+        '<iframe src="//evil.example/' + "a" * 210 + '">',
+        "<<b>script>alert(1)</script>",
+        "<img src=x onerror=alert(1)",
+        "[" * 40 + "Nota" + "]" * 40,
+    ],
+)
+def test_clean_line_leaves_no_wikilinks_or_html(raw):
+    cleaned = clean_line(raw, 2000)
+    assert "[[" not in cleaned and "]]" not in cleaned
+    assert not re.search(r"<[A-Za-z/!?]", cleaned)
+    assert "://" not in cleaned
+
+
+def test_clean_line_keeps_a_lone_less_than():
+    assert clean_line("si a < 3 entonces", 50) == "si a < 3 entonces"
 
 
 def test_prompt_marks_the_truncation():

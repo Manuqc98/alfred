@@ -47,6 +47,11 @@ _WIKILINK = re.compile(r"!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]")
 _MD_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _REF_DEFINITION = re.compile(r"\[([^\]]*)\]:\s*")
 _HTML_TAG = re.compile(r"<[^>]{0,200}>")
+# «<» que abriría una etiqueta (también sin cerrar o más larga que el límite de _HTML_TAG)
+_TAG_OPENER = re.compile(r"<+(?=[A-Za-z/!?])")
+_BRACKET_RUN = re.compile(r"\[{2,}|\]{2,}")
+# Pasadas de limpieza: al quitar una capa puede aflorar otra («[[[[Nota]]]]» → «[[Nota]]»)
+_CLEAN_MAX_PASSES = 8
 # Cualquier esquema con «//» (https, obsidian, file, ftp…): queda solo el dominio, en texto plano
 _URL = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,30}://([^\s/?#\\)\]>\"'`]*)[^\s)\]>\"'`]*")
 # Esquemas sin «//» que Obsidian o un navegador abrirían: se quitan enteros
@@ -188,6 +193,16 @@ def find_route(
 # ----------------------------------------------------------------------
 
 
+def _strip_markup_once(text: str) -> str:
+    text = _WIKILINK.sub(lambda m: (m.group(2) or m.group(1) or "").strip(), text)
+    text = _MD_LINK.sub(lambda m: m.group(1), text)
+    text = _HTML_TAG.sub(" ", text)
+    text = _TAG_OPENER.sub("", text)
+    text = _URL.sub(lambda m: m.group(1), text)
+    text = _BARE_SCHEME.sub("", text)
+    return _REF_DEFINITION.sub(lambda m: f"{m.group(1)}: ", text.replace("![", "["))
+
+
 def clean_line(value: Any, max_chars: int) -> str:
     """Texto plano de una línea para la nota y la respuesta: nada que Obsidian o Telegram carguen.
 
@@ -197,12 +212,13 @@ def clean_line(value: Any, max_chars: int) -> str:
     """
     text = str(value or "").encode("utf-8", "ignore").decode("utf-8")
     text = _CONTROL.sub(" ", text)
-    text = _WIKILINK.sub(lambda m: (m.group(2) or m.group(1) or "").strip(), text)
-    text = _MD_LINK.sub(lambda m: m.group(1), text)
-    text = _HTML_TAG.sub(" ", text)
-    text = _URL.sub(lambda m: m.group(1), text)
-    text = _BARE_SCHEME.sub("", text)
-    text = _REF_DEFINITION.sub(lambda m: f"{m.group(1)}: ", text.replace("![", "["))
+    for _ in range(_CLEAN_MAX_PASSES):
+        cleaned = _strip_markup_once(text)
+        if cleaned == text:
+            break
+        text = cleaned
+    # Red de seguridad si el anidamiento supera las pasadas: sin «[[», «]]» ni aperturas de etiqueta
+    text = _TAG_OPENER.sub("", _BRACKET_RUN.sub(lambda m: m.group(0)[0], text))
     text = " ".join(text.split())
     if len(text) > max_chars:
         text = text[: max_chars - 1].rstrip() + "…"

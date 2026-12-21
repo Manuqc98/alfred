@@ -114,6 +114,8 @@ SM1_ODDS_STATE_KEY = "sm1_odds_watch"
 SM1_ODDS_DEADLINE_SECONDS = 120
 
 FOLIO_SERVER = "folio"
+# Estados de `ledger_consents` que piden renovar el consentimiento (ADR-028)
+FOLIO_REAUTH_STATUSES = frozenset({"needs_reauth", "expired"})
 FOLIO_CONSENTS_TOOL = "ledger_consents"
 FOLIO_CONSENTS_STATE_KEY = "folio_consent_reminders"
 FOLIO_CONSENTS_HOUR = 9
@@ -752,8 +754,9 @@ def evaluate_folio_consents(
     - `active` sin `validUntil` (IBKR): se ignora.
     - `active` con `validUntil`: evento de día completo en `max(hoy, caducidad - lead_days)` y un
       aviso por Telegram cuando quedan `lead_days` días o menos (una vez por caducidad).
-    - Cualquier otro estado (`needs_reauth`, `expired`): solo aviso por Telegram, una vez hasta
-      que vuelva a `active`. Nunca se crea, mueve ni borra un evento por ello.
+    - `needs_reauth` o `expired`: solo aviso por Telegram, una vez hasta que vuelva a `active`.
+      Nunca se crea, mueve ni borra un evento por ello.
+    - Estado vacío o desconocido: se ignora, sin aviso ni cambio de estado.
     """
     reminders: Dict[str, Dict[str, Any]] = {
         str(k): dict(v) for k, v in state.items() if isinstance(v, Mapping)
@@ -769,7 +772,7 @@ def evaluate_folio_consents(
         label = folio_provider_label(provider)
         entry = reminders.get(provider, {})
 
-        if status != "active":
+        if status in FOLIO_REAUTH_STATUSES:
             if entry.get("reauth_notified"):
                 continue
             what = "ha caducado" if status == "expired" else "necesita reautorización"
@@ -782,6 +785,8 @@ def evaluate_folio_consents(
                     text=text, on_sent=_reminders_commit(provider, {"reauth_notified": True})
                 )
             )
+            continue
+        if status != "active":
             continue
 
         if entry.get("reauth_notified"):

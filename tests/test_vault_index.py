@@ -225,6 +225,18 @@ async def test_hybrid_index_redacts_before_embedding_and_degrades_to_fts5(tmp_pa
     timed_out = await idx.search("hipoteca", limit=3, semantic_timeout_seconds=0.05)
     assert len(timed_out) == 1
     assert timed_out[0].match_kind == "lexical"
+    # El timeout también activa el enfriamiento (ADR-033)
+    assert idx._embed_backoff_until > 0.0
+
+    # Con un plazo total (prefetch), el embedding lento no se lleva por delante lo léxico
+    idx._embed_backoff_until = 0.0
+    budgeted = await asyncio.wait_for(
+        idx.search("hipoteca", limit=3, budget_seconds=0.2), timeout=0.4
+    )
+    assert len(budgeted) == 1
+    assert budgeted[0].match_kind == "lexical"
+    idx._embed_backoff_until = 0.0
+    embedder.delay = 0.0
 
     # Caracteres especiales FTS5 no rompen la consulta
     weird = await idx.search('"hipoteca" OR NOT (cuota):* ^ ---', limit=3)

@@ -839,6 +839,25 @@ async def test_folio_consents_needs_reauth_only_alerts_once_until_active_again()
     assert "ha caducado" in again.alerts[0].text
 
 
+@pytest.mark.parametrize("status", ["", "pending", "revoked", None])
+def test_folio_consents_ignores_unknown_status(status):
+    state = {"kutxabank": {"reauth_notified": True}}
+    plan = evaluate_folio_consents(
+        [{"provider": "kutxabank", "status": status, "validUntil": "2027-01-10"}],
+        state,
+        FOLIO_TODAY,
+        7,
+        TZ,
+    )
+    assert plan.actions == () and plan.alerts == ()
+    assert plan.state["kutxabank"]["reauth_notified"] is True
+
+    fresh = evaluate_folio_consents(
+        [{"provider": "kutxabank", "status": status}], {}, FOLIO_TODAY, 7, TZ
+    )
+    assert fresh.alerts == ()
+
+
 def test_folio_consents_ignores_active_without_valid_until_and_clears_reauth():
     state = {"ibkr": {"reauth_notified": True}}
     plan = evaluate_folio_consents(

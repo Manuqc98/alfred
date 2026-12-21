@@ -231,7 +231,11 @@ class VaultHit:
 class VaultRetriever(Protocol):
     """Contrato común para motores de búsqueda del vault usados en prefetch y herramientas."""
 
-    async def search(self, query: str, *, limit: int = 3) -> List[VaultHit]: ...
+    async def search(
+        self, query: str, *, limit: int = 3, budget_seconds: Optional[float] = None
+    ) -> List[VaultHit]:
+        """Busca pistas; con `budget_seconds` debe responder dentro de ese plazo total."""
+        ...
 
 
 def sanitize_vault_text(text: str) -> str:
@@ -542,7 +546,9 @@ class LexicalVaultRetriever:
         self.max_file_bytes = max_file_bytes
         self._excluded_prefixes = normalize_excluded_prefixes(exclude_dirs)
 
-    async def search(self, query: str, *, limit: int = 3) -> List[VaultHit]:
+    async def search(
+        self, query: str, *, limit: int = 3, budget_seconds: Optional[float] = None
+    ) -> List[VaultHit]:
         if limit <= 0 or not query.strip():
             return []
         return await asyncio.to_thread(self._search_sync, query, limit)

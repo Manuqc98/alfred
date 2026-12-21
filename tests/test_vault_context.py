@@ -283,12 +283,16 @@ async def test_orchestrator_prefetch_injects_redacted_ephemeral_hints_and_surviv
 
     # 3. Timeout o error del retriever → degrada limpiamente sin romper el turno
     class _SlowRetriever:
-        async def search(self, query: str, *, limit: int = 3) -> List[VaultHit]:
+        async def search(
+            self, query: str, *, limit: int = 3, budget_seconds=None
+        ) -> List[VaultHit]:
             await asyncio.sleep(1.0)
             return []
 
     class _BrokenRetriever:
-        async def search(self, query: str, *, limit: int = 3) -> List[VaultHit]:
+        async def search(
+            self, query: str, *, limit: int = 3, budget_seconds=None
+        ) -> List[VaultHit]:
             raise RuntimeError("fallo simulado")
 
     orchestrator.vault_retriever = _SlowRetriever()

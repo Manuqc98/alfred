@@ -50,6 +50,8 @@ DEFAULT_CHUNK_OVERLAP = 120
 MAX_CHUNKS_PER_NOTE = 40
 MAX_EMBED_INPUT_CHARS = 2000
 EMBED_BACKOFF_SECONDS = 300.0
+# Parte del plazo total que puede gastar la búsqueda semántica; el resto es margen para fusionar
+SEMANTIC_BUDGET_SHARE = 0.8
 RRF_K = 60.0
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
@@ -757,6 +759,7 @@ class HybridVaultIndex:
                 else await coro
             )
         except asyncio.TimeoutError:
+            self._embed_backoff_until = time.monotonic() + EMBED_BACKOFF_SECONDS
             logger.warning("Búsqueda semántica del vault degradada a léxica (TimeoutError).")
             return []
         except Exception as exc:
@@ -789,10 +792,16 @@ class HybridVaultIndex:
         folder: str = "",
         mode: str = "hybrid",
         semantic_timeout_seconds: Optional[float] = 2.0,
+        budget_seconds: Optional[float] = None,
     ) -> List[VaultHit]:
-        """Busca en el índice híbrido (FTS5 + embeddings con RRF), degradando a FTS5 si falla."""
+        """Busca en el índice híbrido (FTS5 + embeddings con RRF), degradando a FTS5 si falla.
+
+        `budget_seconds` es el plazo total de quien llama (prefetch): la parte semántica solo
+        dispone de lo que quede tras la léxica, para devolver al menos los resultados FTS5.
+        """
         if limit <= 0 or not query.strip():
             return []
+        started = time.monotonic()
 
         folder_prefix = _normalize_folder_filter(folder)
         await self.sync_lexical()
@@ -805,12 +814,18 @@ class HybridVaultIndex:
             lex_rows = await self._lexical_candidates(
                 query, folder_prefix=folder_prefix, limit=pool_size
             )
-        if mode in ("hybrid", "semantic"):
+        semantic_timeout = semantic_timeout_seconds
+        if budget_seconds is not None:
+            remaining = budget_seconds * SEMANTIC_BUDGET_SHARE - (time.monotonic() - started)
+            semantic_timeout = (
+                remaining if semantic_timeout is None else min(semantic_timeout, remaining)
+            )
+        if mode in ("hybrid", "semantic") and (semantic_timeout is None or semantic_timeout > 0):
             sem_rows = await self._semantic_candidates(
                 query,
                 folder_prefix=folder_prefix,
                 limit=pool_size,
-                timeout_seconds=semantic_timeout_seconds,
+                timeout_seconds=semantic_timeout,
             )
 
         if not lex_rows and not sem_rows:

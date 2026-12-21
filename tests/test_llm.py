@@ -562,6 +562,41 @@ async def test_gemini_server_error_falls_back_to_next_model(status_code, payload
 
 
 @pytest.mark.asyncio
+async def test_gemini_client_error_mentioning_5xx_digits_is_not_transient():
+    """Un 400 cuyo mensaje cita «1500» o «INTERNAL» no recorre la cadena de respaldo."""
+    from google.genai import errors as genai_errors
+
+    provider = GeminiProvider(
+        api_key="k",
+        model_name="gemini-4-argon",
+        fallback_chain=["gemini-3.1-pro-preview"],
+    )
+    payload = {
+        "error": {
+            "code": 400,
+            "message": "Request exceeds 1500 tokens; INTERNAL limit 5040",
+            "status": "INVALID_ARGUMENT",
+        }
+    }
+    provider._client.aio.models.generate_content = AsyncMock(
+        side_effect=genai_errors.ClientError(400, payload, None)
+    )
+
+    with pytest.raises(genai_errors.ClientError):
+        await provider.generate(messages=[Message.user("plan")])
+    assert provider._client.aio.models.generate_content.await_count == 1
+
+
+def test_error_status_code_reads_only_the_real_code():
+    from alfred.llm.errors import error_status_code
+
+    assert error_status_code(Exception("503 UNAVAILABLE")) == 503
+    assert error_status_code(Exception("{'error': {'code': 504, 'message': 'x'}}")) == 504
+    assert error_status_code(Exception("Request exceeds 1500 tokens")) is None
+    assert error_status_code(Exception("límite de 500 elementos")) is None
+
+
+@pytest.mark.asyncio
 async def test_gemini_timeout_falls_back_and_does_not_retry_last_model():
     """Un TimeoutError salta al siguiente modelo, pero no reintenta el último si vuelve a expirar."""
     provider = GeminiProvider(

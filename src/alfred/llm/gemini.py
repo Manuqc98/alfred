@@ -16,6 +16,7 @@ from google.genai import types
 from alfred.llm.base import LLMProvider
 from alfred.llm.errors import (
     QUOTA_RESET_TZ,
+    error_status_code,
     is_billing_error,
     is_daily_quota_error,
     next_quota_reset,
@@ -326,33 +327,40 @@ class GeminiProvider(LLMProvider):
                         QUOTA_RESET_TZ
                     ).timestamp()
 
-                is_timeout = isinstance(e, TimeoutError) or any(
-                    code in err_str for code in ("504", "DEADLINE_EXCEEDED", "timed out")
+                # El código sale del error, no de buscar «500» en el texto: un 400 cuyo mensaje
+                # cite una cifra o un estado no es transitorio
+                status = error_status_code(e)
+                is_other_client_error = (
+                    status is not None and 400 <= status < 500 and status not in (408, 429)
                 )
-                is_server_error = isinstance(e, genai_errors.ServerError) or any(
-                    code in err_str
-                    for code in (
-                        "500",
-                        "502",
-                        "503",
-                        "INTERNAL",
-                        "ServiceUnavailable",
-                        "overloaded",
-                        "UNAVAILABLE",
+                is_timeout = isinstance(e, TimeoutError) or (
+                    not is_other_client_error
+                    and (
+                        status in (408, 504)
+                        or any(mark in err_str for mark in ("DEADLINE_EXCEEDED", "timed out"))
                     )
                 )
-                is_transient = not is_billing_error(err_str) and (
-                    is_daily_quota
-                    or is_timeout
-                    or is_server_error
-                    or any(
-                        code in err_str
-                        for code in (
-                            "429",
-                            "ResourceExhausted",
-                            "rate limit",
+                is_server_error = isinstance(e, genai_errors.ServerError) or (
+                    not is_other_client_error
+                    and (
+                        status in (500, 502, 503)
+                        or any(
+                            mark in err_str
+                            for mark in (
+                                "INTERNAL",
+                                "ServiceUnavailable",
+                                "overloaded",
+                                "UNAVAILABLE",
+                            )
                         )
                     )
+                )
+                is_rate_limited = status == 429 or (
+                    not is_other_client_error
+                    and any(mark in err_str for mark in ("ResourceExhausted", "rate limit"))
+                )
+                is_transient = not is_billing_error(err_str) and (
+                    is_daily_quota or is_timeout or is_server_error or is_rate_limited
                 )
                 next_model = candidates[min(attempt, len(candidates) - 1)]
                 stop_same_model = (is_daily_quota or is_timeout) and next_model == model_to_use

@@ -500,10 +500,17 @@ class AgentOrchestrator:
         query = extract_prefetch_query(text)
         if not query:
             return ""
+        # El retriever reparte el plazo: si los embeddings no llegan a tiempo devuelve lo léxico.
+        # El wait_for exterior solo es la red de seguridad por si aun así se pasa
+        timeout = self.settings.vault_prefetch_timeout_seconds
         try:
             hits = await asyncio.wait_for(
-                self.vault_retriever.search(query, limit=self.settings.vault_prefetch_max_results),
-                timeout=self.settings.vault_prefetch_timeout_seconds,
+                self.vault_retriever.search(
+                    query,
+                    limit=self.settings.vault_prefetch_max_results,
+                    budget_seconds=timeout,
+                ),
+                timeout=timeout,
             )
         except asyncio.TimeoutError:
             logger.warning("Prefetch del vault superó el tiempo límite; continuando sin pistas.")
