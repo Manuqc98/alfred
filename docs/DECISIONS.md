@@ -533,6 +533,9 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - `httpx2` pasa a ser dependencia declarada (ya venía con `mcp`; sin paquetes nuevos en `uv.lock`).
   - Las `ledger_*` solo aparecen en la conversación si Folio estaba activo al arrancar Alfred (o tras reiniciarlo).
   - Ocho vigilantes en `WATCHERS`.
+- **Ampliación (2026-12-22)**: Folio ya reintenta por proveedor y puede completar la reautorización bancaria con una redirección. El vigilante se alinea sin dejar de ser de solo lectura:
+  - Avisa una vez por parón si un proveedor `active` lleva 2 días o más sin sincronizar (`lastSyncedAt`). Antes, un proveedor que fallaba con el acceso vigente (IBKR, del 20 al 22 de diciembre) no avisaba a nadie. Desde esa fecha Folio marca además el token Flex caducado como `needs_reauth`, y el aviso explica cómo renovarlo.
+  - Descartado que Alfred reintente la sincronización o pida la URL del banco: exigiría darle escritura sobre Folio, y la URL solo sirve en el navegador del portátil.
 
 ---
 

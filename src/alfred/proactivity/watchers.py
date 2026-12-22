@@ -120,6 +120,8 @@ FOLIO_CONSENTS_TOOL = "ledger_consents"
 FOLIO_CONSENTS_STATE_KEY = "folio_consent_reminders"
 FOLIO_CONSENTS_HOUR = 9
 FOLIO_CONSENTS_MINUTE = 30
+# Folio sincroniza a diario y reintenta solo: a los dos días ya no es un fallo puntual
+FOLIO_STALE_AFTER = timedelta(days=2)
 FOLIO_CALENDAR_TOOLS: FrozenSet[str] = frozenset(
     {"gcal_list_events", "gcal_create_event", "gcal_update_event"}
 )
@@ -708,6 +710,36 @@ def folio_consent_marker(provider: str, valid_until: str) -> str:
     return f"{FOLIO_MARKER_PREFIX}:{provider}:{valid_until}"
 
 
+def _parse_last_synced(raw: Any) -> Optional[datetime]:
+    """Instante de `lastSyncedAt`; None si falta, no vale o no lleva zona horaria."""
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def _stale_sync_alert(
+    provider: str, label: str, raw_synced: Any, entry: Mapping[str, Any], now: datetime
+) -> Optional[WatchAlert]:
+    """Aviso de proveedor `active` que lleva `FOLIO_STALE_AFTER` sin sincronizar (uno por parón)."""
+    synced = _parse_last_synced(raw_synced)
+    if synced is None or now - synced < FOLIO_STALE_AFTER:
+        return None
+    if entry.get("stale_notified_for") == raw_synced:
+        return None
+    text = (
+        f"🔄 <b>Folio</b>\n⚠️ {escape_html(label)} no sincroniza desde el "
+        f"{synced.astimezone(now.tzinfo):%d/%m/%Y}, aunque su acceso sigue activo. Folio lo "
+        "reintenta solo cada día; hasta entonces, sus cifras son las de esa fecha."
+    )
+    return WatchAlert(
+        text=text, on_sent=_reminders_commit(provider, {"stale_notified_for": raw_synced})
+    )
+
+
 def _parse_valid_until(raw: Any, tz: Optional[ZoneInfo]) -> Optional[date]:
     """Fecha local de caducidad desde `validUntil` (ISO con o sin hora); None si falta o no vale."""
     if not raw or not isinstance(raw, str):
@@ -739,19 +771,30 @@ def _reminders_commit(
 def _reauth_hint(provider: str) -> str:
     if provider == "trade_republic":
         return "Vuelve a iniciar sesión con <code>tools/tr-fetch.py login</code> en Folio."
-    return "Renueva el consentimiento desde Folio."
+    if provider == "ibkr":
+        return (
+            "Genera un token nuevo del Flex Web Service en IBKR, ponlo en "
+            "<code>Folio__Ibkr__Token</code> y reinicia Folio: lo prueba al arrancar."
+        )
+    return (
+        "Pide la URL del banco a Folio (<code>POST /api/v1/sync/banks/auth-url</code>) y ábrela en "
+        "el navegador del portátil antes de 30 minutos. Si Folio tiene configurada la redirección, "
+        "se completa solo; si no, envíale el código a mano (<code>exchange-code</code>)."
+    )
 
 
 def evaluate_folio_consents(
     consents: Sequence[Mapping[str, Any]],
     state: Mapping[str, Any],
-    today: date,
+    now: datetime,
     lead_days: int,
     tz: Optional[ZoneInfo] = None,
 ) -> FolioConsentPlan:
     """Decide eventos de renovación y avisos a partir de `ledger_consents` (sin E/S).
 
-    - `active` sin `validUntil` (IBKR): se ignora.
+    - `active` que lleva dos días o más sin sincronizar (`lastSyncedAt`): un aviso por parón. Sin
+      `lastSyncedAt` (nunca sincronizó) no hay referencia y no se avisa.
+    - `active` sin `validUntil` (IBKR): sin evento ni aviso de caducidad.
     - `active` con `validUntil`: evento de día completo en `max(hoy, caducidad - lead_days)` y un
       aviso por Telegram cuando quedan `lead_days` días o menos (una vez por caducidad).
     - `needs_reauth` o `expired`: solo aviso por Telegram, una vez hasta que vuelva a `active`.
@@ -763,6 +806,7 @@ def evaluate_folio_consents(
     }
     actions: List[FolioCalendarAction] = []
     alerts: List[WatchAlert] = []
+    today = now.date()
 
     for item in consents:
         provider = str(item.get("provider") or "").strip()
@@ -792,6 +836,10 @@ def evaluate_folio_consents(
         if entry.get("reauth_notified"):
             entry = {**entry, "reauth_notified": False}
             reminders[provider] = entry
+
+        stale = _stale_sync_alert(provider, label, item.get("lastSyncedAt"), entry, now)
+        if stale is not None:
+            alerts.append(stale)
 
         valid_until = _parse_valid_until(item.get("validUntil", item.get("valid_until")), tz)
         if valid_until is None:
@@ -916,11 +964,12 @@ async def _check_folio_consents(
         )
         return WatchOutcome()
 
-    today = now.astimezone(ctx.tz).date()
+    local_now = now.astimezone(ctx.tz)
+    today = local_now.date()
     plan = evaluate_folio_consents(
         [c for c in consents if isinstance(c, Mapping)],
         load_json_dict(state.get(FOLIO_CONSENTS_STATE_KEY)),
-        today,
+        local_now,
         lead_days,
         ctx.tz,
     )

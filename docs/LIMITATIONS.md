@@ -52,7 +52,8 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 
 - **Folio (`ledger_*`, ADR-028):**
   - Cubre IBKR, ING (5 cuentas), Kutxabank, N26 y Trade Republic: es la única fuente del patrimonio consolidado (ADR-029).
-  - Sus datos son tan recientes como la última sincronización de Folio (`ledger_import_status` lo dice).
+  - Sus datos son tan recientes como la última sincronización de Folio (`ledger_import_status` lo dice). Folio reintenta solo a los proveedores que fallan (por defecto a los 15, 60 y 180 minutos); si uno lleva 2 días o más sin sincronizar, el vigilante `folio_consents` avisa, pero no sabe la causa: `ledger_consents` no la trae.
+  - Alfred no renueva consentimientos: solo indica cómo. La URL del banco se pide a Folio y hay que abrirla en el portátil, porque la redirección vuelve a `localhost`.
   - Si Folio no estaba en marcha cuando arrancó Alfred, las `ledger_*` no aparecen en la conversación hasta reiniciar Alfred; el vigilante de consentimientos sí reconecta solo a las 09:30.
   - Si falta `~/.config/folio/token`, Folio se omite al arrancar (aviso en el log).
   - El vigilante de consentimientos no borra eventos: si renuevas antes de tiempo, el evento se mueve a la nueva fecha; si caduca y Folio lo marca `expired`, solo avisa por Telegram y el evento antiguo queda en el calendario. Un evento movido o duplicado a mano no se detecta salvo por su marcador.

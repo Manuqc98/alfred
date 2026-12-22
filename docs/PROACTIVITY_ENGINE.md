@@ -306,22 +306,23 @@ Los sábados el usuario apuesta prepartido en la Superliga Masculina de voleibol
 
 Folio sincroniza ING y Kutxabank por PSD2 (Enable Banking) y Trade Republic con una sesión propia; cada consentimiento caduca y hay que renovarlo a mano. El vigilante `folio_consents` (`watchers.py`) lo vigila **sin LLM** cada día a las 09:30.
 
-- **Fuente:** `ledger_consents` de Folio (`provider`, `status`, `validUntil`). Si `ledger_consents` no está registrada (Folio arrancó después que Alfred), intenta antes `connect_server("folio")`. Si Folio sigue caído, la revisión termina en silencio y sin cambios.
+- **Fuente:** `ledger_consents` de Folio (`provider`, `status`, `validUntil`, `lastSyncedAt`). Si `ledger_consents` no está registrada (Folio arrancó después que Alfred), intenta antes `connect_server("folio")`. Si Folio sigue caído, la revisión termina en silencio y sin cambios.
 - **Prólogo:** solo exige las herramientas de calendario (`gcal_list_events`, `gcal_create_event`, `gcal_update_event`), no `ledger_consents`, precisamente para poder reconectar Folio.
 - **Lógica pura (`evaluate_folio_consents`)**, por proveedor:
 
 | Estado en Folio | Calendario | Telegram |
 |---|---|---|
 | `active` sin `validUntil` (IBKR) | Nada | Nada |
+| `active` con `lastSyncedAt` de hace 2 días o más | Nada | Un aviso por parón: el acceso vale, pero Folio no consigue sincronizar ni con sus reintentos. Un fallo de un solo día no avisa; sin `lastSyncedAt` (nunca sincronizó) tampoco |
 | `active` con `validUntil` | Evento de día completo «🔐 Renovar consentimiento <Proveedor> (Folio)» en `max(hoy, caducidad − FOLIO_CONSENT_LEAD_DAYS)`, con el marcador `folio-consent:<proveedor>:<caducidad>` en la descripción | Un aviso cuando quedan `FOLIO_CONSENT_LEAD_DAYS` días o menos, una vez por caducidad |
-| `needs_reauth` / `expired` | **Nada** (decisión del usuario) | Un aviso inmediato, una sola vez hasta que vuelva a `active` (para Trade Republic indica `tools/tr-fetch.py login`) |
+| `needs_reauth` / `expired` | **Nada** (decisión del usuario) | Un aviso inmediato, una sola vez hasta que vuelva a `active` (para Trade Republic indica `tools/tr-fetch.py login`; para IBKR, generar otro token Flex, ponerlo en `Folio__Ibkr__Token` y reiniciar Folio; para los bancos, pedir la URL con `POST /api/v1/sync/banks/auth-url` y abrirla en el portátil) |
 
 - **Idempotencia del evento:**
   - Misma caducidad y evento ya conocido → no toca el calendario.
   - Caducidad nueva (consentimiento renovado) con evento conocido → `gcal_update_event` lo mueve. Si falla (el usuario lo borró), lo busca o lo vuelve a crear.
   - Sin evento conocido (primera vez o `kv_state` perdido) → busca con `gcal_list_events` un evento con el marcador exacto y **lo adopta**; si no hay, lo crea.
   - Nunca borra eventos.
-- **Estado** (`folio_consent_reminders` en `kv_state`): `{proveedor: {valid_until, event_id, soon_notified_for, reauth_notified}}`. El evento se guarda aunque no haya aviso; las marcas de aviso solo cuando Telegram acepta el envío (`on_sent`). Si el calendario falla no se guarda nada y se reintenta al día siguiente.
+- **Estado** (`folio_consent_reminders` en `kv_state`): `{proveedor: {valid_until, event_id, soon_notified_for, reauth_notified, stale_notified_for}}`. El evento se guarda aunque no haya aviso; las marcas de aviso solo cuando Telegram acepta el envío (`on_sent`). Si el calendario falla no se guarda nada y se reintenta al día siguiente.
 - `FOLIO_CONSENT_LEAD_DAYS=0` desactiva el vigilante.
 
 ## 16. Extractos mensuales de ING fuera de PSD2 (ADR-029)

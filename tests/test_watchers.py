@@ -625,7 +625,6 @@ async def test_start_registers_all_enabled_watchers_from_single_table(runner_env
 # ----------------------------------------------------------------------
 
 FOLIO_NOW = datetime(2026, 12, 6, 9, 30, tzinfo=TZ)
-FOLIO_TODAY = FOLIO_NOW.date()
 CALENDAR_WRITES = ("gcal_create_event", "gcal_update_event")
 
 
@@ -725,7 +724,7 @@ async def test_folio_consents_twice_creates_a_single_all_day_event():
 
 def test_evaluate_folio_consents_is_idempotent_with_known_event():
     state = {"ing": {"valid_until": "2027-03-01", "event_id": "ev1"}}
-    plan = evaluate_folio_consents([_active("ing", "2027-03-01")], state, FOLIO_TODAY, 7, TZ)
+    plan = evaluate_folio_consents([_active("ing", "2027-03-01")], state, FOLIO_NOW, 7, TZ)
     assert plan.actions == () and plan.alerts == ()
 
 
@@ -804,7 +803,7 @@ async def test_folio_consents_near_expiry_uses_today_and_alerts_once():
 
 
 def test_folio_consents_soon_alert_not_marked_until_delivered():
-    plan = evaluate_folio_consents([_active("ing", "2026-12-10")], {}, FOLIO_TODAY, 7, TZ)
+    plan = evaluate_folio_consents([_active("ing", "2026-12-10")], {}, FOLIO_NOW, 7, TZ)
     assert len(plan.alerts) == 1
     # Sin entregar, el estado base no lleva la marca: se reintenta en la siguiente revisión
     assert "soon_notified_for" not in plan.state.get("ing", {})
@@ -845,7 +844,7 @@ def test_folio_consents_ignores_unknown_status(status):
     plan = evaluate_folio_consents(
         [{"provider": "kutxabank", "status": status, "validUntil": "2027-01-10"}],
         state,
-        FOLIO_TODAY,
+        FOLIO_NOW,
         7,
         TZ,
     )
@@ -853,7 +852,7 @@ def test_folio_consents_ignores_unknown_status(status):
     assert plan.state["kutxabank"]["reauth_notified"] is True
 
     fresh = evaluate_folio_consents(
-        [{"provider": "kutxabank", "status": status}], {}, FOLIO_TODAY, 7, TZ
+        [{"provider": "kutxabank", "status": status}], {}, FOLIO_NOW, 7, TZ
     )
     assert fresh.alerts == ()
 
@@ -861,10 +860,76 @@ def test_folio_consents_ignores_unknown_status(status):
 def test_folio_consents_ignores_active_without_valid_until_and_clears_reauth():
     state = {"ibkr": {"reauth_notified": True}}
     plan = evaluate_folio_consents(
-        [{"provider": "ibkr", "status": "active", "validUntil": None}], state, FOLIO_TODAY, 7, TZ
+        [{"provider": "ibkr", "status": "active", "validUntil": None}], state, FOLIO_NOW, 7, TZ
     )
     assert plan.actions == () and plan.alerts == ()
     assert plan.state["ibkr"]["reauth_notified"] is False
+
+
+def _synced(provider, last_synced, **extra):
+    return {"provider": provider, "status": "active", "lastSyncedAt": last_synced, **extra}
+
+
+@pytest.mark.asyncio
+async def test_folio_stale_provider_alerts_once_per_outage():
+    mcp = FakeFolioMcp([_synced("ibkr", "2026-12-03T06:00:00+00:00", validUntil=None)])
+    ctx = _folio_ctx(mcp)
+
+    first = await _check_folio_consents(ctx, {}, FOLIO_NOW)
+    state = _commit_all({}, first)
+    repeated = await _check_folio_consents(ctx, state, FOLIO_NOW + timedelta(days=1))
+
+    assert len(first.alerts) == 1
+    assert "no sincroniza desde el 03/12/2026" in first.alerts[0].text
+    assert repeated.alerts == ()
+    assert all(mcp.count(name) == 0 for name in CALENDAR_WRITES)
+
+    # Vuelve a sincronizar y se atasca de nuevo: es otro parón y se avisa otra vez
+    mcp.consents = [_synced("ibkr", "2026-12-07T06:00:00+00:00")]
+    recovered = await _check_folio_consents(ctx, state, FOLIO_NOW + timedelta(days=1))
+    assert recovered.alerts == ()
+    again = await _check_folio_consents(ctx, state, FOLIO_NOW + timedelta(days=4))
+    assert len(again.alerts) == 1
+
+
+@pytest.mark.parametrize(
+    "last_synced",
+    [
+        "2026-12-05T06:00:00Z",  # Falló solo hoy: Folio aún lo está reintentando
+        None,
+        "",
+        "ayer",
+        "2026-12-01T06:00:00",
+        20261201,
+    ],
+)
+def test_folio_stale_ignores_single_failure_and_missing_or_invalid_dates(last_synced):
+    plan = evaluate_folio_consents([_synced("ibkr", last_synced)], {}, FOLIO_NOW, 7, TZ)
+    assert plan.alerts == ()
+
+
+def test_folio_stale_not_marked_until_delivered():
+    plan = evaluate_folio_consents([_synced("ibkr", "2026-12-03T06:00:00Z")], {}, FOLIO_NOW, 7, TZ)
+    assert len(plan.alerts) == 1
+    assert "stale_notified_for" not in plan.state.get("ibkr", {})
+
+
+def test_folio_ibkr_needs_reauth_explains_how_to_renew_the_token():
+    consents = [{"provider": "ibkr", "status": "needs_reauth", "validUntil": None}]
+    plan = evaluate_folio_consents(consents, {}, FOLIO_NOW, 7, TZ)
+    assert len(plan.alerts) == 1
+    assert "Folio__Ibkr__Token" in plan.alerts[0].text
+    assert "auth-url" not in plan.alerts[0].text
+
+
+def test_folio_needs_reauth_does_not_add_stale_alert():
+    consents = [
+        {"provider": "ing", "status": "needs_reauth", "lastSyncedAt": "2026-11-01T06:00:00Z"}
+    ]
+    plan = evaluate_folio_consents(consents, {}, FOLIO_NOW, 7, TZ)
+    assert len(plan.alerts) == 1
+    assert "reautorización" in plan.alerts[0].text
+    assert "/api/v1/sync/banks/auth-url" in plan.alerts[0].text
 
 
 @pytest.mark.asyncio
@@ -959,7 +1024,7 @@ def test_folio_consents_ignore_malformed_provider():
         _active("x" * 33, "2027-03-01"),
         {"provider": "kutxabank", "status": "expired"},
     ]
-    plan = evaluate_folio_consents(consents, {}, FOLIO_TODAY, 7, TZ)
+    plan = evaluate_folio_consents(consents, {}, FOLIO_NOW, 7, TZ)
     assert plan.actions == ()
     assert len(plan.alerts) == 1 and "Kutxabank" in plan.alerts[0].text
 
@@ -967,7 +1032,7 @@ def test_folio_consents_ignore_malformed_provider():
 @pytest.mark.parametrize("lead_days", [0, 7, 90])
 def test_folio_consents_ignore_extreme_dates_without_overflow(lead_days):
     consents = [_active("ing", "0001-01-01"), _active("ibkr", "9999-12-31")]
-    plan = evaluate_folio_consents(consents, {}, FOLIO_TODAY, lead_days, TZ)
+    plan = evaluate_folio_consents(consents, {}, FOLIO_NOW, lead_days, TZ)
     # Nunca se planifica un evento cuya fecha o fin de día sea irrepresentable
     for action in plan.actions:
         end = date.fromisoformat(action.event_date) + timedelta(days=1)

@@ -199,7 +199,7 @@ Seis lecturas agregadas, todas 🟢 `auto` y de solo lectura (Folio las sirve co
 - `ledger_balances()`: 🟢 Saldos de las cuentas bancarias (ING, Kutxabank).
 - `ledger_positions()`: 🟢 Posiciones y valor de mercado (IBKR).
 - `ledger_net_worth(from, to)`: 🟢 Serie diaria del patrimonio que cubre Folio.
-- `ledger_consents()`: 🟢 Consentimientos bancarios por proveedor (`status`, `validUntil`, `daysRemaining`). Lo usa también el vigilante `folio_consents`.
+- `ledger_consents()`: 🟢 Consentimientos bancarios por proveedor (`status`, `validUntil`, `daysRemaining`, `lastSyncedAt`). Lo usa también el vigilante `folio_consents`.
 - `ledger_spending(from, to)`: 🟢 Gastos por categoría y divisa, sin traspasos internos.
 - Folio no expone ninguna herramienta de movimientos uno a uno: solo estas seis lecturas agregadas están en `permissions.yaml` (ADR-030).
 - **Regla de fuentes** (prompt, `/pensar`, ADR-029): toda consulta financiera (patrimonio neto consolidado y por proveedor, posiciones, saldos, gastos y consentimientos) sale **solo** de las `ledger_*`.
