@@ -22,7 +22,7 @@ from alfred.memory.db import get_state, init_db
 from alfred.memory.longterm import LongTermMemory
 from alfred.proactivity.briefing_data import UnreadEmail
 from alfred.proactivity.due_dates import DONE
-from alfred.proactivity.engine import ProactivityEngine
+from alfred.proactivity.engine import ProactivityEngine, _build_keyboard
 from alfred.proactivity.heartbeat import (
     HEARTBEAT_RECENT_KEY,
     HEARTBEAT_SEEN_IDS_KEY,
@@ -824,6 +824,9 @@ async def test_folio_consents_needs_reauth_only_alerts_once_until_active_again()
     assert len(first.alerts) == 1
     assert "Kutxabank" in first.alerts[0].text
     assert "reautorización" in first.alerts[0].text
+    # El botón de renovar llega como una fila de botones: así el teclado se construye sin fallar
+    keyboard = _build_keyboard(first.alerts[0].buttons).inline_keyboard
+    assert [[b.callback_data for b in row] for row in keyboard] == [["fin_reauth:kutxabank"]]
     assert repeated.alerts == ()
     assert all(mcp.count(name) == 0 for name in CALENDAR_WRITES + ("gcal_list_events",))
 

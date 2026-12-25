@@ -379,7 +379,11 @@ async def _summarize_document(
 def _folio_token_path(context: ContextTypes.DEFAULT_TYPE) -> str:
     orchestrator = context.bot_data.get("orchestrator")
     settings = getattr(orchestrator, "settings", None)
-    return str(getattr(settings, "folio_token_path", None) or context.bot_data.get("folio_token_path") or "~/.config/folio/token")
+    return str(
+        getattr(settings, "folio_token_path", None)
+        or context.bot_data.get("folio_token_path")
+        or "~/.config/folio/token"
+    )
 
 
 async def _save_extract(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

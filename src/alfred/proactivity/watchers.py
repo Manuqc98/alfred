@@ -825,7 +825,7 @@ def evaluate_folio_consents(
                 f"Folio no puede sincronizarlo hasta renovarlo.\n{_reauth_hint(provider)}"
             )
             reauth_buttons = (
-                ((f"🔐 Renovar {label}", f"fin_reauth:{provider}"),)
+                (((f"🔐 Renovar {label}", f"fin_reauth:{provider}"),),)
                 if provider in {"ing", "kutxabank", "n26"}
                 else ()
             )
@@ -889,7 +889,7 @@ def evaluate_folio_consents(
                 f"{_reauth_hint(provider)}"
             )
             reauth_buttons = (
-                ((f"🔐 Renovar {label}", f"fin_reauth:{provider}"),)
+                (((f"🔐 Renovar {label}", f"fin_reauth:{provider}"),),)
                 if provider in {"ing", "kutxabank", "n26"}
                 else ()
             )

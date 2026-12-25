@@ -93,4 +93,3 @@ async def test_handle_finance_sync_reports_http_error(monkeypatch):
 
     sent = query.message.reply_text.await_args.args[0]
     assert "HTTP 401" in sent
-

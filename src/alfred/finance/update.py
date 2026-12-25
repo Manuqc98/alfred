@@ -106,17 +106,24 @@ def _kpi_lines(kpis: Mapping[str, Any], currency: str) -> List[str]:
     if curr_spend is not None:
         delta = kpis.get("spendingDeltaPct")
         delta_txt = f" ({as_float(delta):+.1f}% vs mes ant.)" if delta is not None else ""
-        lines.append(f"• Gasto mes actual: {format_money(as_float(curr_spend), currency)}{delta_txt}")
+        lines.append(
+            f"• Gasto mes actual: {format_money(as_float(curr_spend), currency)}{delta_txt}"
+        )
     return lines
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    """Devuelve `value` si es un objeto JSON; si no, uno vacío."""
+    return value if isinstance(value, Mapping) else {}
 
 
 def format_sync_summary(result: Mapping[str, Any]) -> str:
     """Formatea en HTML el resultado de `POST /api/v1/sync/all` (sin saldos ni secretos)."""
-    ibkr = result.get("ibkr") if isinstance(result.get("ibkr"), Mapping) else {}
-    banks = result.get("banks") if isinstance(result.get("banks"), Mapping) else {}
-    tr = result.get("tradeRepublic") if isinstance(result.get("tradeRepublic"), Mapping) else {}
-    obs = result.get("obsidian") if isinstance(result.get("obsidian"), Mapping) else {}
-    canvas = obs.get("canvas") if isinstance(obs.get("canvas"), Mapping) else {}
+    ibkr = _mapping(result.get("ibkr"))
+    banks = _mapping(result.get("banks"))
+    tr = _mapping(result.get("tradeRepublic"))
+    obs = _mapping(result.get("obsidian"))
+    canvas = _mapping(obs.get("canvas"))
 
     def _badge(status: str) -> str:
         s = status.lower()
