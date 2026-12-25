@@ -187,6 +187,12 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 - `gmail_read_thread(thread_id, max_chars=8000)`: 🟢 Hilo completo en texto plano, sin citas de mensajes anteriores.
 - Sin envío, borradores, etiquetado ni borrado (el scope no lo permite). Activación: habilitar la Gmail API en el proyecto de Google Cloud y reautorizar con `setup_gcal_oauth.py`.
 
+### 4.3c. Google Drive (listar y subir, ADR-034)
+Implementado en `segundo-cerebro` (`drive_client.py`) con el mismo token OAuth y dos scopes: `drive.metadata.readonly` y `drive.file`.
+- `drive_search(query="", folder_id="", file_type="", max_results=20)`: 🟢 Lista o busca por nombre en todo Drive, lo más reciente primero. Solo metadatos (nombre, tipo, tamaño, fecha, enlace): no lee el contenido. Vetada en tareas de fondo.
+- `drive_upload(source, folder="", allow_duplicate=False)`: 🟡 Sube un fichero (máx. 20 MB) a la carpeta «Alfred» de Drive o a una subcarpeta suya, que crea si falta. `source` es una ruta relativa del vault o la referencia `adjunto:…` de un fichero o foto enviado por Telegram, que se conserva 24 h en `DRIVE_OUTBOX_DIR`. Si ya hay uno con ese nombre no sube nada y Alfred pregunta.
+- Sin borrar, mover, compartir, sobrescribir ni descargar. Activación: habilitar la Google Drive API en el proyecto de Google Cloud y reautorizar con `setup_gcal_oauth.py`, marcando todos los permisos.
+
 ### 4.4. Finanzas e Inversiones
 Desde ADR-029, **Folio es la única fuente financiera** de Alfred (§4.4b): Folio extrae y sincroniza; Alfred solo lee sus vistas. Las herramientas financieras legadas de `segundo-cerebro` (extracción, sincronización y login de brokers y bancos) **se eliminaron** de su servidor y de `config/permissions.yaml` (ADR-030); sus módulos y credenciales quedan archivados fuera de uso en `~/.gemini/config/backups/`.
 - **Llamadas automáticas, sin LLM** (solo lectura de Folio):

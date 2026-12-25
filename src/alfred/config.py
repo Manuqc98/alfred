@@ -207,6 +207,13 @@ class Settings(BaseSettings):
             "llegan con #resumen; las notas van al inbox"
         ),
     )
+    drive_outbox_dir: str = Field(
+        default="~/.cache/alfred/drive_outbox",
+        description=(
+            "Carpeta privada con una copia de 24 h de los adjuntos de Telegram, para poder "
+            "subirlos a Google Drive si se pide (ADR-034)"
+        ),
+    )
     document_summary_max_chars: int = Field(
         default=60000,
         ge=2000,

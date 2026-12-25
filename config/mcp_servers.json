@@ -7,6 +7,7 @@
       ],
       "env": {
         "VAULT_PATH": "${VAULT_PATH}",
+        "DRIVE_OUTBOX_DIR": "${DRIVE_OUTBOX_DIR}",
         "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}",
         "OBSIDIAN_HOST": "${OBSIDIAN_HOST}",
         "OBSIDIAN_PORT": "${OBSIDIAN_PORT}",

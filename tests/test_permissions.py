@@ -90,6 +90,9 @@ def test_default_permissions_file():
             "gmail_read_thread",
         ):
             assert gate.get_level(name) == PermissionLevel.AUTO, name
+        # Drive: listar es libre; subir saca un fichero del portátil y pide confirmación
+        assert gate.get_level("drive_search") == PermissionLevel.AUTO
+        assert gate.get_level("drive_upload") == PermissionLevel.CONFIRM
         # Gmail es solo lectura: no hay herramientas de envío registradas como auto
         assert gate.get_level("gmail_send") == PermissionLevel.CONFIRM
         assert gate.get_level("hevy_delete_account") == PermissionLevel.DENY
@@ -102,6 +105,7 @@ FOLIO_LEDGER_TOOLS = (
     "ledger_net_worth",
     "ledger_consents",
     "ledger_spending",
+    "ledger_kpis",
 )
 
 

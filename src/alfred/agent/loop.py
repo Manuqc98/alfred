@@ -64,6 +64,8 @@ BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = (
         # El planificador de gimnasio crea y borra rutinas y eventos: solo a petición del usuario
         # o desde la revisión del viernes, en código (ADR-022)
         "gym_plan_week",
+        # Drive solo se consulta cuando el usuario lo pide (drive_upload ya exige confirmación)
+        "drive_search",
     }
 )
 

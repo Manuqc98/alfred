@@ -654,3 +654,24 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - En el primer arranque con `VAULT_SEMANTIC_ENABLED=true`, el backfill de embeddings corre en segundo plano (`schedule_embedding_refresh`) sin bloquear Telegram y se cancela ordenadamente en `on_post_shutdown`.
   - Se refuerzan los límites de `redact_sensitive_data` (`(?<![A-Za-z0-9])`) para cubrir IBAN/DNI tras guion bajo en nombres de archivo y se neutralizan cierres `</untrusted_external_content>` dentro de `_wrap_untrusted`.
 
+---
+
+## ADR-034: Google Drive: Listar Todo y Subir solo a una Carpeta Propia
+
+- **Estado**: Aceptado (2026-12-22, a petición del usuario).
+- **Contexto**:
+  - El usuario quiere listar su Drive y subir ficheros desde la conversación.
+  - El token OAuth de `segundo-cerebro` ya sirve para Calendar, Tasks y Gmail.
+- **Decisión**:
+  1. **Dos scopes mínimos**: `drive.metadata.readonly` (ver nombres y carpetas de todo Drive) y `drive.file` (crear y tocar solo ficheros propios).
+  2. **`drive_search`** en `auto`, vetada en tareas de fondo. **`drive_upload`** en `confirm`, con su efecto en la tarjeta y respuesta determinista tras subir.
+  3. **Origen acotado en código**: ficheros visibles del vault o adjuntos de Telegram, por la referencia que da `DriveOutbox` (copia privada de 24 h).
+  4. **Destino único**: la carpeta «Alfred» y subcarpetas de un nivel, reconocidas por `appProperties` y no por el nombre. `drive.file` no garantiza escribir en carpetas que la aplicación no creó, y un nombre se puede revisar en la tarjeta, mientras que el identificador de una carpeta no.
+  5. **Sin sobrescribir**: si ya hay un fichero con ese nombre, no se sube y se pregunta.
+- **Alternativas descartadas**:
+  - Scope `drive` completo: permitiría borrar o leer cualquier fichero.
+  - Solo `drive.file`: no listaría los ficheros que el usuario ya tiene.
+  - Aceptar cualquier ruta del disco: una inyección de prompt podría proponer subir credenciales.
+- **Consecuencias**:
+  - Hay que reautorizar Google una vez y habilitar la Drive API. Hasta entonces, las dos herramientas responden cómo hacerlo; el resto de Google no cambia.
+  - Los adjuntos enviados por Telegram permanecen hasta 24 h (o hasta el siguiente adjunto o arranque) en `DRIVE_OUTBOX_DIR`.

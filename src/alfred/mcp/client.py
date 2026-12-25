@@ -25,6 +25,8 @@ logger = logging.getLogger("alfred.mcp.client")
 OBSIDIAN_SERVER = "mcp-obsidian"
 MCP_INIT_TIMEOUT_SECONDS = 30.0
 MCP_CALL_TIMEOUT_SECONDS = 60.0
+DRIVE_UPLOAD_TOOL = "drive_upload"
+DRIVE_UPLOAD_TIMEOUT_SECONDS = 300.0  # Hasta 20 MB por una conexión doméstica lenta
 # Mismos plazos que el cliente por defecto del SDK: el servidor puede mantener abierto el flujo SSE
 MCP_HTTP_TIMEOUT = httpx2.Timeout(30.0, read=300.0)
 MAX_TOKEN_FILE_BYTES = 4096
@@ -185,6 +187,8 @@ class MCPManager:
             "WIZ_TERMO_API_URL": (
                 self.settings.wiz_termo_api_url or os.getenv("WIZ_TERMO_API_URL", "")
             ),
+            # Adjuntos de Telegram que `drive_upload` puede subir (ADR-034)
+            "DRIVE_OUTBOX_DIR": str(Path(self.settings.drive_outbox_dir).expanduser()),
             # Token de Folio (ADR-028): solo se lee del fichero local, nunca se registra en logs
             "FOLIO_TOKEN": read_token_file(self.settings.folio_token_path),
         }
@@ -374,10 +378,20 @@ class MCPManager:
         `call_timeout_seconds`.
         """
         session = self._sessions[server_name]
-        result = await asyncio.wait_for(
-            session.call_tool(name=name, arguments=arguments),
-            timeout=self.call_timeout_seconds,
-        )
+        is_upload = name == DRIVE_UPLOAD_TOOL
+        try:
+            result = await asyncio.wait_for(
+                session.call_tool(name=name, arguments=arguments),
+                timeout=DRIVE_UPLOAD_TIMEOUT_SECONDS if is_upload else self.call_timeout_seconds,
+            )
+        except TimeoutError:
+            if not is_upload:
+                raise
+            raise MCPToolError(
+                name,
+                "La subida tarda demasiado, pero puede completarse sola. Antes de repetirla, "
+                "comprueba con drive_search si el fichero ya está.",
+            ) from None
         output_parts: List[str] = []
         for part in result.content:
             if hasattr(part, "text"):

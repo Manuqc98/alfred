@@ -203,6 +203,8 @@ flowchart LR
 - [x] Receta «documento → vault»: un PDF o Word con `#resumen` deja el original en `99_Attachments/` y una nota con las pepitas de oro; otros destinos por hashtag en `config/document_routes.yaml` (ADR-031).
 - [x] Gastos del mes en la Revisión Semanal del domingo, desde Folio y sin LLM (`ledger_spending`). Bajo demanda se responden con `ledger_spending` en la conversación.
 
+- [x] Google Drive: listar y buscar (`drive_search`) y subir ficheros con confirmación (`drive_upload`) (ADR-034).
+
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).
 - [ ] Temas de foro de Telegram por dominio (Gym, Dinero, Notas) con sesiones separadas.

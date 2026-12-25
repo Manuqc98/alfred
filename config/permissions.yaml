@@ -51,14 +51,18 @@ tools:
   gmail_list_unread: auto
   gmail_read_thread: auto
 
+  # Google Drive: solo metadatos (scope drive.metadata.readonly), vetada en segundo plano (ADR-034)
+  drive_search: auto
+
   # Folio (libro mayor local, ADR-028/029/030): ÚNICA fuente financiera, MCP HTTP de solo lectura
-  # que expone solo estas 6 herramientas de lectura agregada (sin movimientos uno a uno)
+  # que expone solo estas 7 herramientas de lectura agregada (sin movimientos uno a uno)
   ledger_import_status: auto
   ledger_balances: auto
   ledger_positions: auto
   ledger_net_worth: auto
   ledger_consents: auto
   ledger_spending: auto
+  ledger_kpis: auto
 
   books_search: auto
   books_get_summary: auto
@@ -137,6 +141,9 @@ tools:
   obsidian_open_in_ui: confirm
 
   convert_to_markdown: confirm
+
+  # Saca un fichero del portátil: siempre con confirmación (ADR-034)
+  drive_upload: confirm
 
   # Cambiar el modo del termo (on/off/boost) o sus duchas actúa sobre un aparato de la casa.
   # Las duchas tras un vóley o gimnasio del calendario las quita el código (ADR-020)

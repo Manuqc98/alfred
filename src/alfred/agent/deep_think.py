@@ -52,6 +52,7 @@ DEEP_GATHER_TOOLS: FrozenSet[str] = frozenset(
         "ledger_net_worth",
         "ledger_consents",
         "ledger_spending",
+        "ledger_kpis",
         "books_search",
         "books_get_summary",
         "letterboxd_search",

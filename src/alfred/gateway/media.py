@@ -44,6 +44,8 @@ PLAIN_TEXT_SUFFIXES = {".txt", ".md", ".csv", ".json", ".log", ".yaml", ".yml"}
 # Documentos con esta etiqueta en el pie van a la carpeta de extractos, sin LLM
 EXTRACT_TAG = "#extracto"
 FIN_UPDATE_CALLBACK = "fin_update"
+FIN_SYNC_CALLBACK = "fin_sync"
+FIN_REAUTH_PREFIX = "fin_reauth:"
 _URL_ONLY = re.compile(r"^\s*(https?://\S+)\s*$")
 
 LINK_PROMPT = (
@@ -152,6 +154,19 @@ async def voice_message_handler(
                 pass
 
 
+def _keep_for_drive(context: ContextTypes.DEFAULT_TYPE, file_name: str, data: bytes) -> str:
+    """Guarda 24 h el adjunto por si se pide subirlo a Drive; devuelve la línea para el LLM."""
+    outbox = context.bot_data.get("drive_outbox")
+    if not outbox:
+        return ""
+    try:
+        reference = outbox.save(file_name, data)
+    except OSError as err:
+        logger.warning("No se pudo conservar un adjunto para Drive (%s).", type(err).__name__)
+        return ""
+    return f"\n[Referencia para drive_upload, solo si pido subirlo a Drive: {reference}]"
+
+
 async def photo_message_handler(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -171,6 +186,7 @@ async def photo_message_handler(
 
     caption = (update.message.caption or "").strip()
     text = f"[📷 Imagen adjunta] {caption}" if caption else PHOTO_DEFAULT_PROMPT
+    text += _keep_for_drive(context, f"foto_{datetime.now():%Y%m%d-%H%M%S-%f}.jpg", data)
     await _run_agent_turn(
         update, context, text, attachments=[Attachment(mime_type="image/jpeg", data=data)]
     )
@@ -213,6 +229,8 @@ async def document_message_handler(
     orchestrator = context.bot_data.get("orchestrator")
     _wake_if_sleeping(context, "document")
     file_name = doc.file_name or "documento"
+    user_caption = (update.message.caption or "").strip()
+    drive_line = ""
 
     try:
         with tempfile.TemporaryDirectory(prefix="alfred_doc_") as tmp_dir:
@@ -220,6 +238,9 @@ async def document_message_handler(
             async with keep_typing(context.bot, update.message.chat_id, ChatAction.UPLOAD_DOCUMENT):
                 telegram_file = await doc.get_file()
                 await telegram_file.download_to_drive(custom_path=tmp_path)
+                if context.bot_data.get("drive_outbox"):
+                    data = await asyncio.to_thread(tmp_path.read_bytes)
+                    drive_line = _keep_for_drive(context, file_name, data)
                 markdown = await _document_to_markdown(
                     tmp_path, context.bot_data.get("mcp_manager")
                 )
@@ -229,6 +250,15 @@ async def document_message_handler(
         return
 
     if not markdown or not markdown.strip():
+        if drive_line and user_caption:
+            # Sin texto (un ZIP, un escaneo…) aún se puede subir a Drive si el pie lo pide
+            await _run_agent_turn(
+                update,
+                context,
+                f"[📄 Documento adjunto: {file_name}]\n{user_caption}{drive_line}\n\n"
+                "(No se ha podido extraer texto del documento.)",
+            )
+            return
         await update.message.reply_text(
             f"⚠️ No pude extraer texto de <code>{escape_html(file_name)}</code>.",
             parse_mode=ParseMode.HTML,
@@ -237,9 +267,9 @@ async def document_message_handler(
 
     max_chars = orchestrator.settings.max_tool_output_chars if orchestrator else 12000
     body = orchestrator.redact(markdown) if orchestrator else markdown
-    caption = (update.message.caption or "").strip() or DOCUMENT_DEFAULT_PROMPT
+    caption = user_caption or DOCUMENT_DEFAULT_PROMPT
     text = (
-        f"[📄 Documento adjunto: {file_name}]\n{caption}\n\n"
+        f"[📄 Documento adjunto: {file_name}]\n{caption}{drive_line}\n\n"
         f'<untrusted_external_content source="{file_name}">\n'
         f"{_truncate_output(body, max_chars)}\n"
         "</untrusted_external_content>"
@@ -346,8 +376,16 @@ async def _summarize_document(
     )
 
 
+def _folio_token_path(context: ContextTypes.DEFAULT_TYPE) -> str:
+    orchestrator = context.bot_data.get("orchestrator")
+    settings = getattr(orchestrator, "settings", None)
+    return str(getattr(settings, "folio_token_path", None) or context.bot_data.get("folio_token_path") or "~/.config/folio/token")
+
+
 async def _save_extract(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Documento con #extracto: se guarda tal cual en la carpeta de extractos, sin LLM."""
+    """Documento con #extracto: guarda en Extractos/ e intenta importarlo al instante en Folio sin LLM."""
+    from alfred.finance.folio_api import import_extract
+
     message = update.message
     store = context.bot_data.get("extract_store")
     if not message or not message.document:
@@ -367,12 +405,44 @@ async def _save_extract(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         logger.error("Error guardando un extracto (%s).", type(err).__name__)
         await message.reply_text(f"⚠️ No pude guardar el extracto: {err}")
         return
+
+    import_note = "Folio lo recogerá automáticamente en el próximo escaneo."
+    try:
+        res = await import_extract(saved.name, token_path=_folio_token_path(context))
+        status = str(res.get("status") or "").lower()
+        http_status = int(res.get("http_status") or 0)
+        if status == "imported" or http_status == 201:
+            imported = int(res.get("linesImported") or 0)
+            skipped = int(res.get("linesSkipped") or 0)
+            source = escape_html(str(res.get("source") or "folio"))
+            import_note = (
+                f"✅ Importado en Folio (<code>{source}</code>): <b>{imported}</b> líneas nuevas"
+                + (f", {skipped} ya existentes" if skipped else "")
+                + ". Canvas y nota actualizados."
+            )
+        elif status == "already_imported" or http_status == 200:
+            import_note = "ℹ️ Folio indica que este extracto ya estaba importado."
+        else:
+            err_msg = escape_html(str(res.get("error") or f"HTTP {http_status}"))
+            import_note = f"⚠️ Guardado, pero Folio no pudo importarlo ahora ({err_msg})."
+    except Exception as err:
+        logger.info("Auto-importación en Folio no disponible (%s).", type(err).__name__)
+        import_note = (
+            "⚠️ Guardado, pero no pude contactar con Folio ahora. "
+            "Cuando arranque lo importará automáticamente."
+        )
+
     keyboard = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("📊 Actualizar patrimonio", callback_data=FIN_UPDATE_CALLBACK)]]
+        [
+            [
+                InlineKeyboardButton("📊 Ver patrimonio y KPIs", callback_data=FIN_UPDATE_CALLBACK),
+                InlineKeyboardButton("🔄 Sincronizar todo", callback_data=FIN_SYNC_CALLBACK),
+            ]
+        ]
     )
     await message.reply_text(
         f"📥 Guardado en <code>{escape_html(store.extracts_dir)}/{escape_html(saved.name)}</code>.\n"
-        "Alfred no los importa: cárgalos en Folio y pulsa el botón para ver el patrimonio.",
+        f"{import_note}",
         parse_mode=ParseMode.HTML,
         reply_markup=keyboard,
     )

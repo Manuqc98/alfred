@@ -11,7 +11,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, Conflict, NetworkError
 from telegram.ext import ContextTypes
 
-from alfred.finance.update import update_wealth
+from alfred.finance.update import format_sync_summary, update_wealth
 from alfred.gateway.commands import (
     SHUTDOWN_REQUESTED,
     _apply_termo_mode,
@@ -19,7 +19,12 @@ from alfred.gateway.commands import (
     _graceful_exit,
 )
 from alfred.gateway.formatting import escape_html
-from alfred.gateway.media import FIN_UPDATE_CALLBACK
+from alfred.gateway.media import (
+    FIN_REAUTH_PREFIX,
+    FIN_SYNC_CALLBACK,
+    FIN_UPDATE_CALLBACK,
+    _folio_token_path,
+)
 from alfred.gateway.termo import (
     TERMO_ASK_PREFIX,
     TERMO_CMD_PREFIX,
@@ -185,10 +190,103 @@ async def _handle_finance_update(query, context: ContextTypes.DEFAULT_TYPE) -> N
         await query.edit_message_text("❌ Las herramientas de finanzas no están disponibles.")
         return
     await query.edit_message_text(
-        "⏳ <i>Consultando el patrimonio en Folio…</i>", parse_mode=ParseMode.HTML
+        "⏳ <i>Consultando el patrimonio y KPIs en Folio…</i>", parse_mode=ParseMode.HTML
+    )
+    keyboard = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("🔄 Sincronizar todo", callback_data=FIN_SYNC_CALLBACK),
+                InlineKeyboardButton("📊 Actualizar", callback_data=FIN_UPDATE_CALLBACK),
+            ]
+        ]
     )
     if query.message:
-        await query.message.reply_text(await update_wealth(mcp_manager), parse_mode=ParseMode.HTML)
+        await query.message.reply_text(
+            await update_wealth(mcp_manager),
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard,
+        )
+
+
+async def _handle_finance_sync(query, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Botón «🔄 Sincronizar todo»: dispara POST /api/v1/sync/all en Folio y muestra el resumen."""
+    from alfred.finance.folio_api import sync_all
+
+    await query.edit_message_text(
+        "⏳ <i>Sincronizando proveedores y regenerando el Canvas en Folio…</i>",
+        parse_mode=ParseMode.HTML,
+    )
+    try:
+        result = await sync_all(token_path=_folio_token_path(context))
+        http_status = int(result.get("http_status") or 0)
+        if not (200 <= http_status < 300):
+            summary_html = (
+                "🔄 <b>Sincronización Folio</b>\n"
+                f"⚠️ Folio devolvió un error (<code>HTTP {http_status}</code>). "
+                "Revisa el servicio o el token local."
+            )
+        else:
+            summary_html = format_sync_summary(result)
+    except Exception as err:
+        logger.warning("Folio sync_all falló (%s).", type(err).__name__)
+        summary_html = (
+            "🔄 <b>Sincronización Folio</b>\n"
+            "⚠️ No pude lanzar la sincronización. Comprueba que <code>folio.service</code> esté activo."
+        )
+    mcp_manager = context.bot_data.get("mcp_manager")
+    if mcp_manager:
+        wealth_html = await update_wealth(mcp_manager)
+        summary_html = f"{summary_html}\n\n{wealth_html}"
+    if query.message:
+        await query.message.reply_text(summary_html, parse_mode=ParseMode.HTML)
+
+
+def _is_valid_auth_url(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return False
+    parsed = urlparse(url)
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+async def _handle_finance_reauth(query, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
+    """Botón «🔐 Renovar <Banco>»: pide a Folio la URL OAuth PSD2 y ofrece un botón directo."""
+    from alfred.finance.folio_api import PSD2_PROVIDERS, start_bank_auth
+
+    provider = data[len(FIN_REAUTH_PREFIX) :].strip().lower()
+    if provider not in PSD2_PROVIDERS:
+        await query.edit_message_text("⚠️ Proveedor bancario no compatible con renovación PSD2.")
+        return
+    original = query.message.text_html if query.message and query.message.text else ""
+    try:
+        res = await start_bank_auth(provider, token_path=_folio_token_path(context))
+        http_status = int(res.get("http_status") or 0)
+        auth_url = str(res.get("authorizationUrl") or "").strip()
+        bank_name = str(res.get("bankName") or provider.upper())
+        if not (200 <= http_status < 300) or not _is_valid_auth_url(auth_url):
+            raise ValueError("URL de autorización inválida")
+    except Exception as err:
+        logger.warning("Folio start_bank_auth falló para %s (%s).", provider, type(err).__name__)
+        note = "⚠️ <i>No pude generar el enlace de autorización en Folio.</i>"
+        body = f"{original}\n\n{note}" if original else note
+        await _safe_edit_html(query, body, reply_markup=None)
+        return
+
+    keyboard = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(f"🔗 Autorizar {bank_name}", url=auth_url)]]
+    )
+    note = (
+        f"🔐 <b>Enlace listo para {escape_html(bank_name)}</b> (caduca en 30 min).\n"
+        "Pulsa el botón para aprobar en el banco; Folio sincronizará y actualizará el Canvas automáticamente."
+    )
+    if query.message:
+        await query.message.reply_text(note, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 
 async def _execute_approved(update: Update, context: ContextTypes.DEFAULT_TYPE, action) -> None:
@@ -331,9 +429,15 @@ async def callback_query_handler(
         asyncio.create_task(_graceful_exit(context.application))
         return
 
-    # 3. Patrimonio: importar los extractos recibidos con #extracto
+    # 3. Patrimonio y flujos cruzados con Folio
     if data == FIN_UPDATE_CALLBACK:
         await _handle_finance_update(query, context)
+        return
+    if data == FIN_SYNC_CALLBACK:
+        await _handle_finance_sync(query, context)
+        return
+    if data.startswith(FIN_REAUTH_PREFIX):
+        await _handle_finance_reauth(query, context, data)
         return
 
     # 3a. Rehacer la semana de gimnasio

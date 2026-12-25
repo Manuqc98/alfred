@@ -1,7 +1,7 @@
 """Ensamblador y orquestador de la aplicación de Telegram (Long Polling)."""
 
 import logging
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from telegram import BotCommand, Update
@@ -52,6 +52,7 @@ from alfred.memory.longterm import LongTermMemory
 from alfred.proactivity.engine import ProactivityEngine
 from alfred.vault.capture import ExtractStore, VaultWriter
 from alfred.vault.documents import SUMMARY_TAG, DocumentLibrary, DocumentRoute
+from alfred.vault.drive_outbox import DriveOutbox
 from alfred.vault.index import HybridVaultIndex
 from alfred.voice.transcriber import GeminiTranscriber, WhisperTranscriber
 
@@ -180,6 +181,9 @@ def create_bot_application(
     application.bot_data["extract_store"] = ExtractStore(
         settings.vault_path, settings.finance_extracts_dir, timezone=settings.timezone
     )
+    drive_outbox = DriveOutbox(Path(settings.drive_outbox_dir).expanduser())
+    drive_outbox.purge()
+    application.bot_data["drive_outbox"] = drive_outbox
     application.bot_data["document_library"] = DocumentLibrary(
         settings.vault_path,
         DocumentRoute(

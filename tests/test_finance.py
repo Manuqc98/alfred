@@ -20,6 +20,7 @@ FOLIO_LEDGER_TOOLS = {
     "ledger_net_worth",
     "ledger_consents",
     "ledger_spending",
+    "ledger_kpis",
 }
 
 POSITIONS = {
@@ -236,7 +237,12 @@ async def test_update_wealth_reads_only_folio_and_summarises_net_worth():
     assert "✅ ING: activo, caduca en 84 días · última sincronización 06/12/2026" in text
     assert "⚠️ Kutxabank: necesita reautorización" in text
     assert "Última importación: ing_pdf el 05/12/2026" in text
-    assert _called(mcp) == {"ledger_net_worth", "ledger_consents", "ledger_import_status"}
+    assert _called(mcp) == {
+        "ledger_net_worth",
+        "ledger_kpis",
+        "ledger_consents",
+        "ledger_import_status",
+    }
     assert _called(mcp) <= FOLIO_LEDGER_TOOLS
 
 
@@ -388,4 +394,7 @@ async def test_finance_update_button_runs_the_update(monkeypatch):
 
     await handlers.callback_query_handler(update, context)
 
-    query.message.reply_text.assert_awaited_once_with("💶 listo", parse_mode=ParseMode.HTML)
+    call = query.message.reply_text.await_args
+    assert call.args == ("💶 listo",)
+    assert call.kwargs["parse_mode"] == ParseMode.HTML
+    assert call.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "fin_sync"

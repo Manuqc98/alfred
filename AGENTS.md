@@ -146,6 +146,7 @@ src/alfred/
 │   └── redaction.py     # redact_sensitive_data (IBAN, tarjetas, CCC, DNI/NIE)
 ├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
 ├── vault/documents.py   # Receta «documento → vault» (#resumen, ADR-031): DocumentLibrary, rutas y validación
+├── vault/drive_outbox.py # DriveOutbox: copia de 24 h de los adjuntos para `drive_upload` (ADR-034)
 ├── vault/context.py     # VaultMapCache (mapa compacto para prompt) y prefetch efímero por turno (ADR-033)
 ├── vault/index.py       # HybridVaultIndex: índice local FTS5 + embeddings redactados con RRF (ADR-033)
 ├── finance/             # Sin LLM: informe de cartera, patrimonio y gastos del mes leídos de Folio (solo lectura)

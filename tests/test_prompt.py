@@ -149,11 +149,12 @@ def test_system_prompt_routes_all_finance_to_folio_only():
         "ledger_net_worth",
         "ledger_consents",
         "ledger_import_status",
+        "ledger_kpis",
     }
     for tool in folio_tools:
         assert f"`{tool}`" in prompt, tool
         assert f"`{tool}`" in DEEP_GATHER_PROMPT, tool
-    # Las únicas ledger_* nombradas en los prompts son las 6 de lectura agregada de Folio
+    # Las únicas ledger_* nombradas en los prompts son las 7 de lectura agregada de Folio
     for text in (prompt, DEEP_GATHER_PROMPT, DEEP_THINK_PROMPT):
         assert set(re.findall(r"\bledger_[a-z_]+", text)) <= folio_tools
     assert "consentimientos de Folio" in prompt
@@ -174,6 +175,7 @@ def test_deep_think_and_progress_include_folio_read_tools():
         "ledger_net_worth",
         "ledger_consents",
         "ledger_spending",
+        "ledger_kpis",
     }
     # /pensar solo recoge herramientas en auto en permissions.yaml (las 6 ledger_* para finanzas)
     gate = PermissionGate(config_path=Path("config/permissions.yaml"))

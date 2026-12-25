@@ -50,6 +50,12 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - **Cuentas de ING fuera de PSD2** (Cuenta Naranja, Plan de Pensiones, Préstamo Personal): solo entran en Folio a mano. El vigilante `ing_manual_extracts` lo recuerda el primer domingo de cada mes a las 18:00; hasta que las cargues, su saldo en Folio es el del último extracto.
 - El botón «📊 Actualizar patrimonio» ya no importa los extractos guardados con `#extracto`: solo lee de Folio. Importarlos sigue siendo un paso en Folio.
 
+- **Google Drive (ADR-034):**
+  - `drive_search` no lee el contenido de los ficheros ni busca dentro de ellos, solo por nombre.
+  - `drive_upload` solo escribe en la carpeta «Alfred», no en cualquier carpeta de tu Drive. Puedes moverla o renombrarla: Alfred la reconoce por una marca propia.
+  - Máximo 20 MB por fichero. Los adjuntos con `#extracto` o `#resumen` se suben desde su ruta del vault.
+  - Si la ruta de un fichero del vault contiene un DNI o un IBAN, el modelo la ve enmascarada y la subida falla con «no existe»: envía el fichero por Telegram.
+  - Una subida que pase de 5 minutos se da por no confirmada, aunque puede acabar completándose.
 - **Folio (`ledger_*`, ADR-028):**
   - Cubre IBKR, ING (5 cuentas), Kutxabank, N26 y Trade Republic: es la única fuente del patrimonio consolidado (ADR-029).
   - Sus datos son tan recientes como la última sincronización de Folio (`ledger_import_status` lo dice). Folio reintenta solo a los proveedores que fallan (por defecto a los 15, 60 y 180 minutos); si uno lleva 2 días o más sin sincronizar, el vigilante `folio_consents` avisa, pero no sabe la causa: `ledger_consents` no la trae.

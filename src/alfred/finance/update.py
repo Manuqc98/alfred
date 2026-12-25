@@ -77,8 +77,74 @@ def _short_moment(raw: Any) -> str:
         return ""
 
 
+def _kpi_lines(kpis: Mapping[str, Any], currency: str) -> List[str]:
+    if not kpis:
+        return []
+    lines: List[str] = []
+    liq = kpis.get("liquidityPct")
+    debt = kpis.get("debtToAssetsPct")
+    if liq is not None and debt is not None:
+        lines.append(f"• Liquidez: {as_float(liq):.1f}% · Deuda/Activos: {as_float(debt):.1f}%")
+    ibkr_lev = kpis.get("ibkrLeveragePct")
+    if ibkr_lev is not None:
+        lines.append(f"• Apalancamiento IBKR: {as_float(ibkr_lev):.1f}%")
+    ef_goal = kpis.get("emergencyFundGoalEur")
+    if ef_goal:
+        ef_cur = as_float(kpis.get("emergencyFundCurrentEur"))
+        ef_pct = as_float(kpis.get("emergencyFundProgressPct"))
+        lines.append(
+            f"• Fondo emergencia: {format_money(ef_cur, currency)} / "
+            f"{format_money(as_float(ef_goal), currency)} ({ef_pct:.1f}%)"
+        )
+    nw_goal = kpis.get("netWorthGoalEur")
+    if nw_goal:
+        nw_pct = as_float(kpis.get("netWorthProgressPct"))
+        lines.append(
+            f"• Objetivo patrimonio ({format_money(as_float(nw_goal), currency)}): {nw_pct:.1f}%"
+        )
+    curr_spend = kpis.get("currentMonthSpendingEur")
+    if curr_spend is not None:
+        delta = kpis.get("spendingDeltaPct")
+        delta_txt = f" ({as_float(delta):+.1f}% vs mes ant.)" if delta is not None else ""
+        lines.append(f"• Gasto mes actual: {format_money(as_float(curr_spend), currency)}{delta_txt}")
+    return lines
+
+
+def format_sync_summary(result: Mapping[str, Any]) -> str:
+    """Formatea en HTML el resultado de `POST /api/v1/sync/all` (sin saldos ni secretos)."""
+    ibkr = result.get("ibkr") if isinstance(result.get("ibkr"), Mapping) else {}
+    banks = result.get("banks") if isinstance(result.get("banks"), Mapping) else {}
+    tr = result.get("tradeRepublic") if isinstance(result.get("tradeRepublic"), Mapping) else {}
+    obs = result.get("obsidian") if isinstance(result.get("obsidian"), Mapping) else {}
+    canvas = obs.get("canvas") if isinstance(obs.get("canvas"), Mapping) else {}
+
+    def _badge(status: str) -> str:
+        s = status.lower()
+        if s in {"ok", "imported", "up_to_date", "written"}:
+            return "✅"
+        if s in {"needs_reauth", "expired", "partial"}:
+            return "⚠️"
+        if s in {"skipped", "disabled", "not_configured"}:
+            return "⏭️"
+        return "❌"
+
+    ibkr_st = str(ibkr.get("status") or "?")
+    banks_st = str(banks.get("status") or "?")
+    tr_st = str(tr.get("status") or "?")
+    canvas_st = str(canvas.get("status") or obs.get("status") or "?")
+
+    lines = [
+        "🔄 <b>Sincronización Folio</b>",
+        f"{_badge(ibkr_st)} IBKR: <code>{escape(ibkr_st)}</code>",
+        f"{_badge(banks_st)} Bancos PSD2: <code>{escape(banks_st)}</code>",
+        f"{_badge(tr_st)} Trade Republic: <code>{escape(tr_st)}</code>",
+        f"{_badge(canvas_st)} Canvas Obsidian: <code>{escape(canvas_st)}</code>",
+    ]
+    return "\n".join(lines)
+
+
 async def update_wealth(mcp_manager: Any) -> str:
-    """Resume desde Folio el patrimonio neto, su desglose por proveedor y el estado de los datos."""
+    """Resume desde Folio el patrimonio neto, KPIs, desglose por proveedor y estado de los datos."""
     try:
         report = await folio_json(mcp_manager, "ledger_net_worth")
         days = net_worth_days(report)
@@ -113,6 +179,11 @@ async def update_wealth(mcp_manager: Any) -> str:
                 f" (activos {format_money(assets, currency)}, deuda {format_money(debt, currency)})"
             )
         lines.append(line)
+
+    kpi_lines = _kpi_lines(await _optional(mcp_manager, "ledger_kpis", {}), currency)
+    if kpi_lines:
+        lines.append("\n📐 <b>KPIs y objetivos</b>")
+        lines += kpi_lines
 
     consents = _consent_lines(await _optional(mcp_manager, "ledger_consents", {}))
     if consents:

@@ -824,9 +824,16 @@ def evaluate_folio_consents(
                 f"🔐 <b>Folio</b>\n⚠️ El consentimiento de {escape_html(label)} {what}: "
                 f"Folio no puede sincronizarlo hasta renovarlo.\n{_reauth_hint(provider)}"
             )
+            reauth_buttons = (
+                ((f"🔐 Renovar {label}", f"fin_reauth:{provider}"),)
+                if provider in {"ing", "kutxabank", "n26"}
+                else ()
+            )
             alerts.append(
                 WatchAlert(
-                    text=text, on_sent=_reminders_commit(provider, {"reauth_notified": True})
+                    text=text,
+                    buttons=reauth_buttons,
+                    on_sent=_reminders_commit(provider, {"reauth_notified": True}),
                 )
             )
             continue
@@ -881,9 +888,15 @@ def evaluate_folio_consents(
                 f"🔐 <b>Folio</b>\nEl consentimiento de {escape_html(label)} {when}. "
                 f"{_reauth_hint(provider)}"
             )
+            reauth_buttons = (
+                ((f"🔐 Renovar {label}", f"fin_reauth:{provider}"),)
+                if provider in {"ing", "kutxabank", "n26"}
+                else ()
+            )
             alerts.append(
                 WatchAlert(
                     text=text,
+                    buttons=reauth_buttons,
                     on_sent=_reminders_commit(provider, {"soon_notified_for": valid_iso}),
                 )
             )
