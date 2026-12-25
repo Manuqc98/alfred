@@ -57,9 +57,25 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 - **Documento → vault** (`#resumen` en el pie de un PDF o `.docx`, ADR-031): Alfred guarda el original en `DOCUMENT_ATTACHMENTS_DIR`, lo resume con IA y crea una nota nueva en el inbox con el frontmatter del vault, las pepitas de oro, las ideas clave y el original incrustado. Responde con el título, las pepitas y las rutas de la nota y del original, sin vista previa de enlaces; en el historial solo quedan las rutas (para seguir hablando del documento, Alfred lee la nota).
   - Otros hashtags con su propio destino (carpeta de notas, de adjuntos y nota índice a la que se añade el enlace) en `config/document_routes.yaml`, p. ej. una serie de un curso.
   - Si no puede extraer texto o el resumen no sale bien, deja el original guardado y lo dice.
-- **Extractos financieros** (`#extracto` en el pie; PDF, CSV o Excel): no pasan por el LLM. Se guardan tal cual en `FINANCE_EXTRACTS_DIR` del vault, sin sobrescribir; si el nombre existe, se añade la fecha. La respuesta trae el botón `[📊 Actualizar patrimonio]`:
-  - No importa nada (ADR-029): los extractos se cargan en Folio. Lee de Folio en solo lectura `ledger_net_worth`, `ledger_consents` y `ledger_import_status`.
-  - Responde con el patrimonio neto (fecha, activos y deudas), el desglose por proveedor, el estado de los consentimientos y la última importación.
+- **Archivar en Drive** (`#archivar` o `#factura` en el pie de una foto o de un PDF, imagen, Office, texto o CSV; ADR-035): Alfred responde con una propuesta y no sube nada hasta que se pulsa un botón.
+  ```text
+  🗂️ Archivar en Google Drive
+  Nombre: 2026-12-18 Energía Boreal - Luz diciembre.pdf
+  Carpeta: Alfred/Facturas
+  Importe: 84,20 €
+  📅 Vence el 08/01/2027: «Factura Energía Boreal»
+  [ ☁️ Subir ]
+  [ ☁️ Subir y apuntar el vencimiento ]
+  [ ❌ Cancelar ]
+  ```
+  - El segundo botón solo aparece si el documento trae una fecha límite; añade la línea a `VENCIMIENTOS.md` cuando la subida termina bien.
+  - Si ya hay un fichero con ese nombre, no sube nada y ofrece «☁️ Subir otra copia».
+  - Si no puede leer los datos, propone el nombre original en `Alfred/Otros`.
+  - La propuesta caduca a los 10 minutos y es de un solo uso (`callback_data`: `arch:<acción>:<id>`).
+- **Extractos financieros** (`#extracto` en el pie; PDF, CSV o Excel): no pasan por el LLM. Se guardan tal cual en `FINANCE_EXTRACTS_DIR` del vault, sin sobrescribir; si el nombre existe, se añade la fecha.
+  - Alfred pide a Folio que lo importe y muestra su respuesta: líneas nuevas, repetidas e ignoradas y los avisos de Folio, o por qué lo ha rechazado. Quien convierte, valida e inserta es Folio; Alfred solo le pasa el nombre del fichero.
+  - Si Folio no responde, el fichero queda guardado y Folio lo recoge al arrancar.
+  - La respuesta trae los botones `[📊 Ver patrimonio y KPIs]` y `[🔄 Sincronizar todo]`.
 - El historial guarda el texto del turno, no la imagen.
 
 ### 2.5. Notas de Voz (Voice-First)

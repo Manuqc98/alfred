@@ -223,3 +223,20 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
   ```
 - Las compilaciones de Android con Gradle son lo que más memoria usa: `./gradlew --stop` al acabar libera su demonio.
 
+### R. Vigilante de GitHub (ADR-036)
+- **Activarlo:** crea un token «fine-grained» en GitHub (Settings → Developer settings → Fine-grained tokens) con acceso a tus repos y los permisos **Actions**, **Metadata** y **Pull requests** en solo lectura. Ponlo en `GITHUB_TOKEN` del `.env` y reinicia Alfred.
+- **Repos:** sin `GITHUB_WATCH_REPOS` vigila tus repos con actividad en los últimos 30 días. Para una lista fija: `GITHUB_WATCH_REPOS="usuario/repo1,usuario/repo2"`.
+- **«El token de GitHub no es válido o ha caducado»:** crea otro y reinicia. Los tokens «fine-grained» caducan en la fecha que se eligió al crearlos.
+- **No avisa de nada:** la primera revisión de cada repo es silenciosa salvo fallos de las últimas 24 horas. Estado: clave `github_watch_state` de `kv_state`.
+
+### S. Latido externo (ADR-036)
+- **Activarlo:** crea una comprobación en Healthchecks.io (u otro servicio compatible), copia su URL de ping en `DEADMAN_PING_URL` del `.env` y reinicia Alfred.
+- **Horario:** si el portátil se apaga por la noche, da a la comprobación un horario (por ejemplo, un cron `*/5 9-23 * * *` con tu zona horaria) o un margen de varias horas. Si no, avisará cada noche.
+- **Canal del aviso:** se elige en el servicio (correo, Telegram, etc.). Alfred no interviene.
+- **Comprobar que sale:** el panel del servicio muestra la hora del último ping. En el log de Alfred solo aparece si falla: `Latido externo: …`, sin la URL.
+
+### T. Archivar en Drive con `#archivar` (ADR-035)
+- **«Google Drive no está disponible»:** la herramienta `drive_upload` no está cargada. Comprueba que `segundo-cerebro` arrancó y que Google está autorizado con los permisos de Drive (§9 de `AGENTS.md`).
+- **«No pude leer sus datos»:** el LLM falló o el fichero no tiene texto y supera los 8 MB. Se puede subir igualmente con el nombre original.
+- **Cambiar las subcarpetas:** `CATEGORIES` en `src/alfred/vault/archive.py`. Solo letras, números, espacios, puntos y guiones.
+

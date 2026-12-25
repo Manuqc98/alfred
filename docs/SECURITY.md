@@ -60,6 +60,8 @@ El agente las invoca de forma autónoma:
 
 > **Flujo:** Alfred muestra la línea `Efecto:` y los argumentos exactos (escapados en HTML) con `[✅ Aprobar]` `[❌ Rechazar]`. El texto con el que el modelo anuncia la acción va en el mismo mensaje que la tarjeta.
 
+- **Archivar en Drive (`#archivar`, ADR-035):** no es una herramienta del modelo. El código llama a `drive_upload` solo cuando el usuario pulsa el botón de la propuesta, que muestra el nombre y la carpeta exactos. El vencimiento se apunta con otro botón y solo si la subida termina bien.
+
 ### 🟠 Nivel 3: `confirm_destructive` (Borrados)
 - `gtasks_delete_task`.
 
@@ -243,3 +245,38 @@ Alfred no abre puertos para Telegram. El receptor de salud es la única excepci�
   - No guarda los datos de salud en el móvil, no se incluye en las copias de seguridad y no admite tráfico sin cifrar.
   - El APK lleva dentro el token y el certificado: no se comparte ni se sube a ningún sitio. Se compila con `umask 077`, para que el APK y `BuildConfig` queden solo para el usuario.
 
+---
+
+## 10. Integraciones de 2026-12-25 (ADR-035 y ADR-036)
+
+### Archivar en Drive (`#archivar`)
+- **El documento es contenido no confiable.** El LLM lo ve sin herramientas, sin perfil, sin memoria y sin historial, y solo devuelve JSON.
+- **Nada de lo que devuelve se usa tal cual.** La subcarpeta sale de una lista cerrada. El nombre y el título del vencimiento solo conservan letras, números, espacios, puntos y guiones: sin `/`, `\`, `|`, `<`, `[`, comillas ni saltos de línea. Las fechas y el importe se validan por formato y por rango.
+- **Origen y destino los fija el código.** `drive_upload` recibe la referencia `adjunto:…` que acaba de crear `DriveOutbox`, la subcarpeta de la lista y `allow_duplicate`. El LLM no puede cambiar ninguno de los tres.
+- **Confirmación.** La propuesta caduca a los 10 minutos, es de un solo uso y solo la acepta el usuario que envió el documento. Un identificador inventado responde «propuesta caducada».
+- **`VENCIMIENTOS.md`.** `add_due_date` rechaza cualquier línea que no sea `- AAAA-MM-DD | título` en texto plano, solo añade al final y no escribe a través de un enlace simbólico.
+- **Historial.** Solo la carpeta y la fecha del vencimiento. El nombre y el importe no se guardan, porque salen del documento.
+- **Riesgo que queda.** El título del vencimiento lleva hasta 60 letras elegidas por el documento (el emisor). El usuario lo ve antes de pulsar, pero vuelve al historial en cada aviso de `due_dates`.
+- **Sin conversión, sin LLM.** Si markitdown falla, el fichero no se envía a Gemini: no se podría enmascarar. Una foto o un documento sin texto (un escaneo) sí viaja entero y sin enmascarar, como cualquier foto.
+- **Doble pulsación.** Una segunda pulsación sobre una propuesta ya atendida no sube nada ni cambia el mensaje: solo responde que ya está atendida.
+- **Tipos.** PDF, imágenes, Office, texto y CSV. Lo demás se rechaza antes de llamar al LLM.
+
+### GitHub
+- **Token:** `SecretStr`, solo en la cabecera `Authorization` contra `api.github.com`. No se siguen redirecciones ni se usan proxies del entorno. Nunca va al log ni a un mensaje.
+- **Texto de terceros:** títulos de pull request, ramas, autores y nombres de workflow van escapados y recortados en Telegram, y no entran en el historial (`record_text`).
+- **Enlaces:** solo los que empiezan por `https://github.com/`.
+- **Nombres de repo:** validados con un patrón antes de formar la URL; `..` y `.` se rechazan.
+- **Solo lectura:** el vigilante no escribe en GitHub.
+- **Forks:** las ejecuciones cuyo repo de origen no es el vigilado se descartan; un tercero no puede cambiar con un pull request el estado de una rama.
+- **Avisos largos:** lo que no cabe en un aviso no se marca como visto, así que muchos fallos juntos no tapan otro.
+
+### Latido externo
+- **La URL es el secreto** (identifica la comprobación): `SecretStr`, nunca en el log. `httpx` queda en `WARNING` para que no la registre.
+- **Destino acotado:** solo `https://`, puerto 443, sin usuario, parámetros ni fragmento, y con un dominio ASCII que termine en un dominio de primer nivel de letras. Eso deja fuera `localhost`, las IP en cualquier notación, el punto final y los sufijos de red local (`.local`, `.lan`, `.home`, `.internal`, `.corp`…). Sin redirecciones.
+- **Lo que no cubre:** no se resuelve el DNS, así que un dominio público que apunte a una IP privada no se detecta. La URL solo la escribe el usuario en `.env`.
+- **Sin datos:** GET vacío. El servicio ve la IP pública y los horarios de actividad.
+
+### Extractos hacia Folio
+- Alfred solo pasa a Folio el nombre del fichero ya guardado; no escribe en la base de datos de Folio.
+- La respuesta de Folio se muestra escapada y recortada, y no se guarda en el historial.
+- Un estado `imported` con un código HTTP de error no se da por bueno.

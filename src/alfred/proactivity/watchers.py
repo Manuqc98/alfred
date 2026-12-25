@@ -1,4 +1,4 @@
-"""Los nueve vigilantes periódicos de Alfred y su lógica pura de estado a avisos (ADR-027).
+"""Los once vigilantes periódicos de Alfred y su lógica pura de estado a avisos (ADR-027).
 
 Cada vigilante se compone de:
 1. Funciones puras (`evaluate_*` / `build_*`) que transforman estado + lectura en `WatchOutcome`,
@@ -22,6 +22,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from alfred.finance.ibkr_report import folio_provider_label
 from alfred.gateway.formatting import escape_html
+from alfred.proactivity import github_watch
 from alfred.proactivity.briefing_data import parse_unread_emails, serialize_emails_for_llm
 from alfred.proactivity.due_dates import (
     describe_due,
@@ -72,7 +73,7 @@ from alfred.proactivity.watch import (
     load_json_list,
     tool_result_text,
 )
-from alfred.system import pc_watch
+from alfred.system import deadman, pc_watch
 
 logger = logging.getLogger("alfred.proactivity.watchers")
 
@@ -136,7 +137,7 @@ ING_MONTHLY_EVENT_MINUTES = 30
 # Meses de eventos que se recuerdan en kv_state: el resto se poda para que no crezca
 ING_MONTHLY_KEEP_MONTHS = 12
 ING_CALENDAR_TOOLS: FrozenSet[str] = frozenset({"gcal_list_events", "gcal_create_event"})
-# Cuentas de ING que no ofrece PSD2: (nombre, --kind de tools/convert-bank-extracts.py)
+# Cuentas de ING que no ofrece PSD2: (nombre, tipo de cuenta en Folio)
 ING_MANUAL_ACCOUNTS: Tuple[Tuple[str, str], ...] = (
     ("Cuenta Naranja", "savings"),
     ("Plan de Pensiones", "pension"),
@@ -1057,9 +1058,10 @@ def ing_monthly_marker(month: str) -> str:
 
 
 def _ing_checklist() -> str:
-    return "\n".join(
-        f"☐ {name}: python3 tools/convert-bank-extracts.py ing-pdf <pdf> --kind {kind}"
-        for name, kind in ING_MANUAL_ACCOUNTS
+    accounts = "\n".join(f"☐ {name}" for name, _ in ING_MANUAL_ACCOUNTS)
+    return (
+        f"{accounts}\nDescarga el PDF de cada cuenta en ING y envíaselo a Alfred por Telegram "
+        "con #extracto en el pie: Folio lo convierte, lo valida y lo importa."
     )
 
 
@@ -1131,9 +1133,9 @@ def evaluate_ing_monthly_extracts(
             "🏦 <b>Extractos mensuales de ING</b>\n"
             "Toca cargar en Folio las cuentas de ING que no van por PSD2:\n"
             f"{lines}\n"
-            "Descarga los PDF de ING, guárdalos en <code>Extractos/</code> y conviértelos con "
-            "<code>python3 tools/convert-bank-extracts.py ing-pdf &lt;pdf&gt; --kind "
-            "savings|pension|loan</code> antes de importarlos en Folio."
+            "Descarga el PDF de cada una en ING y envíamelo aquí con <code>#extracto</code> en "
+            "el pie: lo guardo en <code>Extractos/</code> y Folio lo convierte, lo valida y lo "
+            "importa. Te digo al momento qué ha hecho con cada fichero."
         )
         alerts.append(WatchAlert(text=text, on_sent=_ing_notified_commit(month)))
 
@@ -1202,7 +1204,125 @@ async def _check_ing_monthly_extracts(
 
 
 # ----------------------------------------------------------------------
-# Registro declarativo de los nueve vigilantes
+# 10. GitHub: CI fallido y pull requests nuevos (ADR-036)
+# ----------------------------------------------------------------------
+
+
+def _github_token(settings: Any) -> str:
+    secret = getattr(settings, "github_token", None)
+    return secret.get_secret_value().strip() if secret else ""
+
+
+def github_watch_enabled(settings: Any) -> bool:
+    return bool(_github_token(settings)) and settings.github_watch_interval_minutes > 0
+
+
+async def _check_github(ctx: WatchContext, state: Mapping[str, str], now: datetime) -> WatchOutcome:
+    token = _github_token(ctx.settings)
+    if not token:
+        return WatchOutcome()
+    auth_failed = state.get(github_watch.AUTH_FAILED_KEY) == "1"
+    try:
+        async with github_watch.build_client(token) as client:
+            repos = github_watch.parse_repo_list(ctx.settings.github_watch_repos)
+            if not repos:
+                repos = await github_watch.list_active_repos(client, now)
+            fetched = await github_watch.fetch_snapshots(client, repos)
+    except github_watch.GitHubAuthError:
+        logger.warning("Vigilante de GitHub: el token no es válido o ha caducado.")
+        if auth_failed:
+            return WatchOutcome()
+        return WatchOutcome(
+            alerts=(
+                WatchAlert(
+                    text=(
+                        "🐙 <b>GitHub</b>\n⚠️ El token de GitHub no es válido o ha caducado. "
+                        "Crea otro y ponlo en <code>GITHUB_TOKEN</code> del <code>.env</code>; "
+                        "hasta entonces no reviso el CI ni los pull requests."
+                    ),
+                    state_updates={github_watch.AUTH_FAILED_KEY: "1"},
+                ),
+            )
+        )
+    except Exception as err:
+        logger.warning("Vigilante de GitHub: no se pudo consultar (%s).", type(err).__name__)
+        return WatchOutcome()
+
+    if fetched.failures:
+        logger.info("Vigilante de GitHub: %d repos sin leer en esta revisión.", fetched.failures)
+    # Todos los repos responden 403/404 varias revisiones seguidas: al token le faltan permisos
+    denied_raw = state.get(github_watch.DENIED_KEY, "")
+    if repos and not fetched.snapshots and fetched.denied == len(repos):
+        if denied_raw == github_watch.DENIED_ALERTED:
+            return WatchOutcome()
+        streak = load_int(denied_raw) + 1
+        if streak < github_watch.DENIED_STREAK:
+            return WatchOutcome(state_updates={github_watch.DENIED_KEY: str(streak)})
+        logger.warning("Vigilante de GitHub: el token no puede leer ningún repo.")
+        return WatchOutcome(
+            alerts=(
+                WatchAlert(
+                    text=(
+                        "🐙 <b>GitHub</b>\n⚠️ El token no puede leer ninguno de los repos "
+                        "vigilados. Comprueba que tiene acceso a ellos y los permisos "
+                        "<b>Actions</b> y <b>Pull requests</b> en lectura."
+                    ),
+                    state_updates={github_watch.DENIED_KEY: github_watch.DENIED_ALERTED},
+                ),
+            )
+        )
+    report = github_watch.evaluate_github(
+        load_json_dict(state.get(github_watch.STATE_KEY)), fetched.snapshots, now
+    )
+    new_state = {github_watch.STATE_KEY: dump_json(report.state, sort_keys=True)}
+    if auth_failed:
+        new_state[github_watch.AUTH_FAILED_KEY] = ""
+    if denied_raw and fetched.snapshots:
+        new_state[github_watch.DENIED_KEY] = ""
+    if not report.text:
+        return WatchOutcome(state_updates=new_state)
+    return WatchOutcome(
+        state_updates={k: v for k, v in new_state.items() if k != github_watch.STATE_KEY},
+        alerts=(
+            WatchAlert(
+                text=report.text,
+                record_text=report.record_text,
+                state_updates={github_watch.STATE_KEY: new_state[github_watch.STATE_KEY]},
+            ),
+        ),
+    )
+
+
+# ----------------------------------------------------------------------
+# 11. Latido externo (ADR-036)
+# ----------------------------------------------------------------------
+
+
+def _deadman_url(settings: Any) -> str:
+    secret = getattr(settings, "deadman_ping_url", None)
+    return secret.get_secret_value().strip() if secret else ""
+
+
+def deadman_enabled(settings: Any) -> bool:
+    url = _deadman_url(settings)
+    if settings.deadman_ping_interval_minutes <= 0 or not url:
+        return False
+    if deadman.validate_ping_url(url) is None:
+        logger.warning("Latido externo: DEADMAN_PING_URL no es una URL https válida; desactivado.")
+        return False
+    return True
+
+
+async def _check_deadman(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    del state, now
+    await deadman.send_ping(_deadman_url(ctx.settings))
+    return WatchOutcome()
+
+
+# ----------------------------------------------------------------------
+# Registro declarativo de los once vigilantes
 # ----------------------------------------------------------------------
 
 HEARTBEAT_WATCHER = Watcher(
@@ -1338,6 +1458,36 @@ ING_MANUAL_EXTRACTS_WATCHER = Watcher(
     respects_quiet_hours=True,
 )
 
+GITHUB_WATCHER = Watcher(
+    id="github_watch",
+    name="GitHub",
+    state_keys=(github_watch.STATE_KEY, github_watch.AUTH_FAILED_KEY, github_watch.DENIED_KEY),
+    trigger=lambda s, tz: (
+        IntervalTrigger(minutes=s.github_watch_interval_minutes, timezone=tz)
+        if github_watch_enabled(s)
+        else None
+    ),
+    check=_check_github,
+    run_while_sleeping=True,
+    respects_quiet_hours=True,
+)
+
+DEADMAN_WATCHER = Watcher(
+    id="deadman_ping",
+    name="Latido externo",
+    state_keys=(),
+    trigger=lambda s, tz: (
+        IntervalTrigger(minutes=s.deadman_ping_interval_minutes, timezone=tz)
+        if deadman_enabled(s)
+        else None
+    ),
+    check=_check_deadman,
+    # Es la señal de que el proceso vive: sale también de noche, hibernando y sin usuario
+    requires_user=False,
+    run_while_sleeping=True,
+    respects_quiet_hours=False,
+)
+
 WATCHERS: Tuple[Watcher, ...] = (
     HEARTBEAT_WATCHER,
     TERMO_WATCHER,
@@ -1348,4 +1498,6 @@ WATCHERS: Tuple[Watcher, ...] = (
     SM1_ODDS_WATCHER,
     FOLIO_CONSENTS_WATCHER,
     ING_MANUAL_EXTRACTS_WATCHER,
+    GITHUB_WATCHER,
+    DEADMAN_WATCHER,
 )

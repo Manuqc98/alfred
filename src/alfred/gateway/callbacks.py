@@ -12,6 +12,7 @@ from telegram.error import BadRequest, Conflict, NetworkError
 from telegram.ext import ContextTypes
 
 from alfred.finance.update import format_sync_summary, update_wealth
+from alfred.gateway.archive import handle_archive_callback
 from alfred.gateway.commands import (
     SHUTDOWN_REQUESTED,
     _apply_termo_mode,
@@ -47,6 +48,7 @@ from alfred.mcp.client import OBSIDIAN_SERVER
 from alfred.memory.longterm import MEMORY_FILES
 from alfred.security.actions import describe_supervised_action
 from alfred.system.obsidian import start_obsidian
+from alfred.vault.archive import ARCHIVE_CALLBACK_PREFIX
 
 logger = logging.getLogger("alfred.gateway.handlers.callbacks")
 
@@ -438,6 +440,10 @@ async def callback_query_handler(
         return
     if data.startswith(FIN_REAUTH_PREFIX):
         await _handle_finance_reauth(query, context, data)
+        return
+
+    if data.startswith(ARCHIVE_CALLBACK_PREFIX):
+        await handle_archive_callback(query, context, data)
         return
 
     # 3a. Rehacer la semana de gimnasio

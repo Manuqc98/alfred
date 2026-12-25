@@ -138,9 +138,10 @@ graph TD
 - Ver [`SECURITY.md`](SECURITY.md).
 
 ### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
-- `ProactivityEngine` (`engine.py`, sobre APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y recorre la tabla declarativa `WATCHERS` para programar los nueve vigilantes. Centraliza en `_deliver` y `run_watcher` el prólogo, la carga segura de `kv_state`, el envío a Telegram y la regla «guardar estado y registrar en historial solo tras entregar» (ADR-027).
+- `ProactivityEngine` (`engine.py`, sobre APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y recorre la tabla declarativa `WATCHERS` para programar los once vigilantes. Centraliza en `_deliver` y `run_watcher` el prólogo, la carga segura de `kv_state`, el envío a Telegram y la regla «guardar estado y registrar en historial solo tras entregar» (ADR-027).
 - `watch.py`: contrato común de vigilantes (`Watcher`, `WatchContext`, `WatchOutcome`, `WatchAlert`) y deserialización tolerante a corrupción en `kv_state`.
-- `watchers.py`: evaluadores puros (`evaluate_*` / `build_sm1_outcome`) y los nueve adaptadores (`heartbeat`, `termo_watch`, `termo_showers`, `tradeando_watch`, `due_dates`, `pc_watch`, `sm1_odds_watch`, `folio_consents`, `ing_manual_extracts`).
+- `watchers.py`: evaluadores puros (`evaluate_*` / `build_sm1_outcome`) y los once adaptadores (`heartbeat`, `termo_watch`, `termo_showers`, `tradeando_watch`, `due_dates`, `pc_watch`, `sm1_odds_watch`, `folio_consents`, `ing_manual_extracts`, `github_watch`, `deadman_ping`).
+- `github_watch.py`: lectura de la API de GitHub y evaluación pura de CI y pull requests (ADR-036).
 - `briefing_data.py`: previsión de Open-Meteo y construcción determinista de los bloques factuales del Morning Briefing y la Revisión Semanal, más parseo/validación de correos y JSON (ADR-024).
 - `heartbeat.py`: deduplicación de correos por identificador en `kv_state` (`heartbeat_seen_email_ids`) y evaluación pura de alertas JSON del heartbeat (ADR-024).
 - `hevy_week.py`: carpetas/rutinas «Semana …», consultas SQL, y renderizado determinista de entrenos realizados y nuevos récords de 1RM (ADR-024).

@@ -543,3 +543,27 @@ async def test_background_task_forwards_response_mime_type_and_collects_results(
     assert reply == '{"notificar": []}'
     assert provider.calls[0]["tools"] is None
     assert provider.calls[0]["options"].response_mime_type == "application/json"
+
+
+async def test_background_task_sends_attachments_only_with_the_isolated_prompt(settings):
+    """ADR-035: una foto o un PDF viajan como adjunto del único mensaje, sin perfil ni tools."""
+    from alfred.llm.types import Attachment
+
+    provider = ScriptedProvider([LLMResponse(content='{"categoria": "factura"}')])
+    orchestrator = AgentOrchestrator(settings, provider)
+
+    reply = await orchestrator.run_background_task(
+        "Extrae los datos",
+        include_tools=frozenset(),
+        response_mime_type="application/json",
+        system_prompt="Sistema mínimo",
+        attachments=[Attachment(mime_type="image/jpeg", data=b"\xff\xd8")],
+    )
+
+    assert reply == '{"categoria": "factura"}'
+    call = provider.calls[0]
+    assert call["tools"] is None and len(call["messages"]) == 2
+    assert call["messages"][0].content == "Sistema mínimo"
+    user = call["messages"][1]
+    assert "Extrae los datos" in user.content
+    assert [(a.mime_type, a.data) for a in user.attachments] == [("image/jpeg", b"\xff\xd8")]

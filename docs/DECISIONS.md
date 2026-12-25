@@ -675,3 +675,63 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
 - **Consecuencias**:
   - Hay que reautorizar Google una vez y habilitar la Drive API. Hasta entonces, las dos herramientas responden cómo hacerlo; el resto de Google no cambia.
   - Los adjuntos enviados por Telegram permanecen hasta 24 h (o hasta el siguiente adjunto o arranque) en `DRIVE_OUTBOX_DIR`.
+
+---
+
+## ADR-035: Receta «Documento → Drive» con `#archivar` y Vencimiento Opcional
+
+- **Estado**: Aceptado (2026-12-25, a petición del usuario).
+- **Contexto**:
+  - Guardar una factura en Drive obligaba a pedírselo al modelo, que elegía el nombre y la subcarpeta a partir de un documento que no es de fiar.
+  - Las facturas y los seguros llevan una fecha límite que el usuario apuntaba a mano en `VENCIMIENTOS.md`.
+- **Decisión**:
+  1. **Disparador explícito**: `#archivar` (o `#factura`) en el pie de una foto o de un fichero PDF, imagen, Office, texto o CSV. `#extracto` tiene prioridad. Sin etiqueta, todo sigue como antes.
+  2. **El LLM solo extrae datos**: una llamada sin herramientas, con `application/json` y un system prompt propio y mínimo (`ARCHIVE_SYSTEM_PROMPT`, sin perfil, memoria ni historial). El texto va enmascarado y como contenido no confiable; una foto o un PDF sin texto van como adjunto (hasta 8 MB).
+  3. **El código decide el destino** (`vault/archive.py`):
+     - Subcarpeta: una lista cerrada de categorías (`CATEGORIES`). Una categoría desconocida va a «Otros».
+     - Nombre: `AAAA-MM-DD Emisor - Concepto.ext`, solo con letras, números, espacios, puntos y guiones. Una fecha de emisión imposible se cambia por la de hoy.
+     - Vencimiento: solo entre hoy y tres años. El título lo compone el código con una etiqueta fija y el emisor (60 caracteres como mucho), porque vuelve al historial en cada aviso.
+     - Si la conversión a texto falla, el fichero no se envía al LLM: sin texto no se puede enmascarar.
+     - Si el LLM falla o responde mal, se propone el nombre original saneado en «Otros».
+  4. **Nada sale sin botón**: Alfred muestra el nombre, la carpeta, el importe y el vencimiento, y no sube nada hasta que el usuario pulsa «☁️ Subir». La propuesta vive 10 minutos en memoria, es de un solo uso y solo la acepta su usuario. La subida es la misma `drive_upload` de ADR-034.
+  5. **Vencimiento, con su propio botón**: «☁️ Subir y apuntar el vencimiento» añade una línea a `VENCIMIENTOS.md` con `LongTermMemory.add_due_date`, que solo añade al final una línea `- AAAA-MM-DD | título` en texto plano y nunca escribe a través de un enlace simbólico. Solo se apunta si la subida termina bien.
+  6. **Historial**: solo queda la carpeta y, si se apuntó, la fecha del vencimiento. Ni el nombre ni el importe, que salen del documento.
+- **Alternativas descartadas**:
+  - Que el modelo de la conversación llame a `drive_upload` y `vault_append`: varios botones por documento y el modelo eligiendo nombre y carpeta desde un texto no confiable.
+  - Archivar cualquier adjunto sin etiqueta: subiría propuestas que nadie pidió.
+  - Subcarpetas libres elegidas por el LLM: una inyección en la factura decidiría dónde acaba el fichero.
+- **Consecuencias**:
+  - Nueva excepción al invariante 6: `LongTermMemory.add_due_date`, solo tras el botón.
+  - Las fotos llegan a Gemini sin enmascarar, como cualquier otra foto.
+  - `run_background_task` y `run_research` admiten `attachments`.
+
+---
+
+## ADR-036: Vigilante de GitHub y Latido Externo
+
+- **Estado**: Aceptado (2026-12-25, a petición del usuario).
+- **Contexto**:
+  - El CI de los repos del usuario y sus pull requests se miraban a mano.
+  - Alfred no puede avisar de su propia caída ni de que el portátil se ha apagado (`LIMITATIONS.md`).
+- **Decisión**:
+  1. **GitHub** (`proactivity/github_watch.py`, vigilante `github_watch`, sin LLM y de solo lectura):
+     - Token en `GITHUB_TOKEN`; sin token no se activa. Se recomienda uno «fine-grained» con Actions, Metadata y Pull requests en lectura.
+     - Host fijo `api.github.com`, sin redirecciones ni proxies del entorno. Los nombres de repo se validan antes de entrar en la URL.
+     - Avisa una vez de cada ejecución fallida (la última de cada workflow y rama), otra cuando vuelve a pasar, y de cada pull request nuevo. La primera vez que ve un repo solo avisa de los fallos de las últimas 24 horas.
+     - Solo cuentan las ejecuciones del propio repo: las de un pull request desde un fork se descartan, porque su rama puede llamarse `main`.
+     - Un aviso lleva 12 líneas como mucho, los fallos primero. Lo que no cabe no se da por visto y sale en el siguiente.
+     - Títulos, ramas y nombres de workflow los escribe un tercero: en Telegram van escapados y recortados, y en el historial solo se guardan recuentos y nombres de repos (`WatchAlert.record_text`).
+     - Un token rechazado (401) se avisa una sola vez. Si ningún repo se deja leer (403 o 404) en tres revisiones seguidas, también: al token le faltan permisos.
+  2. **Latido externo** (`system/deadman.py`, vigilante `deadman_ping`):
+     - Un GET vacío a `DEADMAN_PING_URL` cada `DEADMAN_PING_INTERVAL_MINUTES`. Es el servicio externo (Healthchecks.io o compatible) quien avisa si dejan de llegar.
+     - Solo `https://`, con un dominio que termine en un dominio de primer nivel alfabético, sin usuario, parámetros, fragmento ni puerto distinto de 443, y sin seguir redirecciones. No se resuelve el DNS.
+     - Una URL que no cumple desactiva el latido y deja un aviso en el log al arrancar.
+     - La URL es el secreto: va en `SecretStr` y nunca al log.
+     - Sale también de noche, hibernando y sin usuario, porque indica que el proceso vive.
+- **Alternativas descartadas**:
+  - Usar la sesión del CLI `gh`: daría a Alfred un token con todos los permisos del usuario.
+  - Webhooks de GitHub: exigirían abrir un puerto a internet.
+  - Un segundo proceso local que vigile a Alfred: caería con el portátil.
+- **Consecuencias**:
+  - Dos destinos de red nuevos: `api.github.com` y el dominio del latido. El latido revela al servicio la IP pública y los horarios de uso del portátil.
+  - Si el portátil se apaga a diario, la comprobación del servicio debe tener ese horario o un margen amplio, o avisará cada noche.

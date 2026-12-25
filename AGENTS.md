@@ -102,6 +102,7 @@ src/alfred/
 │   ├── turn.py          # Turno conversacional (_run_agent_turn), citas, progreso y entrega/aprobación
 │   ├── commands.py      # Comandos de barra (/start, /status, /briefing, /pensar, /termo, /clear…)
 │   ├── media.py         # Texto libre, +captura, enlaces, voz, fotos, documentos y #extracto
+│   ├── archive.py       # #archivar: propuesta con botones, subida confirmada a Drive y vencimiento (ADR-035)
 │   ├── callbacks.py     # Botones inline (Permission Gate, termo, recordatorios, memoria) y error_handler
 │   ├── termo.py         # Control directo del termo (/termo) sin LLM y teclados inline (ADR-025)
 │   └── formatting.py    # split_long_message → markdown_to_telegram_html → send_safe_reply
@@ -130,13 +131,14 @@ src/alfred/
 ├── proactivity/
 │   ├── engine.py        # ProactivityEngine: SYSTEM_JOBS, recordatorios, ejecutor único de vigilantes y entrega segura
 │   ├── watch.py         # Contrato común de vigilantes (Watcher, WatchOutcome, WatchAlert, WatchContext) y helpers de estado
-│   ├── watchers.py      # Lógica pura (`evaluate_*`) y adaptadores de los nueve vigilantes registrados en el motor
+│   ├── watchers.py      # Lógica pura (`evaluate_*`) y adaptadores de los once vigilantes registrados en el motor
 │   ├── briefing_data.py # Bloques factuales del briefing y revisión semanal (Open-Meteo, agenda, tareas, Tradeando, JSON)
 │   ├── heartbeat.py     # Deduplicación determinista por ID de correo y evaluación pura del heartbeat (ADR-024)
 │   ├── termo_showers.py # Duchas del termo que sobran tras un entreno del calendario (ADR-020)
 │   ├── due_dates.py     # VENCIMIENTOS.md: formato de línea y umbral de aviso de cada fecha
 │   ├── hevy_week.py     # Revisión del viernes: carpetas «Semana …», SQL, sesiones/récords en código y resumen del plan
 │   ├── sm1_odds.py      # Cuotas de la SM1: calendario de la RFEVB, cuotas de OddsPapi, aviso e instantáneas (ADR-021/032)
+│   ├── github_watch.py  # GitHub: CI fallido, CI recuperado y pull requests nuevos, sin LLM (ADR-036)
 │   ├── sm1_pass.py      # Pase del sábado: ejecuta el bot de apuestas, valida su JSON v1 y lo formatea (ADR-032)
 │   └── prompts.py       # Prompts autocontenidos de las tareas proactivas
 ├── security/
@@ -147,6 +149,7 @@ src/alfred/
 ├── vault/capture.py     # VaultWriter (append-only, .md) y ExtractStore (extractos #extracto)
 ├── vault/documents.py   # Receta «documento → vault» (#resumen, ADR-031): DocumentLibrary, rutas y validación
 ├── vault/drive_outbox.py # DriveOutbox: copia de 24 h de los adjuntos para `drive_upload` (ADR-034)
+├── vault/archive.py     # Receta «documento → Drive» (#archivar, ADR-035): validación, nombre, carpeta y propuestas pendientes
 ├── vault/context.py     # VaultMapCache (mapa compacto para prompt) y prefetch efímero por turno (ADR-033)
 ├── vault/index.py       # HybridVaultIndex: índice local FTS5 + embeddings redactados con RRF (ADR-033)
 ├── finance/             # Sin LLM: informe de cartera, patrimonio y gastos del mes leídos de Folio (solo lectura)
@@ -154,7 +157,8 @@ src/alfred/
 ├── gym/                 # Planificador de gimnasio (ADR-022): plan (esquema y validate_plan), data, prompts y planner
 ├── voice/transcriber.py # Whisper local (CUDA → CPU) o Gemini
 ├── system/obsidian.py   # Lanzar Obsidian (Flatpak, DISPLAY=:0)
-└── system/pc_watch.py   # Vigilante del PC: systemd, ficheros que deben renovarse, discos y batería
+├── system/pc_watch.py   # Vigilante del PC: systemd, ficheros que deben renovarse, discos y batería
+└── system/deadman.py    # Latido externo: GET vacío a una URL https secreta (ADR-036)
 
 config/
 ├── permissions.yaml     # Nivel de permiso de CADA herramienta (MCP e internas)
@@ -186,6 +190,8 @@ alfred.db                # Base de datos en uso (gitignored)
 2. El handler decide el tipo de entrada:
    - Captura directa (`+texto`, `/nota`) → `VaultWriter`, sin pasar por el LLM.
    - Documento PDF o Word con `#resumen` (o un hashtag de `config/document_routes.yaml`) en el pie → receta «documento → vault» (ADR-031): el código guarda el original en `99_Attachments/`, lo convierte con markitdown, pide al LLM sin herramientas y con un system prompt mínimo (sin perfil ni memoria) un JSON (título, resumen, pepitas, ideas, etiquetas), lo valida y lo deja en texto plano (sin enlaces, imágenes ni URLs con esquema) y crea una nota nueva con el frontmatter del vault; responde con las pepitas y las rutas, sin vista previa de enlaces, y en el historial solo guarda las rutas. `#extracto` tiene prioridad.
+   - Foto o documento con `#archivar` (o `#factura`) en el pie → receta «documento → Drive» (ADR-035): el LLM, sin herramientas ni perfil, extrae en JSON categoría, emisor, concepto, fecha, importe y vencimiento; el código valida, compone el nombre (`AAAA-MM-DD Emisor - Concepto.ext`), elige la subcarpeta de una lista cerrada y muestra una propuesta con botones. Solo al pulsar se llama a `drive_upload` y, si se pide, se añade la línea a `VENCIMIENTOS.md`. En el historial queda solo la carpeta. Si la conversión a texto falla, el fichero no se envía al LLM.
+   - Documento con `#extracto` → se guarda en `FINANCE_EXTRACTS_DIR` y se pide a Folio que lo importe (`finance/folio_api.py`); Folio convierte, valida e inserta, y Alfred muestra su veredicto (`format_import_result`).
    - Control directo del termo (`/termo [estado|auto|boost [min|Xh]|off <hoy|Xh|Xd|ISO>]`, ADR-025) → `gateway/termo.py` + `MCPManager`, sin pasar por el LLM (0 tokens), con botones inline y confirmación explícita de 1 toque + `hasta` obligatorio para `off`.
    - Cualquier otra cosa → `_run_agent_turn`: si el usuario respondió a un mensaje en Telegram (`reply_to_message` / `quote`), recupera su texto, cita parcial y/o foto (`_extract_reply_context`, también en `/pensar`), reacciona 👀, mantiene "escribiendo…" y muestra el progreso editable.
 3. `AgentOrchestrator.process_user_message`:
@@ -235,7 +241,7 @@ alfred.db                # Base de datos en uso (gitignored)
 - El texto final ensamblado (nunca JSON crudo) se guarda en la sesión principal con `record_proactive_message`, para que el usuario pueda responder con contexto.
 - Los recordatorios literales (`message`) se envían **sin LLM**, con los botones `rem_done` / `rem_snooze`.
 - El informe de IBKR de los viernes (`ibkr_weekly`) tampoco usa LLM: lee de Folio en solo lectura `ledger_positions` y `ledger_net_worth` y formatea la cartera en código (`finance/ibkr_report.py`). Alfred no sincroniza ni importa datos financieros: Folio es la única fuente (ADR-029) y las herramientas financieras legadas se retiraron de `segundo-cerebro` y de `config/permissions.yaml` (ADR-030).
-- Los nueve vigilantes periódicos (`WATCHERS`, ejecutados por `ProactivityEngine.run_watcher`, ADR-027):
+- Los once vigilantes periódicos (`WATCHERS`, ejecutados por `ProactivityEngine.run_watcher`, ADR-027):
   - **Termo** (`termo_watch`, cada 15 min, sin LLM): reenvía alertas nuevas de `termo_estado`, marcando «✅ Ya resuelto» las incidencias ya cerradas, avisa si el modo `off` bloquea la próxima ducha y avisa una vez si el demonio no responde.
   - **Tradeando** (`tradeando_watch`, cada 5 min, sin LLM): en horario de sesión, avisa una vez si `tradeando_status` marca `health.alert` dos revisiones seguidas, y otra vez cuando se recupera.
   - **Vencimientos** (`due_dates`, cada hora, sin LLM): lee `VENCIMIENTOS.md` del vault y avisa con antelación, con el botón `due_done`.
@@ -244,6 +250,8 @@ alfred.db                # Base de datos en uso (gitignored)
   - **Duchas tras un entreno** (`termo_showers`, 07:45 y 11:45, sin LLM): si hoy hay un evento con hora cuyo título lleve una palabra de `TERMO_SKIP_SHOWER_KEYWORDS`, omite en el termo con `termo_ducha` todas las duchas del día menos la de la mañana, una vez al día (ADR-020).
   - **Consentimientos de Folio** (`folio_consents`, 09:30, sin LLM): con `ledger_consents` (reconecta Folio si hace falta) apunta en Google Calendar un evento de día completo para renovar cada consentimiento `active` con caducidad, `FOLIO_CONSENT_LEAD_DAYS` (7) días antes, idempotente por su marcador y sin borrar nunca; avisa por Telegram al entrar en ese plazo y, solo por Telegram y una vez, si pasa a `needs_reauth`/`expired` (ADR-028).
   - **Extractos mensuales de ING** (`ing_manual_extracts`, cada día a las `FOLIO_ING_MONTHLY_REMINDER_HOUR` (18:00), sin LLM): deja agendado en Google Calendar un evento de 30 minutos el próximo primer domingo de mes a esa hora (idempotente por el marcador `folio-ing-monthly:YYYY-MM` en línea completa, adopta el existente y nunca borra) y, el primer domingo de cada mes, avisa una vez por Telegram con el checklist de las 3 cuentas de ING fuera de PSD2 (Cuenta Naranja, Plan de Pensiones y Préstamo Personal) y el comando `tools/convert-bank-extracts.py` de Folio (ADR-029).
+  - **GitHub** (`github_watch`, cada 30 min, sin LLM, ADR-036): con `GITHUB_TOKEN` lee de `api.github.com` la última ejecución de cada workflow y rama y los pull requests abiertos de los repos del usuario; avisa una vez de cada CI fallido, de su recuperación y de cada pull request nuevo. Los títulos y ramas, que escribe un tercero, van escapados a Telegram y no entran en el historial (`record_text`).
+  - **Latido externo** (`deadman_ping`, cada 5 min, ADR-036): GET vacío a `DEADMAN_PING_URL` (solo https, dominio público, sin redirecciones). No avisa ni guarda estado, y sale también de noche, hibernando y sin usuario.
 - El precio de la luz y el horario del termo no van en el briefing: solo se dan si el usuario los pide.
 
 ---
@@ -312,6 +320,7 @@ alfred.db                # Base de datos en uso (gitignored)
      - `ExtractStore`. Guarda PDF, CSV o Excel enviados con `#extracto` solo en `FINANCE_EXTRACTS_DIR` y nunca sobrescribe.
      - `VaultWriter.append_plan_note` (ADR-022): el planificador de gimnasio añade, sin sobrescribir, a la nota `Planificacion_Semana_AAAA-MM-DD_a_AAAA-MM-DD.md` de `GYM_PLAN_DIR`. Ninguna otra nota de esa carpeta.
      - `DocumentLibrary` (ADR-031): solo con `#resumen` o un hashtag de `config/document_routes.yaml` en el pie de un PDF o Word. Crea el original en `99_Attachments/` (nunca sobrescribe) y una nota **nueva** en el inbox o en la carpeta de la ruta, y añade una línea a la `index_note` de la ruta si la tiene. Las carpetas salen del código o del YAML, nunca del LLM, y nunca `ALFRED_VAULT_DIR`.
+     - `LongTermMemory.add_due_date` (ADR-035): solo tras pulsar «Subir y apuntar el vencimiento» en una propuesta de `#archivar`. Añade al final de `VENCIMIENTOS.md` una línea `- AAAA-MM-DD | título` en texto plano compuesta por el código, nunca a través de un enlace simbólico.
    - Borrar notas está en `deny`.
 7. **Pares tool-call/tool-result**:
    - Cada `ToolCall` guardado en SQLite tiene su `ToolResult` en el mensaje siguiente.
@@ -333,6 +342,10 @@ alfred.db                # Base de datos en uso (gitignored)
    - Nunca apuesta, deposita, inicia sesión en una casa ni maneja sus credenciales.
    - El bot se ejecuta sin shell, con un entorno mínimo (nada del `.env` de Alfred) y un límite de tiempo. Su salida se valida (contrato v1) y nunca va al log.
    - No se lee ninguna web que obligue a saltarse protecciones anti-bot, CAPTCHAs o límites, y no se usan servicios de pago sin permiso del usuario.
+13. **GitHub y latido externo** (ADR-036):
+   - GitHub es de solo lectura, contra `api.github.com` y sin redirecciones. El token nunca va al log ni a un mensaje.
+   - Lo que escribe un tercero (títulos, ramas, autores) no entra en el historial de la conversación.
+   - La URL del latido es un secreto: nunca va al log. Solo `https://` a un dominio público, con GET vacío.
    - La clave de OddsPapi va en la URL: `httpx` se queda en `WARNING` (`main.py`) y los errores solo registran su tipo.
 
 ---

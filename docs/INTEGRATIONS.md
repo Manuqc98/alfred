@@ -193,6 +193,8 @@ Implementado en `segundo-cerebro` (`drive_client.py`) con el mismo token OAuth y
 - `drive_upload(source, folder="", allow_duplicate=False)`: 🟡 Sube un fichero (máx. 20 MB) a la carpeta «Alfred» de Drive o a una subcarpeta suya, que crea si falta. `source` es una ruta relativa del vault o la referencia `adjunto:…` de un fichero o foto enviado por Telegram, que se conserva 24 h en `DRIVE_OUTBOX_DIR`. Si ya hay uno con ese nombre no sube nada y Alfred pregunta.
 - Sin borrar, mover, compartir, sobrescribir ni descargar. Activación: habilitar la Google Drive API en el proyecto de Google Cloud y reautorizar con `setup_gcal_oauth.py`, marcando todos los permisos.
 
+- **Receta `#archivar`** (ADR-035): una foto o un documento con `#archivar` en el pie se propone para Drive con el nombre `AAAA-MM-DD Emisor - Concepto.ext` y una subcarpeta de la lista cerrada (Facturas, Recibos, Contratos, Seguros, Impuestos, Nominas, Garantias, Salud, Vehiculo, Otros). El LLM, sin herramientas, solo extrae los datos; el código llama a `drive_upload` tras el botón y, si se pide, apunta el vencimiento en `VENCIMIENTOS.md`.
+
 ### 4.4. Finanzas e Inversiones
 Desde ADR-029, **Folio es la única fuente financiera** de Alfred (§4.4b): Folio extrae y sincroniza; Alfred solo lee sus vistas. Las herramientas financieras legadas de `segundo-cerebro` (extracción, sincronización y login de brokers y bancos) **se eliminaron** de su servidor y de `config/permissions.yaml` (ADR-030); sus módulos y credenciales quedan archivados fuera de uso en `~/.gemini/config/backups/`.
 - **Llamadas automáticas, sin LLM** (solo lectura de Folio):
@@ -210,6 +212,7 @@ Seis lecturas agregadas, todas 🟢 `auto` y de solo lectura (Folio las sirve co
 - Folio no expone ninguna herramienta de movimientos uno a uno: solo estas seis lecturas agregadas están en `permissions.yaml` (ADR-030).
 - **Regla de fuentes** (prompt, `/pensar`, ADR-029): toda consulta financiera (patrimonio neto consolidado y por proveedor, posiciones, saldos, gastos y consentimientos) sale **solo** de las `ledger_*`.
 - **Extractos de ING fuera de PSD2** (Cuenta Naranja, Plan de Pensiones y Préstamo Personal): Folio no puede sincronizarlos; el vigilante `ing_manual_extracts` recuerda cargarlos el primer domingo de cada mes (`PROACTIVITY_ENGINE.md` §16).
+- **Extractos por Telegram, con Folio como único escritor** (`#extracto`, `finance/folio_api.py`): Alfred guarda el fichero en `FINANCE_EXTRACTS_DIR` y pide a la API local de Folio (`POST /api/v1/imports`, solo loopback, con el token de `FOLIO_TOKEN_PATH`) que lo importe, pasándole solo el nombre. Folio lo convierte (PDF de ING, XLS), lo valida y lo inserta. Alfred muestra su veredicto con `format_import_result`: líneas nuevas, repetidas e ignoradas, hasta tres avisos de Folio, o el motivo del rechazo. Un rechazo nunca se presenta como importado, y el fichero sigue en la carpeta.
 
 ### 4.5. Lectura, Cine y Conversión
 - `books_search(query, limit)` / `books_get_summary()`: 🟢 Consulta de biblioteca personal y listas de lectura.
@@ -346,3 +349,17 @@ Tampoco son herramientas del LLM: `proactivity/sm1_odds.py` los consulta con `ht
 - Nada de lo que devuelven llega al LLM: el código cuenta las cuotas y escribe el aviso.
 - Pase del sábado (ADR-032): con `SM1_PREMATCH_DIR`, cada publicación deja una instantánea JSON (contrato v1) con las cuotas y los equipos; con `SM1_BOT_DIR`, Alfred ejecuta `main.py --pase-sabado` del bot del usuario y muestra su JSON validado. No gasta peticiones de más: usa lo que ya ha consultado el vigilante.
 
+---
+
+## 9. GitHub (CI y pull requests, ADR-036)
+
+`proactivity/github_watch.py`, sin LLM y de solo lectura. No es una herramienta del modelo: solo la usa el vigilante `github_watch`.
+
+- **Activación:** `GITHUB_TOKEN` en `.env`. Mejor un token «fine-grained» con Actions, Metadata y Pull requests en lectura sobre los repos que se quieran vigilar.
+- **Repos:** los de `GITHUB_WATCH_REPOS` (`usuario/repo` separados por comas) o, si está vacío, los propios no archivados ni bifurcados con actividad en los últimos 30 días (máximo 30).
+- **Peticiones:** por repo y revisión, `GET /repos/{repo}/actions/runs` y `GET /repos/{repo}/pulls`. Con 9 repos cada 30 minutos son unas 900 al día, lejos del límite de 5000 por hora.
+- **Avisos:** CI fallido, CI recuperado y pull requests nuevos, con enlace a `github.com`.
+
+## 10. Latido externo (ADR-036)
+
+`system/deadman.py`. Un GET vacío a `DEADMAN_PING_URL` cada `DEADMAN_PING_INTERVAL_MINUTES` (5). Sirve cualquier servicio que avise cuando deja de recibir peticiones (Healthchecks.io, por ejemplo). Alfred no envía ningún dato: el servicio solo ve la IP pública y la hora.

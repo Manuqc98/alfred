@@ -6,11 +6,12 @@ con `POST /api/v1/sync/banks/auth-url`). Nunca registra tokens, códigos OAuth n
 """
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 from urllib.parse import urlparse
 
 import httpx
 
+from alfred.gateway.formatting import escape_html
 from alfred.mcp.client import LOOPBACK_HOSTS, read_token_file
 
 logger = logging.getLogger("alfred.finance.folio_api")
@@ -112,3 +113,74 @@ async def start_bank_auth(
         base_url=base_url,
     )
     return {**body, "http_status": status_code}
+
+
+MAX_SHOWN_WARNINGS = 3
+_DETAIL_LIMIT = 160
+
+
+def _detail(value: Any, limit: int = _DETAIL_LIMIT) -> str:
+    """Texto de Folio (que puede citar el fichero) en una línea, recortado y escapado."""
+    text = "".join(c for c in " ".join(str(value or "").split()) if c.isprintable())
+    return escape_html(text if len(text) <= limit else f"{text[: limit - 1]}…")
+
+
+def _count(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def format_import_result(result: Mapping[str, Any]) -> str:
+    """Veredicto de Folio sobre un extracto, en HTML para Telegram.
+
+    Folio es quien convierte, valida e inserta (ADR-029): aquí solo se cuenta lo que respondió.
+    Un rechazo nunca se presenta como importado, y el fichero sigue guardado en `Extractos/`.
+    """
+    status = str(result.get("status") or "").lower()
+    http_status = _count(result.get("http_status"))
+    if status == "imported" and http_status in (200, 201):
+        imported = _count(result.get("linesImported"))
+        skipped = _count(result.get("linesSkipped"))
+        ignored = _count(result.get("linesIgnored"))
+        source = _detail(result.get("source") or "folio", 40)
+        lines = [
+            f"✅ Folio lo ha importado (<code>{source}</code>): <b>{imported}</b> líneas nuevas"
+            + (f", {skipped} ya existentes" if skipped else "")
+            + (f", {ignored} ignoradas" if ignored else "")
+            + ". Canvas y nota actualizados."
+        ]
+        warnings = result.get("warnings")
+        valid = [
+            w for w in (warnings if isinstance(warnings, list) else []) if isinstance(w, Mapping)
+        ]
+        if valid:
+            lines.append(f"⚠️ Folio avisa de {len(valid)} línea(s) que conviene revisar:")
+            for warning in valid[:MAX_SHOWN_WARNINGS]:
+                line_no = warning.get("lineNo")
+                where = f"línea {line_no}: " if _count(line_no) else ""
+                lines.append(f"• {where}{_detail(warning.get('message'))}")
+            if len(valid) > MAX_SHOWN_WARNINGS:
+                lines.append(f"• … y {len(valid) - MAX_SHOWN_WARNINGS} más.")
+        return "\n".join(lines)
+    if status == "already_imported" and http_status == 200:
+        return "ℹ️ Folio indica que este extracto ya estaba importado: no ha cambiado nada."
+    if status == "ambiguous":
+        raw = result.get("candidates")
+        names = ", ".join(_detail(c, 40) for c in (raw if isinstance(raw, list) else [])[:5])
+        suffix = f" ({names})" if names else ""
+        return (
+            f"⚠️ Folio no lo ha importado: el fichero encaja con varios formatos{suffix}. "
+            "Sigue guardado en Extractos/."
+        )
+    if status in ("unrecognized", "unrecognized_format"):
+        reason = _detail(result.get("error"))
+        return (
+            "⚠️ Folio no lo ha importado: no reconoce el formato del fichero"
+            + (f" ({reason})" if reason else "")
+            + ". Sigue guardado en Extractos/."
+        )
+    if http_status in (401, 403):
+        return "⚠️ Guardado, pero Folio rechazó el token local de Alfred. No se ha importado."
+    reason = _detail(result.get("error")) or (
+        f"HTTP {http_status}" if http_status else "sin respuesta"
+    )
+    return f"⚠️ Guardado, pero Folio no lo ha importado ({reason})."

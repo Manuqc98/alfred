@@ -935,6 +935,7 @@ class ProactivityEngine:
                     alert.text,
                     fmt=alert.fmt,
                     reply_markup=markup,
+                    record_text=alert.record_text,
                     redact_record=alert.redact_record,
                     on_delivered=_commit,
                 )

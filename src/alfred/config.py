@@ -337,6 +337,30 @@ class Settings(BaseSettings):
         ge=0,
         description="Minutos entre revisiones del estado del PC (config/pc_watch.yaml); 0 = desactivado",
     )
+    # GitHub (ADR-036): CI fallido y pull requests nuevos, sin LLM y en solo lectura
+    github_token: Optional[SecretStr] = Field(
+        default=None,
+        description="Token de GitHub de solo lectura; sin token el vigilante no se activa",
+    )
+    github_watch_interval_minutes: int = Field(
+        default=30,
+        ge=0,
+        description="Minutos entre revisiones de GitHub; 0 = desactivado",
+    )
+    github_watch_repos: str = Field(
+        default="",
+        description="Repos «usuario/repo» separados por comas; vacío = los propios con actividad",
+    )
+    # Latido externo (ADR-036): un servicio avisa si Alfred o el portátil dejan de responder
+    deadman_ping_url: Optional[SecretStr] = Field(
+        default=None,
+        description="URL https de latido (Healthchecks.io o compatible); vacía = desactivado",
+    )
+    deadman_ping_interval_minutes: int = Field(
+        default=5,
+        ge=0,
+        description="Minutos entre latidos; 0 = desactivado",
+    )
     # Folio (libro mayor financiero local, ADR-028): MCP por HTTP y vigilante de consentimientos
     folio_token_path: str = Field(
         default="~/.config/folio/token",

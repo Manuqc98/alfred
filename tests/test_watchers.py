@@ -612,6 +612,8 @@ async def test_start_registers_all_enabled_watchers_from_single_table(runner_env
     app, settings = runner_env
     settings.termo_skip_shower_keywords = "gimnasio"
     settings.oddspapi_api_key = SecretStr("clave-prueba")
+    settings.github_token = SecretStr("token-prueba")
+    settings.deadman_ping_url = SecretStr("https://hc.example.com/ping/abc")
     engine = ProactivityEngine(app, settings)
     await engine.start()
 
@@ -1177,7 +1179,8 @@ async def test_ing_monthly_normal_day_books_next_first_sunday_once():
     assert "folio-ing-monthly:2027-01" in lines
     for account in ("Cuenta Naranja", "Plan de Pensiones", "Préstamo Personal"):
         assert account in created["description"]
-    assert "tools/convert-bank-extracts.py ing-pdf" in created["description"]
+    assert "#extracto" in created["description"] and "Folio" in created["description"]
+    assert "convert-bank-extracts" not in created["description"]
     assert _ing_state(state)["events"] == {"2027-01": "ing1"}
 
 
@@ -1194,7 +1197,7 @@ async def test_ing_monthly_first_sunday_alerts_once_and_books_next_month():
     assert "Extractos mensuales de ING" in text
     for account in ("Cuenta Naranja", "Plan de Pensiones", "Préstamo Personal"):
         assert account in text
-    assert "tools/convert-bank-extracts.py" in text and "Extractos/" in text
+    assert "#extracto" in text and "Extractos/" in text and "convert-bank-extracts" not in text
     # Sin entregar, no queda marcado como avisado
     assert "last_notified_month" not in _ing_state({**state, **first.state_updates})
     created = next(args for name, args in mcp.calls if name == "gcal_create_event")
@@ -1274,7 +1277,7 @@ def test_ing_monthly_watcher_registration_and_trigger():
     trigger = ING_MANUAL_EXTRACTS_WATCHER.trigger(settings, TZ)
     fire = trigger.get_next_fire_time(None, datetime(2027, 1, 3, 12, 0, tzinfo=TZ))
     assert (fire.date(), fire.hour, fire.minute) == (date(2027, 1, 3), 18, 0)
-    assert ING_MANUAL_EXTRACTS_WATCHER in WATCHERS and len(WATCHERS) == 9
+    assert ING_MANUAL_EXTRACTS_WATCHER in WATCHERS and len(WATCHERS) == 11
 
 
 def test_ing_monthly_reminder_hour_is_bounded():

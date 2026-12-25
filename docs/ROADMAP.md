@@ -204,6 +204,9 @@ flowchart LR
 - [x] Gastos del mes en la Revisión Semanal del domingo, desde Folio y sin LLM (`ledger_spending`). Bajo demanda se responden con `ledger_spending` en la conversación.
 
 - [x] Google Drive: listar y buscar (`drive_search`) y subir ficheros con confirmación (`drive_upload`) (ADR-034).
+- [x] Archivar facturas y documentos en Drive con `#archivar`: nombre y carpeta automáticos y vencimiento opcional (ADR-035).
+- [x] Vigilante de GitHub (CI fallido, CI recuperado y pull requests nuevos) y latido externo (ADR-036).
+- [x] Extractos por Telegram con el veredicto de Folio, que es quien valida e inserta.
 
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).

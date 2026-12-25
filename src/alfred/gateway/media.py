@@ -14,6 +14,7 @@ from telegram.constants import ChatAction, ParseMode
 from telegram.ext import ContextTypes
 
 from alfred.agent.loop import _truncate_output
+from alfred.gateway.archive import archive_attachment
 from alfred.gateway.commands import _quick_capture
 from alfred.gateway.formatting import escape_html
 from alfred.gateway.turn import (
@@ -25,6 +26,7 @@ from alfred.gateway.turn import (
 )
 from alfred.llm.errors import describe_llm_error
 from alfred.llm.types import Attachment
+from alfred.vault.archive import has_archive_tag
 from alfred.vault.documents import (
     DOCUMENT_SYSTEM_PROMPT,
     SUMMARY_SUFFIXES,
@@ -185,6 +187,15 @@ async def photo_message_handler(
         return
 
     caption = (update.message.caption or "").strip()
+    if has_archive_tag(caption):
+        await archive_attachment(
+            update,
+            context,
+            data=data,
+            file_name=f"foto_{datetime.now():%Y%m%d-%H%M%S}.jpg",
+            is_photo=True,
+        )
+        return
     text = f"[📷 Imagen adjunta] {caption}" if caption else PHOTO_DEFAULT_PROMPT
     text += _keep_for_drive(context, f"foto_{datetime.now():%Y%m%d-%H%M%S-%f}.jpg", data)
     await _run_agent_turn(
@@ -219,6 +230,9 @@ async def document_message_handler(
         return
     if EXTRACT_TAG in (update.message.caption or "").lower():
         await _save_extract(update, context)
+        return
+    if has_archive_tag(update.message.caption or ""):
+        await _archive_document(update, context)
         return
     library = context.bot_data.get("document_library")
     route = library.route_for(update.message.caption or "") if library else None
@@ -275,6 +289,27 @@ async def document_message_handler(
         "</untrusted_external_content>"
     )
     await _run_agent_turn(update, context, text)
+
+
+async def _archive_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Documento con #archivar: propuesta de nombre y carpeta para Drive (ADR-035)."""
+    message = update.message
+    if not message or not message.document:
+        return
+    try:
+        telegram_file = await message.document.get_file()
+        data = bytes(await telegram_file.download_as_bytearray())
+    except Exception as err:
+        logger.error("Error descargando un documento para archivar (%s).", type(err).__name__)
+        await message.reply_text("⚠️ No pude descargar el documento.")
+        return
+    await archive_attachment(
+        update,
+        context,
+        data=data,
+        file_name=message.document.file_name or "documento",
+        is_photo=False,
+    )
 
 
 async def _summarize_document(
@@ -388,7 +423,7 @@ def _folio_token_path(context: ContextTypes.DEFAULT_TYPE) -> str:
 
 async def _save_extract(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Documento con #extracto: guarda en Extractos/ e intenta importarlo al instante en Folio sin LLM."""
-    from alfred.finance.folio_api import import_extract
+    from alfred.finance.folio_api import format_import_result, import_extract
 
     message = update.message
     store = context.bot_data.get("extract_store")
@@ -410,25 +445,9 @@ async def _save_extract(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await message.reply_text(f"⚠️ No pude guardar el extracto: {err}")
         return
 
-    import_note = "Folio lo recogerá automáticamente en el próximo escaneo."
     try:
         res = await import_extract(saved.name, token_path=_folio_token_path(context))
-        status = str(res.get("status") or "").lower()
-        http_status = int(res.get("http_status") or 0)
-        if status == "imported" or http_status == 201:
-            imported = int(res.get("linesImported") or 0)
-            skipped = int(res.get("linesSkipped") or 0)
-            source = escape_html(str(res.get("source") or "folio"))
-            import_note = (
-                f"✅ Importado en Folio (<code>{source}</code>): <b>{imported}</b> líneas nuevas"
-                + (f", {skipped} ya existentes" if skipped else "")
-                + ". Canvas y nota actualizados."
-            )
-        elif status == "already_imported" or http_status == 200:
-            import_note = "ℹ️ Folio indica que este extracto ya estaba importado."
-        else:
-            err_msg = escape_html(str(res.get("error") or f"HTTP {http_status}"))
-            import_note = f"⚠️ Guardado, pero Folio no pudo importarlo ahora ({err_msg})."
+        import_note = format_import_result(res)
     except Exception as err:
         logger.info("Auto-importación en Folio no disponible (%s).", type(err).__name__)
         import_note = (

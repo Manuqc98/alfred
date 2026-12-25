@@ -19,6 +19,8 @@ Alfred no solo responde: te escribe cuando hay algo útil que decir, recuerda lo
 | Cuotas de la SM1 | Despierta cada 5 min; consulta solo en la ventana previa al primer partido de la jornada (§14) | No | Calendario, casas avisadas y última revisión en `kv_state` |
 | Consentimientos de Folio | Cada día a las 09:30 si `FOLIO_CONSENT_LEAD_DAYS` > 0 (§15) | No | Evento y avisos por proveedor en `folio_consent_reminders` (`kv_state`) |
 | Extractos mensuales de ING | Cada día a las `FOLIO_ING_MONTHLY_REMINDER_HOUR` (18:00) si `FOLIO_ING_MONTHLY_REMINDER_ENABLED`; avisa solo el primer domingo del mes (§16) | No | Eventos por mes y último mes avisado en `folio_ing_monthly_reminders` (`kv_state`) |
+| GitHub | Cada `GITHUB_WATCH_INTERVAL_MINUTES` (30) si hay `GITHUB_TOKEN` (§17) | No | Última ejecución por workflow y rama y PR abiertos por repo en `github_watch_state` (`kv_state`) |
+| Latido externo | Cada `DEADMAN_PING_INTERVAL_MINUTES` (5) si `DEADMAN_PING_URL` es válida (§18) | No | Ninguno |
 
 ```mermaid
 sequenceDiagram
@@ -327,16 +329,38 @@ Folio sincroniza ING y Kutxabank por PSD2 (Enable Banking) y Trade Republic con 
 
 ## 16. Extractos mensuales de ING fuera de PSD2 (ADR-029)
 
-Tres cuentas de ING no van por PSD2 y Folio no puede sincronizarlas: **Cuenta Naranja**, **Plan de Pensiones** y **Préstamo Personal**. Hay que descargar sus PDF, convertirlos con `python3 tools/convert-bank-extracts.py ing-pdf <pdf> --kind savings|pension|loan` (en Folio) e importarlos. El vigilante `ing_manual_extracts` (`watchers.py`) lo recuerda **sin LLM**.
+Tres cuentas de ING no van por PSD2 y Folio no puede sincronizarlas: **Cuenta Naranja**, **Plan de Pensiones** y **Préstamo Personal**. Hay que descargar sus PDF y enviárselos a Alfred por Telegram con `#extracto`: Folio los convierte, los valida y los importa (`INTEGRATIONS.md` §4.4b). El vigilante `ing_manual_extracts` (`watchers.py`) lo recuerda **sin LLM**.
 
 - **Disparador:** cada día a las `FOLIO_ING_MONTHLY_REMINDER_HOUR` (18, entre 12 y 22) si `FOLIO_ING_MONTHLY_REMINDER_ENABLED`.
 - **Prólogo:** exige `gcal_list_events` y `gcal_create_event`. No necesita Folio ni `gcal_update_event`/`gcal_delete_event`.
 - **Lógica pura** (`first_sunday_of_month`, `target_ing_sunday`, `evaluate_ing_monthly_extracts`):
   - El primer domingo del mes es el único día 1..7 con `weekday() == 6`.
   - **Calendario:** asegura el primer domingo de este mes si aún no ha llegado; desde ese domingo (incluido), el del mes siguiente. Así siempre queda agendado el próximo con semanas de antelación y nunca se crea un evento en el pasado. Ej.: el lunes 2026-12-07 agenda `2027-01-03 18:00–18:30`.
-  - **Telegram:** el primer domingo del mes, un único aviso con el checklist de las 3 cuentas y el comando de conversión.
+  - **Telegram:** el primer domingo del mes, un único aviso con el checklist de las 3 cuentas y la indicación de enviar cada PDF con `#extracto`.
 - **Idempotencia del evento:** si el mes objetivo ya está en el estado, no toca el calendario. Si no, busca con `gcal_list_events(query="folio-ing-monthly")` un evento cuya descripción tenga `folio-ing-monthly:YYYY-MM` como **línea completa** y lo adopta; si no hay, lo crea (30 minutos, hora local con zona). Nunca borra.
 - **Estado** (`folio_ing_monthly_reminders` en `kv_state`): `{"events": {"YYYY-MM": "<event_id>"}, "last_notified_month": "YYYY-MM"}`; `events` guarda los últimos 12 meses. El mes avisado solo se marca cuando Telegram acepta el envío (`on_sent`). Si el calendario falla no se guarda el evento y se reintenta al día siguiente.
 - Si Alfred está apagado a esa hora el primer domingo, ese mes no hay aviso por Telegram (el evento del calendario sí estaba ya creado).
 
-> **Entrega, estado y reintentos (ADR-027):** toda entrega proactiva pasa por `ProactivityEngine._deliver`. Las tareas de sistema o con prompt solo se guardan en la conversación tras enviarse por Telegram (si el envío falla, se reintentan hasta 3 veces). Los nueve vigilantes (`watch.py` + `watchers.py`) comparten además un único ejecutor (`run_watcher`) que aplica el prólogo (usuario, hibernación, disparador activo, herramientas MCP y horario de silencio), carga las claves de `kv_state` tolerando valores corruptos y persiste el estado de cada aviso únicamente cuando Telegram acepta el envío (releyendo las claves antes de `on_sent` para no pisar acciones concurrentes como el botón «Hecho»).
+> **Entrega, estado y reintentos (ADR-027):** toda entrega proactiva pasa por `ProactivityEngine._deliver`. Las tareas de sistema o con prompt solo se guardan en la conversación tras enviarse por Telegram (si el envío falla, se reintentan hasta 3 veces). Los once vigilantes (`watch.py` + `watchers.py`) comparten además un único ejecutor (`run_watcher`) que aplica el prólogo (usuario, hibernación, disparador activo, herramientas MCP y horario de silencio), carga las claves de `kv_state` tolerando valores corruptos y persiste el estado de cada aviso únicamente cuando Telegram acepta el envío (releyendo las claves antes de `on_sent` para no pisar acciones concurrentes como el botón «Hecho»).
+
+## 17. GitHub: CI y pull requests (ADR-036)
+
+- **Disparador:** cada `GITHUB_WATCH_INTERVAL_MINUTES` (30) si hay `GITHUB_TOKEN`. Respeta el horario de silencio: lo pendiente llega al terminar.
+- **Lógica pura** (`evaluate_github`): compara la última ejecución terminada de cada workflow y rama, y los pull requests abiertos, con `github_watch_state`.
+  - ❌ CI fallido: una ejecución nueva que termina en `failure`, `timed_out` o `startup_failure`. Las canceladas y omitidas no cuentan.
+  - ✅ CI recuperado: el mismo workflow y rama pasa después de un fallo avisado.
+  - 🔀 Pull request nuevo: un número que no estaba en el estado. Los cerrados se olvidan.
+  - La primera vez que se ve un repo solo se avisa de los fallos de las últimas 24 horas.
+- **Estado:** solo se guarda cuando Telegram acepta el aviso; si falla, se repite en la siguiente revisión. Un repo que no se puede leer conserva su estado.
+- **Historial:** solo recuentos y nombres de repos; los títulos y ramas no llegan al LLM.
+- **Forks:** se descartan las ejecuciones cuyo `head_repository` no es el repo vigilado.
+- **Avisos largos:** 12 líneas como mucho, los fallos primero; lo que no cabe queda sin apuntar y sale en la revisión siguiente.
+- **Token rechazado (401):** un único aviso, guardado en `github_watch_auth_failed`, que se borra cuando vuelve a funcionar.
+- **Token sin permisos:** si todos los repos responden 403 o 404 en tres revisiones seguidas (`github_watch_denied`), un único aviso. Un 403 por límite de peticiones no cuenta.
+- `GITHUB_WATCH_INTERVAL_MINUTES=0` o un token vacío lo desactivan.
+
+## 18. Latido externo (ADR-036)
+
+- **Disparador:** cada `DEADMAN_PING_INTERVAL_MINUTES` (5) si `DEADMAN_PING_URL` es una URL `https://` válida. No necesita usuario, y sale también de noche y en hibernación.
+- **Efecto:** un GET vacío. No envía avisos por Telegram ni guarda estado; un fallo solo deja una línea en el log, sin la URL.
+- Si dejan de llegar latidos (Alfred caído, portátil apagado o sin red), avisa el servicio externo por el canal que el usuario haya configurado allí.

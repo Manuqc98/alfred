@@ -87,12 +87,16 @@ class WatchAlert:
     - `state_updates`: claves planas de `kv_state` a fijar tras entregar.
     - `on_sent`: transición pura sobre el estado recién leído de SQLite, para vigilantes con
       varios avisos que comparten una misma clave JSON (vencimientos, SM1).
+
+    `record_text` sustituye a `text` en el historial de la conversación: lo usan los avisos que
+    muestran texto escrito por terceros (GitHub), que no debe llegar al LLM.
     """
 
     text: str
     fmt: AlertFormat = "html"
     buttons: Tuple[ButtonRow, ...] = ()
     redact_record: bool = False
+    record_text: Optional[str] = None
     state_updates: Mapping[str, str] = field(default_factory=dict)
     on_sent: Optional[StateCommit] = None
 

@@ -900,6 +900,7 @@ class AgentOrchestrator:
         temperature: Optional[float] = None,
         thinking_level: Optional[str] = None,
         system_prompt: Optional[str] = None,
+        attachments: Optional[List[Attachment]] = None,
     ) -> Optional[str]:
         """Ejecuta un prompt autocontenido sin historial y solo con herramientas AUTO.
 
@@ -919,6 +920,7 @@ class AgentOrchestrator:
             temperature=temperature,
             thinking_level=thinking_level,
             system_prompt=system_prompt,
+            attachments=attachments,
         )
         text = (result.text or "").strip()
         if not text or SILENT_TOKEN in text:
@@ -941,6 +943,7 @@ class AgentOrchestrator:
         temperature: Optional[float] = None,
         thinking_level: Optional[str] = None,
         system_prompt: Optional[str] = None,
+        attachments: Optional[List[Attachment]] = None,
     ) -> ProcessResult:
         """Bucle de fondo (sin historial, solo AUTO) que devuelve también los resultados de herramientas.
 
@@ -960,7 +963,7 @@ class AgentOrchestrator:
             if system_prompt is not None
             else self._system_prompt(active_tone, include_vault_map=has_vault_tools)
         )
-        messages = [Message.system(system), Message.user(prompt)]
+        messages = [Message.system(system), Message.user(prompt, attachments=attachments)]
         llm = provider or (
             self.light_provider if (light and self.light_provider) else self.provider
         )

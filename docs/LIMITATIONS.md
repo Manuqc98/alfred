@@ -118,3 +118,23 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 ### B. Consumo en Hibernación
 - Al ejecutar `/sleep`, el proceso libera el modelo Whisper de memoria, reduciendo el consumo de RAM en varios cientos de megabytes y manteniendo el uso de CPU en ~0.0%.
 - El proceso principal de Python sigue vivo en segundo plano escuchando el canal de Long Polling de Telegram para permitir el despertar inmediato con cualquier mensaje. Si se desea un apagado con consumo cero absoluto de RAM, debe usarse `/shutdown`.
+
+- **Archivar en Drive (`#archivar`, ADR-035):**
+  - El nombre y la carpeta los propone Alfred y no se pueden editar en la propuesta: si no convencen, se cancela y se sube a mano.
+  - Los datos salen de un LLM: el emisor, la fecha o el importe pueden estar mal. Por eso se muestran antes de subir.
+  - Un PDF escaneado o una imagen de más de 8 MB no se lee: se propone el nombre original en «Otros». Lo mismo si falla la conversión a texto.
+  - Tras subirlo, Alfred no recuerda el nombre del fichero en la conversación: solo la carpeta.
+  - La propuesta se pierde si Alfred se reinicia o pasan 10 minutos; el adjunto sigue 24 horas en la bandeja de Drive.
+  - Solo se detecta un vencimiento por documento, y no se marca como anual.
+- **GitHub (ADR-036):**
+  - Solo mira las 40 ejecuciones más recientes y los 30 pull requests abiertos más recientes de cada repo, y hasta 30 repos.
+  - Un fallo que se arregla entre dos revisiones no se avisa.
+  - No avisa de comentarios, revisiones ni cambios en un pull request ya visto.
+  - No avisa del CI de los pull requests que vienen de un fork.
+  - Un dominio de latido con caracteres no ASCII o con un dominio de primer nivel internacional no se acepta.
+  - Los avisos de la noche llegan al terminar el horario de silencio.
+- **Latido externo (ADR-036):**
+  - Depende de un servicio de terceros y de que el usuario configure allí cómo quiere que le avise.
+  - No distingue entre Alfred caído, portátil apagado y falta de red.
+  - Si el portátil se apaga cada noche, la comprobación necesita un horario o un margen que lo tenga en cuenta.
+- **Extractos hacia Folio:** el tipo de cuenta de un PDF de ING lo detecta Folio. Si no lo reconoce, lo rechaza y hay que convertirlo a mano con su herramienta.
