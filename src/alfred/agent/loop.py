@@ -46,6 +46,8 @@ SILENT_TOKEN = "[SILENT]"
 STEP_LIMIT_REPLY = "He completado las consultas pero alcancé el límite de pasos operativos."
 
 MEMORY_TOOLS: FrozenSet[str] = frozenset({"memory_add", "memory_replace", "memory_remove"})
+# Herramientas AUTO que mutan el mismo fichero Markdown local y no deben ejecutarse a la vez
+SERIAL_AUTO_TOOLS: FrozenSet[str] = MEMORY_TOOLS | frozenset({"vault_append"})
 VAULT_CONTEXT_TOOLS: FrozenSet[str] = frozenset(
     {"vault_read_note", "vault_search", "vault_status_and_index", "vault_semantic_search"}
 )
@@ -768,7 +770,26 @@ class AgentOrchestrator:
                 await save_message(self.db_path, assistant_msg, session_id=session_id)
             messages_to_send.append(assistant_msg)
 
-            tool_results: List[ToolResult] = []
+            slots: List[Optional[ToolResult]] = []
+            pending_batch: List[Tuple[int, ToolCall]] = []
+
+            async def _flush_batch() -> None:
+                if not pending_batch:
+                    return
+                batch = list(pending_batch)
+                pending_batch.clear()
+                if len(batch) == 1:
+                    slot_idx, single_call = batch[0]
+                    slots[slot_idx] = await self._execute_call(single_call)
+                    executed.append(single_call)
+                    return
+                results_batch = await asyncio.gather(
+                    *(self._execute_call(batch_call) for _, batch_call in batch)
+                )
+                for (slot_idx, batch_call), res in zip(batch, results_batch):
+                    slots[slot_idx] = res
+                    executed.append(batch_call)
+
             for i, call in enumerate(response.tool_calls):
                 level = self.permission_gate.get_level(call.name)
                 escalated_memory = level == PermissionLevel.AUTO and requires_memory_confirmation(
@@ -780,12 +801,12 @@ class AgentOrchestrator:
 
                 # Una herramienta oculta no se ejecuta ni se encola aunque el LLM la invente
                 if call.name in LLM_HIDDEN_TOOLS:
-                    tool_results.append(self._hidden_result(call))
+                    slots.append(self._hidden_result(call))
                     continue
 
                 # S1: Si es DENY (o no se ofreció en una tarea de fondo), bloquear la ejecución
                 if level == PermissionLevel.DENY or (not interactive and call.name not in offered):
-                    tool_results.append(self._denied_result(call))
+                    slots.append(self._denied_result(call))
                     continue
 
                 # B1: Si requiere confirmación interactiva (🟡 o 🟠):
@@ -796,7 +817,7 @@ class AgentOrchestrator:
                             if escalated_memory
                             else "Error: esta acción requiere confirmación del usuario y no está disponible en tareas de segundo plano."
                         )
-                        tool_results.append(
+                        slots.append(
                             ToolResult(
                                 call_id=call.id,
                                 name=call.name,
@@ -805,12 +826,14 @@ class AgentOrchestrator:
                             )
                         )
                         continue
+                    await _flush_batch()
+                    completed_results = [r for r in slots if r is not None]
                     action = self.action_registry.register(
                         tool_call=call,
                         permission=level,
                         session_id=session_id,
                         tone=active_tone,
-                        completed_results=tool_results,
+                        completed_results=completed_results,
                         remaining_calls=response.tool_calls[i + 1 :],
                     )
                     logger.info("Acción '%s' pausada a la espera de autorización.", action.id)
@@ -823,18 +846,27 @@ class AgentOrchestrator:
                         model_name=last_model,
                     )
 
-                # 🟢 AUTO: ejecución autónoma
+                # 🟢 AUTO: ejecución autónoma (paralela para herramientas independientes)
                 if progress:
                     try:
                         await progress(call.name)
                     except Exception as err:
                         logger.debug("Error notificando progreso: %s", err)
-                if interactive and self.long_term_memory and call.name in MEMORY_TOOLS:
-                    file_key = str((call.arguments or {}).get("file") or "memory")
-                    if file_key in MEMORY_FILES and file_key not in memory_snapshots:
-                        memory_snapshots[file_key] = self.long_term_memory.read(file_key)
-                tool_results.append(await self._execute_call(call))
-                executed.append(call)
+                if call.name in SERIAL_AUTO_TOOLS:
+                    await _flush_batch()
+                    if interactive and self.long_term_memory and call.name in MEMORY_TOOLS:
+                        file_key = str((call.arguments or {}).get("file") or "memory")
+                        if file_key in MEMORY_FILES and file_key not in memory_snapshots:
+                            memory_snapshots[file_key] = self.long_term_memory.read(file_key)
+                    slots.append(await self._execute_call(call))
+                    executed.append(call)
+                else:
+                    slot_idx = len(slots)
+                    slots.append(None)
+                    pending_batch.append((slot_idx, call))
+
+            await _flush_batch()
+            tool_results = [r for r in slots if r is not None]
 
             # Inyectar resultados de herramientas para la siguiente iteración
             gathered.extend(tool_results)

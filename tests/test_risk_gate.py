@@ -4,6 +4,9 @@ Uso:
   python3 -m unittest discover tests
 """
 
+import contextlib
+import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -11,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "risk-gate.py"
 # Sin la configuración git de quien ejecuta las pruebas ni sus variables GIT_*: un hook exporta GIT_DIR o
@@ -20,6 +24,17 @@ ENTORNO = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
 }
+
+
+def _load_risk_gate_module():
+    spec = importlib.util.spec_from_file_location("alfred_tool_risk_gate", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_RISK_GATE = _load_risk_gate_module()
 
 
 class PuertaDeRiesgo(unittest.TestCase):
@@ -60,11 +75,32 @@ class PuertaDeRiesgo(unittest.TestCase):
         return destino
 
     def puerta(self, *args, entorno=ENTORNO):
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), "--repo", str(self.repo), *args],
-            capture_output=True,
-            text=True,
-            env=entorno,
+        # Si el test personaliza el entorno (p. ej. GIT_CONFIG_GLOBAL real), usa subproceso real
+        if entorno is not ENTORNO:
+            return subprocess.run(
+                [sys.executable, str(SCRIPT), "--repo", str(self.repo), *args],
+                capture_output=True,
+                text=True,
+                env=entorno,
+            )
+        argv = [str(SCRIPT), "--repo", str(self.repo), *args]
+        stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+        code = 0
+        with (
+            patch.dict(os.environ, ENTORNO, clear=True),
+            patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(stdout_buf),
+            contextlib.redirect_stderr(stderr_buf),
+        ):
+            try:
+                _RISK_GATE.main()
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+        return subprocess.CompletedProcess(
+            args=[sys.executable, *argv],
+            returncode=code,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
         )
 
     def test_cambio_pequeno_en_fichero_normal_es_bajo(self):

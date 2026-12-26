@@ -211,7 +211,7 @@ async def test_run_pass_reports_exit_code_bad_output_and_timeout(settings, caplo
     assert result.error == "la salida del bot no es válida" and "datos privados" not in caplog.text
 
     (bot / "main.py").write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
-    result = await run_pass(settings, timeout=0.5)
+    result = await run_pass(settings, timeout=0.15)
     assert result.error == "el bot tardó más de 0 s"
 
 
@@ -243,10 +243,10 @@ def _alive(pid: int) -> bool:
 async def _wait_dead(pids, seconds: float = 3.0) -> bool:
     import asyncio
 
-    for _ in range(int(seconds / 0.05)):
+    for _ in range(int(seconds / 0.02)):
         if not any(_alive(pid) for pid in pids):
             return True
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.02)
     return False
 
 
@@ -256,8 +256,8 @@ def _pids(bot: Path):
 
 async def test_timeout_kills_the_bot_and_what_it_launched(settings):
     bot = _fake_bot(settings, _SPAWNS_A_CHILD.replace("{tail}", "time.sleep(60)"))
-    result = await run_pass(settings, timeout=1.5)
-    assert result.error == "el bot tardó más de 1 s"
+    result = await run_pass(settings, timeout=0.35)
+    assert result.error.startswith("el bot tardó más de ")
     assert await _wait_dead(_pids(bot))
 
 

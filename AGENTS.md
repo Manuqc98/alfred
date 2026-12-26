@@ -57,7 +57,8 @@ Este repositorio integra el kit modular de agentes (`agents/`, `skills/`, `specs
 | Tipos | `uv run mypy src/` |
 | Validar kit de agentes (enlaces, portabilidad, diversidad) | `python3 tools/check-repo.py` |
 | Calcular puerta de riesgo del diff actual | `python3 tools/risk-gate.py --base develop` |
-| **Verificación completa antes de commit** | `uv run ruff check && uv run ruff format --check && uv run mypy src/ && uv run pytest -q && python3 tools/check-repo.py` |
+| **Verificación completa en paralelo (recomendada)** | `python3 tools/verify.py` (solo estáticos: `--no-tests`; tests concretos: `python3 tools/verify.py tests/test_foo.py`) |
+| Verificación completa secuencial (equivalente con `uv`) | `uv run ruff check && uv run ruff format --check && uv run mypy src/ && uv run pytest -q && python3 tools/check-repo.py` |
 | Aplicar cambios al bot en marcha | `systemctl --user restart alfred` |
 | Logs en vivo | `journalctl --user -u alfred -f` |
 | Probar agy como lo usa Alfred | `cd "$(mktemp -d)" && agy -p "hola" --output-format json --sandbox --disable-slash-commands` |
