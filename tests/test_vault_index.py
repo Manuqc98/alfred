@@ -330,3 +330,54 @@ async def test_hardening_like_escape_backoff_close_and_redaction(tmp_path: Path)
     await asyncio.sleep(0.02)
     await idx.close()
     assert task.done()
+
+
+async def test_vector_cache_reuse_and_invalidation_on_sync(tmp_path: Path):
+    """La búsqueda semántica reutiliza la matriz en caché y la invalida al editar/borrar notas."""
+    db_path = tmp_path / "alfred.db"
+    await init_db(db_path)
+    vault = tmp_path / "vault"
+    (vault / "02_Areas/Finanzas").mkdir(parents=True)
+    (vault / "02_Areas/Salud").mkdir(parents=True)
+
+    irpf_note = vault / "02_Areas/Finanzas/IRPF.md"
+    irpf_note.write_text("# IRPF\nDeducciones en Hacienda.\n", encoding="utf-8")
+
+    embedder = _FakeEmbeddingProvider()
+    idx = HybridVaultIndex(vault, db_path, embedding_provider=embedder, sync_ttl_seconds=0.0)
+    await idx.sync_lexical(force=True)
+    await idx.sync_embeddings()
+
+    # Primera búsqueda puebla la caché compacta
+    hits1 = await idx.search("declaración renta", limit=3, mode="semantic")
+    assert [h.rel_path for h in hits1] == ["02_Areas/Finanzas/IRPF.md"]
+    assert idx._vec_cache_loaded is True
+    cached_matrix_ref = idx._vec_cache_matrix
+
+    # Segunda búsqueda reutiliza exactamente la misma matriz sin recargar desde SQLite
+    hits2 = await idx.search("impuestos fiscales", limit=3, mode="semantic")
+    assert [h.rel_path for h in hits2] == ["02_Areas/Finanzas/IRPF.md"]
+    assert idx._vec_cache_matrix is cached_matrix_ref
+
+    # Añadir nueva nota + sincronizar invalida la caché y refleja el nuevo vector
+    gym_note = vault / "02_Areas/Salud/Gym.md"
+    gym_note.write_text("# Entreno\nSentadilla de fuerza en gimnasio.\n", encoding="utf-8")
+    await idx.sync_lexical(force=True)
+    assert idx._vec_cache_loaded is False
+    assert await idx.sync_embeddings() == 1
+    assert idx._vec_cache_loaded is False
+
+    gym_hits = await idx.search("fuerza sentadilla", limit=3, mode="semantic")
+    assert [h.rel_path for h in gym_hits] == ["02_Areas/Salud/Gym.md"]
+    assert idx._vec_cache_matrix is not cached_matrix_ref
+
+    # Borrar la nota invalida la caché y desaparece de los resultados
+    gym_note.unlink()
+    await idx.sync_lexical(force=True)
+    assert idx._vec_cache_loaded is False
+    assert await idx.search("fuerza sentadilla", limit=3, mode="semantic") == []
+
+    # close() libera la matriz de memoria
+    await idx.close()
+    assert idx._vec_cache_loaded is False
+    assert idx._vec_cache_matrix is None
