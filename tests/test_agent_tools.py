@@ -657,3 +657,182 @@ async def test_collect_tool_results_runs_auto_calls_concurrently_preserving_orde
     assert "ok:read_slow" in results[0].content
     assert "ok:read_fast" in results[1].content
     assert max_active == 2
+
+
+class _SequenceProvider(LLMProvider):
+    def __init__(self, responses: list[LLMResponse]) -> None:
+        self._responses = list(responses)
+
+    @property
+    def provider_name(self) -> str:
+        return "mock-seq"
+
+    @property
+    def model_name(self) -> str:
+        return "mock-seq"
+
+    async def generate(self, messages, tools=None, options=None):
+        return self._responses.pop(0)
+
+
+@pytest.mark.asyncio
+async def test_run_tool_loop_executes_independent_auto_calls_in_parallel_preserving_order(tmp_path):
+    """Las llamadas AUTO independientes de un mismo turno se ejecutan en paralelo conservando el orden."""
+    import asyncio
+
+    db_file = tmp_path / "test_parallel_loop.db"
+    await init_db(db_file)
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+    gate = MagicMock(spec=PermissionGate)
+    gate.filter_tools_for_llm.side_effect = lambda specs: specs
+    gate.get_level.side_effect = lambda name: (
+        PermissionLevel.DENY
+        if name == "blocked_tool"
+        else PermissionLevel.CONFIRM
+        if name == "confirm_tool"
+        else PermissionLevel.AUTO
+    )
+
+    active = 0
+    max_active = 0
+
+    async def fake_call(name: str, _args: dict) -> str:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.05 if name == "read_a" else 0.02)
+        active -= 1
+        return f"res:{name}"
+
+    mcp_mock = MagicMock()
+    mcp_mock.call_tool = AsyncMock(side_effect=fake_call)
+    mcp_mock.get_tools.return_value = [
+        ToolSpec(name=n, description=n, parameters={})
+        for n in ("read_a", "read_b", "read_c", "blocked_tool", "confirm_tool")
+    ]
+    mcp_mock.ensure_http_servers = AsyncMock()
+
+    provider = _SequenceProvider(
+        [
+            LLMResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(id="1", name="read_a", arguments={}),
+                    ToolCall(id="2", name="blocked_tool", arguments={}),
+                    ToolCall(id="3", name="read_b", arguments={}),
+                    ToolCall(id="4", name="read_c", arguments={}),
+                ],
+            ),
+            LLMResponse(content="Todo consultado."),
+        ]
+    )
+    orchestrator = AgentOrchestrator(
+        settings=settings,
+        provider=provider,
+        mcp_manager=mcp_mock,
+        permission_gate=gate,
+        db_path=db_file,
+    )
+
+    res = await orchestrator.process_user_message("Consulta todo", session_id="par1")
+    assert res.text == "Todo consultado."
+    assert max_active == 3
+    assert [r.call_id for r in res.tool_results] == ["1", "2", "3", "4"]
+    assert "res:read_a" in res.tool_results[0].content
+    assert res.tool_results[1].is_error is True
+    assert "res:read_b" in res.tool_results[2].content
+    assert "res:read_c" in res.tool_results[3].content
+
+    # Si hay una confirmación después de varias AUTO, primero concluye el lote previo y luego pausa
+    active = 0
+    max_active = 0
+    provider2 = _SequenceProvider(
+        [
+            LLMResponse(
+                content="Necesito confirmación",
+                tool_calls=[
+                    ToolCall(id="a", name="read_a", arguments={}),
+                    ToolCall(id="b", name="read_b", arguments={}),
+                    ToolCall(id="c", name="confirm_tool", arguments={}),
+                    ToolCall(id="d", name="read_c", arguments={}),
+                ],
+            )
+        ]
+    )
+    orchestrator2 = AgentOrchestrator(
+        settings=settings,
+        provider=provider2,
+        mcp_manager=mcp_mock,
+        permission_gate=gate,
+        db_path=db_file,
+    )
+    paused = await orchestrator2.process_user_message("Haz esto", session_id="par2")
+    assert paused.pending_action is not None
+    assert paused.pending_action.tool_call.id == "c"
+    assert [r.call_id for r in paused.pending_action.completed_results] == ["a", "b"]
+    assert [c.id for c in paused.pending_action.remaining_calls] == ["d"]
+    assert max_active == 2
+
+
+@pytest.mark.asyncio
+async def test_run_tool_loop_serializes_memory_tools_to_avoid_file_races(tmp_path):
+    """Las herramientas de SERIAL_AUTO_TOOLS (memory_*, vault_append) no se ejecutan a la vez."""
+    import asyncio
+
+    from alfred.tools.registry import LocalTool, LocalToolRegistry
+
+    db_file = tmp_path / "test_serial_mem.db"
+    await init_db(db_file)
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        database_path=db_file,
+    )
+    gate = MagicMock(spec=PermissionGate)
+    gate.filter_tools_for_llm.side_effect = lambda specs: specs
+    gate.get_level.return_value = PermissionLevel.AUTO
+
+    active = 0
+    max_active = 0
+
+    async def fake_mem(_args: dict) -> str:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return "OK"
+
+    local_tools = LocalToolRegistry()
+    local_tools.register(
+        LocalTool(
+            spec=ToolSpec(name="memory_add", description="add", parameters={}),
+            handler=fake_mem,
+        )
+    )
+    provider = _SequenceProvider(
+        [
+            LLMResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(id="m1", name="memory_add", arguments={"file": "memory", "text": "a"}),
+                    ToolCall(id="m2", name="memory_add", arguments={"file": "memory", "text": "b"}),
+                ],
+            ),
+            LLMResponse(content="Guardado."),
+        ]
+    )
+    orchestrator = AgentOrchestrator(
+        settings=settings,
+        provider=provider,
+        local_tools=local_tools,
+        permission_gate=gate,
+        db_path=db_file,
+    )
+    res = await orchestrator.process_user_message("Guarda dos datos", session_id="ser1")
+    assert res.text == "Guardado."
+    assert max_active == 1
