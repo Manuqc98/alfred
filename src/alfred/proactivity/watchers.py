@@ -1,4 +1,4 @@
-"""Los once vigilantes periódicos de Alfred y su lógica pura de estado a avisos (ADR-027).
+"""Los trece vigilantes periódicos de Alfred y su lógica pura de estado a avisos (ADR-027).
 
 Cada vigilante se compone de:
 1. Funciones puras (`evaluate_*` / `build_*`) que transforman estado + lectura en `WatchOutcome`,
@@ -20,9 +20,10 @@ import httpx
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from alfred.finance import stocks200wma
 from alfred.finance.ibkr_report import folio_provider_label
 from alfred.gateway.formatting import escape_html
-from alfred.proactivity import github_watch
+from alfred.proactivity import github_watch, sm1_close
 from alfred.proactivity.briefing_data import parse_unread_emails, serialize_emails_for_llm
 from alfred.proactivity.due_dates import (
     describe_due,
@@ -33,11 +34,14 @@ from alfred.proactivity.due_dates import (
 from alfred.proactivity.heartbeat import (
     HEARTBEAT_RECENT_KEY,
     HEARTBEAT_SEEN_IDS_KEY,
+    MAX_ATTACHMENT_EMAILS,
+    attachment_buttons,
     checklist_only_email,
     evaluate_heartbeat_custom,
     evaluate_heartbeat_email_only,
     filter_unseen_emails,
     load_seen_ids,
+    parse_heartbeat_email_response,
     update_seen_ids,
 )
 from alfred.proactivity.prompts import (
@@ -578,6 +582,34 @@ async def _check_sm1_odds(
 # ----------------------------------------------------------------------
 
 
+GMAIL_ATTACHMENTS_TOOL = "gmail_list_attachments"
+
+
+async def _heartbeat_attachment_buttons(
+    ctx: WatchContext, picked: Sequence[Any]
+) -> Tuple[Tuple[Tuple[str, str], ...], ...]:
+    """Botones «🗂️ Archivar» de los adjuntos de los correos avisados (ADR-041).
+
+    Solo si `gmail_list_attachments` está disponible; ante cualquier fallo, el aviso sale sin
+    botones. El código llama a la herramienta: el LLM no la ve (LLM_HIDDEN_TOOLS).
+    """
+    mcp = ctx.mcp_manager
+    if not mcp or not mcp.has_tool(GMAIL_ATTACHMENTS_TOOL):
+        return ()
+    listings: List[Tuple[str, Optional[Mapping[str, Any]]]] = []
+    try:
+        for email in list(picked)[:MAX_ATTACHMENT_EMAILS]:
+            message_id = str(getattr(email, "id", "") or "")
+            if not message_id:
+                continue
+            listing = await mcp.call_json(GMAIL_ATTACHMENTS_TOOL, {"message_id": message_id})
+            listings.append((message_id, listing))
+    except Exception as err:
+        logger.info("Heartbeat: sin botones de adjuntos (%s).", type(err).__name__)
+        return ()
+    return attachment_buttons(listings)
+
+
 async def _check_heartbeat(
     ctx: WatchContext, state: Mapping[str, str], now: datetime
 ) -> WatchOutcome:
@@ -636,7 +668,15 @@ async def _check_heartbeat(
                 include_tools=frozenset(),
                 response_mime_type="application/json",
             )
-            outcome, valid = evaluate_heartbeat_email_only(seen_ids, recent, emails, raw_json, now)
+            picked = parse_heartbeat_email_response(raw_json, unseen or [])
+            buttons = (
+                await _heartbeat_attachment_buttons(ctx, [email for email, _ in picked])
+                if picked
+                else ()
+            )
+            outcome, valid = evaluate_heartbeat_email_only(
+                seen_ids, recent, emails, raw_json, now, buttons=buttons
+            )
             if not valid:
                 logger.warning(
                     "Heartbeat: respuesta JSON no válida; se reevaluarán los correos en el siguiente latido."
@@ -1204,7 +1244,7 @@ async def _check_ing_monthly_extracts(
 
 
 # ----------------------------------------------------------------------
-# 10. GitHub: CI fallido y pull requests nuevos (ADR-036)
+# 10. GitHub: CI fallido, pull requests nuevos y parados (ADR-036)
 # ----------------------------------------------------------------------
 
 
@@ -1222,12 +1262,28 @@ async def _check_github(ctx: WatchContext, state: Mapping[str, str], now: dateti
     if not token:
         return WatchOutcome()
     auth_failed = state.get(github_watch.AUTH_FAILED_KEY) == "1"
+    previous = load_json_dict(state.get(github_watch.STATE_KEY))
+    stale_days = ctx.settings.github_stale_pr_days
+    details: Dict[Tuple[str, int], str] = {}
     try:
         async with github_watch.build_client(token) as client:
             repos = github_watch.parse_repo_list(ctx.settings.github_watch_repos)
             if not repos:
                 repos = await github_watch.list_active_repos(client, now)
             fetched = await github_watch.fetch_snapshots(client, repos)
+            # En seco: qué fallos son nuevos, para pedir solo su detalle de jobs
+            dry = github_watch.evaluate_github(
+                previous, fetched.snapshots, now, stale_pr_days=stale_days
+            )
+            if dry.failed_runs:
+                try:
+                    details = await github_watch.fetch_failure_details(client, dry.failed_runs)
+                except github_watch.GitHubAuthError:
+                    raise
+                except Exception as err:
+                    logger.info(
+                        "Vigilante de GitHub: sin detalle de jobs (%s).", type(err).__name__
+                    )
     except github_watch.GitHubAuthError:
         logger.warning("Vigilante de GitHub: el token no es válido o ha caducado.")
         if auth_failed:
@@ -1272,7 +1328,7 @@ async def _check_github(ctx: WatchContext, state: Mapping[str, str], now: dateti
             )
         )
     report = github_watch.evaluate_github(
-        load_json_dict(state.get(github_watch.STATE_KEY)), fetched.snapshots, now
+        previous, fetched.snapshots, now, details=details, stale_pr_days=stale_days
     )
     new_state = {github_watch.STATE_KEY: dump_json(report.state, sort_keys=True)}
     if auth_failed:
@@ -1322,7 +1378,109 @@ async def _check_deadman(
 
 
 # ----------------------------------------------------------------------
-# Registro declarativo de los once vigilantes
+# 12. Señales nuevas del bot de 200 WMA (ADR-037)
+# ----------------------------------------------------------------------
+
+STOCKS200WMA_SEEN_KEY = "stocks200wma_seen"
+STOCKS200WMA_MAX_SEEN = 300
+STOCKS200WMA_MAX_LINES = 10
+
+
+def stocks200wma_watch_enabled(settings: Any) -> bool:
+    return stocks200wma.is_configured(settings) and settings.stocks200wma_watch_interval_minutes > 0
+
+
+def evaluate_stocks200wma(
+    state: Mapping[str, str], signals: Sequence[stocks200wma.Signal]
+) -> WatchOutcome:
+    """Avisa de las señales que no estaban vistas; la primera revisión solo siembra."""
+    raw = state.get(STOCKS200WMA_SEEN_KEY)
+    seen = [str(item) for item in load_json_list(raw)]
+    known = set(seen)
+    new = [sig for sig in signals if sig.key not in known]
+    updated = (seen + [sig.key for sig in new])[-STOCKS200WMA_MAX_SEEN:]
+    value = dump_json(updated)
+    if not raw:
+        return WatchOutcome(state_updates={STOCKS200WMA_SEEN_KEY: value})
+    if not new:
+        return WatchOutcome()
+    labels = ", ".join(
+        f"{sig.simbolo} ({'compra' if sig.senal == 'BUY' else 'venta'})"
+        for sig in new[:STOCKS200WMA_MAX_LINES]
+    )
+    return WatchOutcome(
+        alerts=(
+            WatchAlert(
+                text=stocks200wma.format_signal_alert(new, STOCKS200WMA_MAX_LINES),
+                # Al historial solo símbolos validados: los nombres vienen de Yahoo
+                record_text=f"Señales nuevas del bot de 200 WMA: {labels}.",
+                state_updates={STOCKS200WMA_SEEN_KEY: value},
+            ),
+        )
+    )
+
+
+async def _check_stocks200wma(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    del now
+    try:
+        status = await asyncio.to_thread(stocks200wma.load_status, ctx.settings)
+    except Exception as err:
+        logger.warning("Vigilante de 200 WMA: no se pudo leer (%s).", type(err).__name__)
+        return WatchOutcome()
+    return evaluate_stocks200wma(state, status.signals)
+
+
+# ----------------------------------------------------------------------
+# 13. Cierre de jornada de la SM1 (ADR-038)
+# ----------------------------------------------------------------------
+
+
+def _sm1_close_commit(fingerprint: str) -> Callable[[Mapping[str, str]], Mapping[str, str]]:
+    def _apply(current_state: Mapping[str, str]) -> Mapping[str, str]:
+        raw = current_state.get(sm1_close.SM1_CLOSE_STATE_KEY)
+        return {sm1_close.SM1_CLOSE_STATE_KEY: sm1_close.remember_fingerprint(raw, fingerprint)}
+
+    return _apply
+
+
+async def _check_sm1_close(
+    ctx: WatchContext, state: Mapping[str, str], now: datetime
+) -> WatchOutcome:
+    """Lunes: resultado de las apuestas del pase y de las reales, sin LLM y una sola vez."""
+    if not sm1_close.is_enabled(ctx.settings):
+        return WatchOutcome()
+    try:
+        result = await sm1_close.run_close(ctx.settings)
+    except Exception as err:
+        logger.warning("Cierre de la SM1: fallo inesperado (%s).", type(err).__name__)
+        return WatchOutcome(
+            alerts=(
+                WatchAlert(text=sm1_close.format_failure("fallo inesperado al ejecutar el bot")),
+            )
+        )
+    if result.report is None:
+        return WatchOutcome(alerts=(WatchAlert(text=sm1_close.format_failure(result.error)),))
+    if not sm1_close.has_bets(result.report):
+        logger.info("Cierre de la SM1: sin apuestas en la jornada; no se avisa.")
+        return WatchOutcome()
+    fingerprint = sm1_close.close_fingerprint(result.report)
+    if fingerprint in sm1_close.load_fingerprints(state.get(sm1_close.SM1_CLOSE_STATE_KEY)):
+        logger.info("Cierre de la SM1: ya enviado; no se repite.")
+        return WatchOutcome()
+    return WatchOutcome(
+        alerts=(
+            WatchAlert(
+                text=sm1_close.format_close(result.report),
+                on_sent=_sm1_close_commit(fingerprint),
+            ),
+        )
+    )
+
+
+# ----------------------------------------------------------------------
+# Registro declarativo de los trece vigilantes
 # ----------------------------------------------------------------------
 
 HEARTBEAT_WATCHER = Watcher(
@@ -1488,6 +1646,34 @@ DEADMAN_WATCHER = Watcher(
     respects_quiet_hours=False,
 )
 
+STOCKS200WMA_WATCHER = Watcher(
+    id="stocks200wma_watch",
+    name="Señales de 200 WMA",
+    state_keys=(STOCKS200WMA_SEEN_KEY,),
+    trigger=lambda s, tz: (
+        IntervalTrigger(minutes=s.stocks200wma_watch_interval_minutes, timezone=tz)
+        if stocks200wma_watch_enabled(s)
+        else None
+    ),
+    check=_check_stocks200wma,
+    run_while_sleeping=True,
+    respects_quiet_hours=True,
+)
+
+SM1_CLOSE_WATCHER = Watcher(
+    id="sm1_close",
+    name="Cierre de jornada de la SM1",
+    state_keys=(sm1_close.SM1_CLOSE_STATE_KEY,),
+    trigger=lambda s, tz: (
+        CronTrigger(day_of_week="mon", hour=s.sm1_close_hour, minute=0, timezone=tz)
+        if sm1_close.is_enabled(s)
+        else None
+    ),
+    check=_check_sm1_close,
+    run_while_sleeping=True,
+    respects_quiet_hours=True,
+)
+
 WATCHERS: Tuple[Watcher, ...] = (
     HEARTBEAT_WATCHER,
     TERMO_WATCHER,
@@ -1500,4 +1686,6 @@ WATCHERS: Tuple[Watcher, ...] = (
     ING_MANUAL_EXTRACTS_WATCHER,
     GITHUB_WATCHER,
     DEADMAN_WATCHER,
+    STOCKS200WMA_WATCHER,
+    SM1_CLOSE_WATCHER,
 )

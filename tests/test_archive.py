@@ -338,7 +338,8 @@ def test_due_date_respects_a_file_without_final_newline(memory):
         "",
         "- 2026-12-05 | ",
         "- 2026-12-05 | Uno\n- 2027-01-01 | Dos",
-        "- 2026-12-05 | Uno | anual",
+        "- 2026-12-05 | Uno | avisar 3",
+        "- 2026-12-05 | Uno | anual | anual",
         "- 2026-12-05 | <!-- x -->",
         "- 2026-12-05 | [[nota]]",
         "- [x] 2026-12-05 | Uno",
@@ -483,7 +484,13 @@ async def test_document_gets_a_proposal_and_nothing_is_uploaded_yet(env):
     assert "Alfred/Facturas" in card and "84,20 €" in card and "05/12/2026" in card
     assert "No subo nada hasta que lo confirmes" in card
     labels = [label for label, _ in _buttons(update)]
-    assert labels == ["☁️ Subir", "☁️ Subir y apuntar el vencimiento", "❌ Cancelar"]
+    assert labels == [
+        "☁️ Subir",
+        "☁️ Subir y apuntar el vencimiento",
+        "🗂️ Cambiar carpeta",
+        "🔁 Anual: no",
+        "❌ Cancelar",
+    ]
     assert all(len(data.encode()) <= 64 for _, data in _buttons(update))
     mcp.call_json.assert_not_called()
     orchestrator.process_user_message.assert_not_called()
@@ -854,4 +861,168 @@ async def test_callback_with_unknown_action_is_ignored(env):
     query = _query("arch:rm:abc")
     await handle_archive_callback(query, context, "arch:rm:abc")
     query.edit_message_text.assert_not_called()
+    mcp.call_json.assert_not_called()
+
+
+# ---------------------------------------------------------------- cambiar carpeta y anual (H6)
+
+
+def test_annual_default_and_category_change_recompose_folder_and_due_title():
+    from alfred.vault.archive import with_category
+
+    proposal = _parse(_answer(categoria="seguro", emisor="Mutua X", concepto="Coche"))
+    assert proposal.annual and proposal.due_title == "Seguro Mutua X"
+    moved = with_category(proposal, "factura")
+    assert moved.folder == "Facturas" and moved.due_title == "Factura Mutua X"
+    assert not moved.annual
+    assert with_category(proposal, "inventada") == proposal
+    assert due_line(proposal.due, proposal.due_title, True).endswith(" | anual")
+    assert not _parse(_answer()).annual
+
+
+def test_registry_peek_does_not_consume_and_respects_expiry():
+    registry = ArchiveRegistry(expiration_seconds=600)
+    item = registry.register(USER_ID, "adjunto:aaaaaaaa/x.pdf", _parse(_answer()), now=0)
+    assert registry.peek(item.id, USER_ID, now=10) is item
+    assert registry.peek(item.id, 999, now=10) is None
+    assert registry.pop(item.id, USER_ID, now=20) is item
+    other = registry.register(USER_ID, "adjunto:bbbbbbbb/x.pdf", _parse(_answer()), now=0)
+    assert registry.peek(other.id, USER_ID, now=601) is None
+
+
+def test_annual_due_lines_are_deduplicated_by_date_and_title(memory):
+    assert memory.add_due_date("- 2026-12-05 | Seguro Mutua")
+    assert not memory.add_due_date("- 2026-12-05 | Seguro Mutua | anual")
+    assert memory.add_due_date("- 2027-01-07 | Impuesto IBI | anual")
+    items, invalid = parse_due_dates(
+        (memory.base_dir / DUE_DATES_FILE).read_text(encoding="utf-8"), TODAY
+    )
+    assert invalid == 0 and {i.title for i in items} >= {"Seguro Mutua", "Impuesto IBI"}
+
+
+async def test_change_folder_and_annual_buttons_repaint_without_consuming(env, memory):
+    context, _, mcp = env
+    buttons = await _proposal_buttons(context)
+
+    menu = await _press(context, buttons["🗂️ Cambiar carpeta"])
+    markup = menu.edit_message_text.await_args.kwargs["reply_markup"]
+    options = {b.text: b.callback_data for row in markup.inline_keyboard for b in row}
+    assert len(options) == len(CATEGORIES) + 1 and "✅ Facturas" in options
+
+    chosen = await _press(context, options["Seguros"])
+    card = chosen.edit_message_text.await_args.args[0]
+    assert "Alfred/Seguros" in card and "Seguro Luz del Norte" in card and "cada año" in card
+    markup = chosen.edit_message_text.await_args.kwargs["reply_markup"]
+    new_buttons = {b.text: b.callback_data for row in markup.inline_keyboard for b in row}
+
+    toggled = await _press(context, new_buttons["🔁 Anual: sí"])
+    assert "cada año" not in toggled.edit_message_text.await_args.args[0]
+    await _press(context, new_buttons["🔁 Anual: sí"])  # Vuelve a anual
+
+    await _press(context, new_buttons["☁️ Subir y apuntar el vencimiento"])
+    _, arguments = mcp.call_json.await_args.args
+    assert arguments["folder"] == "Seguros"
+    text = (memory.base_dir / DUE_DATES_FILE).read_text(encoding="utf-8")
+    assert "- 2026-12-05 | Seguro Luz del Norte | anual\n" in text
+
+    forged = await _press(context, buttons["🗂️ Cambiar carpeta"].replace("cat:", "set-x:"))
+    assert "caducado" in forged.edit_message_text.await_args.args[0]
+
+
+async def test_archive_index_line_is_appended_only_after_upload(env, tmp_path):
+    from alfred.vault.capture import VaultWriter
+
+    context, _, _ = env
+    vault = tmp_path / "boveda"
+    vault.mkdir()
+    writer = VaultWriter(vault, routes={}, archive_index_note="03_Resources/Archivados.md")
+    context.bot_data["vault_writer"] = writer
+    buttons = await _proposal_buttons(context)
+    index = vault / "03_Resources" / "Archivados.md"
+    assert not index.exists()
+    await _press(context, buttons["☁️ Subir"])
+    text = index.read_text(encoding="utf-8")
+    assert text.startswith("# Documentos archivados en Drive")
+    assert (
+        "- 2026-11-21 | Facturas | 2026-11-18 Luz del Norte - Electricidad noviembre.pdf | "
+        "84,20 € | https://drive.google.com/file/d/abc/view\n"
+    ) in text
+    with pytest.raises(ValueError):
+        writer.append("intento", note="03_Resources/Archivados.md")
+
+
+def test_archive_index_rejects_bad_lines_and_symlinks(tmp_path):
+    from alfred.vault.capture import VaultWriter
+
+    vault = tmp_path / "vault"
+    (vault / "real").mkdir(parents=True)
+    (vault / "enlace").symlink_to(vault / "real")
+    assert VaultWriter(vault, routes={}).append_archive_index("- x") is None
+    writer = VaultWriter(vault, routes={}, archive_index_note="Archivados.md")
+    for bad in ("- 2026-11-21 | A | b | | javascript:x", "- 2026-11-21 | A | b\n- x | | |"):
+        with pytest.raises(ValueError):
+            writer.append_archive_index(bad)
+    linked = VaultWriter(vault, routes={}, archive_index_note="enlace/Archivados.md")
+    with pytest.raises(ValueError):
+        linked.append_archive_index("- 2026-11-21 | Otros | a.pdf |  |")
+    # Sin importe ni enlace (p. ej. contrato o enlace fuera de Drive descartado)
+    from alfred.vault.archive import archive_index_line
+
+    proposal_plain = _parse(_answer(categoria="contrato", importe=None, vencimiento=None))
+    line = archive_index_line(TODAY, proposal_plain, "https://evil.example/file")
+    assert writer.append_archive_index(line) == "Archivados.md"
+
+
+async def test_active_proposal_ignores_set_category_outside_categories(env):
+    context, _, mcp = env
+    buttons = await _proposal_buttons(context)
+    forged = await _press(context, buttons["🗂️ Cambiar carpeta"].replace("cat:", "set-inventada:"))
+    forged.edit_message_text.assert_not_called()
+    mcp.call_json.assert_not_called()
+
+
+# ---------------------------------------------------------------- puente Gmail (ADR-041)
+
+
+def test_outbox_path_for_validates_references(tmp_path):
+    outbox = DriveOutbox(tmp_path / "outbox")
+    reference = outbox.save("factura.pdf", b"%PDF")
+    path = outbox.path_for(reference)
+    assert path.read_bytes() == b"%PDF"
+    for bad in ("", "adjunto:zz/x.pdf", "adjunto:abcdef12/../x", "adjunto:abcdef12/x.pdf", "otro"):
+        with pytest.raises(ValueError):
+            outbox.path_for(bad)
+    folder = path.parent
+    (folder / "link.pdf").symlink_to(path)
+    with pytest.raises(ValueError):
+        outbox.path_for(f"adjunto:{folder.name}/link.pdf")
+
+
+async def test_gmail_attachment_button_stages_and_proposes_without_uploading(env):
+    context, orchestrator, mcp = env
+    outbox = context.bot_data["drive_outbox"]
+    staged_ref = outbox.save("Factura luz.pdf", b"%PDF-1.7 datos")
+    context.bot.send_message = AsyncMock()
+    mcp.call_json = AsyncMock(
+        return_value={"status": "staged", "reference": staged_ref, "filename": "Factura luz.pdf"}
+    )
+    query = await _press(context, "gmatt:18c2ab34ef56aa01:1.2")
+
+    mcp.call_json.assert_awaited_once_with(
+        "gmail_stage_attachment", {"message_id": "18c2ab34ef56aa01", "part_id": "1.2"}
+    )
+    sent = context.bot.send_message.await_args.kwargs
+    assert "Archivar en Google Drive" in sent["text"]
+    assert sent["reply_markup"] is not None
+    orchestrator.record_exchange.assert_not_called()
+    query.edit_message_text.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "data", ["gmatt:XYZ:1", "gmatt:18c2ab34ef56aa01:1;rm", "gmatt:18c2ab34ef56aa01:", "gmatt:"]
+)
+async def test_gmail_attachment_button_rejects_forged_ids(env, data):
+    context, _, mcp = env
+    mcp.call_json = AsyncMock()
+    await _press(context, data)
     mcp.call_json.assert_not_called()

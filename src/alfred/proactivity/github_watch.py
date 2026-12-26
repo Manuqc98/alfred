@@ -5,7 +5,11 @@ Metadata y Pull requests en lectura) consulta la API de GitHub y avisa una vez d
 
 - cada ejecución de CI que termina en fallo (la última de cada workflow y rama), y otra vez cuando
   ese mismo workflow y rama vuelve a pasar;
-- cada pull request abierto que no se había visto.
+- cada pull request abierto que no se había visto;
+- cada pull request abierto, no borrador, que lleva `GITHUB_STALE_PR_DAYS` días sin cambios (una
+  vez, y otra si vuelve a cambiar y a pararse).
+
+De cada CI fallido nuevo se pide el detalle de sus jobs para decir qué job y qué paso fallaron.
 
 Los títulos, ramas y nombres de workflow los puede escribir un tercero (un PR desde un fork, un
 bot): se muestran en Telegram escapados y recortados, pero nunca se guardan en el historial de la
@@ -44,6 +48,10 @@ FIRST_SEEN_WINDOW = timedelta(hours=24)
 MAX_ALERT_LINES = 12
 MAX_TRACKED_RUNS = 60
 TEXT_LIMIT = 80
+# Detalle de jobs: solo para los fallos nuevos y como mucho estos por revisión
+MAX_FAILURE_DETAILS = 12
+JOBS_PER_RUN = 30
+DETAIL_LIMIT = 40
 
 FAILED_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure"})
 PASSED_CONCLUSIONS = frozenset({"success"})
@@ -79,6 +87,8 @@ class PullInfo:
     title: str
     author: str
     url: str
+    updated_at: Optional[datetime] = None
+    draft: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,6 +105,8 @@ class GitHubReport:
     state: Dict[str, Any]
     text: str = ""
     record_text: str = ""
+    # Fallos nuevos de esta revisión, (repo, id de ejecución), para pedir el detalle de sus jobs
+    failed_runs: Tuple[Tuple[str, int], ...] = ()
 
 
 def parse_repo_list(raw: str) -> List[str]:
@@ -200,6 +212,8 @@ def parse_pulls(payload: Any) -> Tuple[PullInfo, ...]:
                 title=_clean(item.get("title") or "(sin título)"),
                 author=_clean(user.get("login") if isinstance(user, Mapping) else "?", 40),
                 url=_github_url(item.get("html_url")),
+                updated_at=_parse_time(item.get("updated_at")),
+                draft=item.get("draft") is True,
             )
         )
     return tuple(pulls)
@@ -216,7 +230,13 @@ def _repo_state(state: Mapping[str, Any], repo: str) -> Optional[Dict[str, Any]]
         return None
     runs = stored.get("runs")
     pulls = stored.get("pulls")
+    stale = stored.get("stale")
     return {
+        "stale": {
+            str(number): str(moment)
+            for number, moment in (stale.items() if isinstance(stale, Mapping) else ())
+            if str(number).isdigit() and isinstance(moment, str) and len(moment) <= 40
+        },
         "runs": {
             str(key): {"id": value["id"], "failed": bool(value.get("failed"))}
             for key, value in (runs.items() if isinstance(runs, Mapping) else ())
@@ -229,7 +249,12 @@ def _repo_state(state: Mapping[str, Any], repo: str) -> Optional[Dict[str, Any]]
 
 
 def evaluate_github(
-    previous: Mapping[str, Any], snapshots: Sequence[RepoSnapshot], now: datetime
+    previous: Mapping[str, Any],
+    snapshots: Sequence[RepoSnapshot],
+    now: datetime,
+    *,
+    details: Optional[Mapping[Tuple[str, int], str]] = None,
+    stale_pr_days: int = 0,
 ) -> GitHubReport:
     """Compara lo visto con el estado guardado y devuelve el estado nuevo y el aviso.
 
@@ -246,16 +271,20 @@ def evaluate_github(
     valid = [snap for snap in snapshots if is_valid_repo(snap.repo)]
     first_time = {snap.repo for snap in valid if snap.repo not in state}
     for snap in valid:
-        state.setdefault(snap.repo, {"runs": {}, "pulls": []})
+        state.setdefault(snap.repo, {"runs": {}, "pulls": [], "stale": {}})
 
     failed_lines: List[str] = []
     fixed_lines: List[str] = []
     pull_lines: List[str] = []
+    stale_lines: List[str] = []
+    failed_runs: List[Tuple[str, int]] = []
     repos_with_news: List[str] = []
     deferred = 0
+    detail_map = details or {}
 
     def has_room() -> bool:
-        return len(failed_lines) + len(fixed_lines) + len(pull_lines) < MAX_ALERT_LINES
+        used = len(failed_lines) + len(fixed_lines) + len(pull_lines) + len(stale_lines)
+        return used < MAX_ALERT_LINES
 
     def note(repo: str) -> None:
         if repo not in repos_with_news:
@@ -274,6 +303,9 @@ def evaluate_github(
             line = ""
             if failed and (snap.repo not in first_time or recent):
                 line = f"❌ <b>{repo_html}</b>: {_link(label, run.url)}"
+                detail = detail_map.get((snap.repo, run.run_id))
+                if detail:
+                    line += escape_html(detail)
             elif not failed and before is not None and before["failed"]:
                 line = f"✅ <b>{repo_html}</b>: vuelve a pasar {_link(label, run.url)}"
             if line:
@@ -281,6 +313,8 @@ def evaluate_github(
                     deferred += 1
                     continue  # Sin apuntar en el estado: se avisará en la siguiente revisión
                 (failed_lines if failed else fixed_lines).append(line)
+                if failed:
+                    failed_runs.append((snap.repo, run.run_id))
                 note(snap.repo)
             runs_state[run.key] = {"id": run.run_id, "failed": failed}
         if len(runs_state) > MAX_TRACKED_RUNS:
@@ -305,7 +339,36 @@ def evaluate_github(
             still_open.append(pull.number)
         state[snap.repo]["pulls"] = sorted(set(still_open))
 
-    lines = failed_lines + fixed_lines + pull_lines
+    if stale_pr_days > 0:
+        limit = timedelta(days=stale_pr_days)
+        for snap in valid:
+            stale_state: Dict[str, str] = state[snap.repo].setdefault("stale", {})
+            open_numbers = {str(pull.number) for pull in snap.pulls}
+            for number in [n for n in stale_state if n not in open_numbers]:
+                stale_state.pop(number, None)
+            repo_html = escape_html(snap.repo)
+            for pull in snap.pulls:
+                if pull.draft or pull.updated_at is None or now - pull.updated_at < limit:
+                    continue
+                stamp = pull.updated_at.isoformat()
+                if stale_state.get(str(pull.number)) == stamp:
+                    continue  # Ya avisado; se rearma si el PR vuelve a cambiar
+                if not has_room():
+                    deferred += 1
+                    continue
+                days = (now - pull.updated_at).days
+                stale_lines.append(
+                    f"⏳ <b>{repo_html}</b>: {_link(f'#{pull.number} {pull.title}', pull.url)} "
+                    f"sin cambios desde hace {days} días"
+                )
+                stale_state[str(pull.number)] = stamp
+                note(snap.repo)
+
+    for repo_state in state.values():
+        if not repo_state.get("stale"):
+            repo_state.pop("stale", None)  # Sin PR parados no se guarda la clave
+
+    lines = failed_lines + fixed_lines + pull_lines + stale_lines
     if not lines:
         return GitHubReport(state=state)
     if deferred:
@@ -317,10 +380,15 @@ def evaluate_github(
         counts.append(f"{len(fixed_lines)} CI recuperado(s)")
     if pull_lines:
         counts.append(f"{len(pull_lines)} pull request(s) nuevo(s)")
+    if stale_lines:
+        counts.append(f"{len(stale_lines)} pull request(s) parado(s)")
     # En el historial, solo recuentos y nombres de repos propios: nada escrito por terceros
     record = f"Novedades de GitHub: {', '.join(counts)} en {', '.join(repos_with_news)}."
     return GitHubReport(
-        state=state, text="\n".join(["🐙 <b>GitHub</b>", *lines]), record_text=record
+        state=state,
+        text="\n".join(["🐙 <b>GitHub</b>", *lines]),
+        record_text=record,
+        failed_runs=tuple(failed_runs),
     )
 
 
@@ -346,6 +414,52 @@ async def _get(client: httpx.AsyncClient, path: str, params: Mapping[str, Any]) 
         raise GitHubAuthError("token rechazado")
     response.raise_for_status()
     return response.json()
+
+
+def parse_failure_detail(payload: Any) -> str:
+    """« — job «…» · paso «…»» del primer job fallido de la ejecución, o "" si no se sabe."""
+    jobs = payload.get("jobs") if isinstance(payload, Mapping) else None
+    for job in jobs if isinstance(jobs, list) else []:
+        if not isinstance(job, Mapping) or job.get("conclusion") not in FAILED_CONCLUSIONS:
+            continue
+        job_name = _clean(job.get("name"), DETAIL_LIMIT)
+        if not job_name:
+            continue
+        detail = f" — job «{job_name}»"
+        steps = job.get("steps")
+        for step in steps if isinstance(steps, list) else []:
+            if isinstance(step, Mapping) and step.get("conclusion") in FAILED_CONCLUSIONS:
+                step_name = _clean(step.get("name"), DETAIL_LIMIT)
+                if step_name:
+                    detail += f" · paso «{step_name}»"
+                break
+        return detail
+    return ""
+
+
+async def fetch_failure_details(
+    client: httpx.AsyncClient, failed_runs: Sequence[Tuple[str, int]]
+) -> Dict[Tuple[str, int], str]:
+    """Job y paso que fallaron, para como mucho `MAX_FAILURE_DETAILS` ejecuciones."""
+    details: Dict[Tuple[str, int], str] = {}
+    for repo, run_id in list(failed_runs)[:MAX_FAILURE_DETAILS]:
+        if not is_valid_repo(repo) or _positive_int(run_id) is None:
+            continue
+        try:
+            payload = await _get(
+                client,
+                f"/repos/{repo}/actions/runs/{run_id}/jobs",
+                {"filter": "latest", "per_page": JOBS_PER_RUN},
+            )
+        except GitHubAuthError:
+            raise
+        except (httpx.HTTPError, ValueError) as err:
+            logger.info("GitHub: sin detalle de un fallo de CI (%s).", type(err).__name__)
+            continue
+        detail = parse_failure_detail(payload)
+        if detail:
+            details[(repo, run_id)] = detail
+    return details
 
 
 async def list_active_repos(client: httpx.AsyncClient, now: datetime) -> List[str]:

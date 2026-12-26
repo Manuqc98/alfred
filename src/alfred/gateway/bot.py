@@ -25,8 +25,11 @@ from alfred.gateway.handlers import (
     callback_query_handler,
     clear_command,
     document_message_handler,
+    due_dates_command,
     error_handler,
+    health_command,
     leer_command,
+    markets_command,
     nota_command,
     photo_message_handler,
     ping_command,
@@ -34,6 +37,7 @@ from alfred.gateway.handlers import (
     routines_command,
     shutdown_command,
     sleep_command,
+    spending_command,
     start_command,
     status_command,
     termo_command,
@@ -43,6 +47,7 @@ from alfred.gateway.handlers import (
     usage_command,
     voice_message_handler,
     wake_command,
+    wealth_command,
 )
 from alfred.gym.planner import GymPlanner
 from alfred.health.receiver import HealthReceiver
@@ -67,6 +72,11 @@ DEFAULT_COMMANDS = [
     BotCommand("rutinas", "Planificar la semana de gimnasio"),
     BotCommand("termo", "Estado y control directo del termo"),
     BotCommand("consumo", "Gasto estimado de Gemini este mes"),
+    BotCommand("patrimonio", "Patrimonio neto y KPIs de Folio (sin IA)"),
+    BotCommand("gastos", "Gastos del mes en Folio (sin IA)"),
+    BotCommand("vencimientos", "Vencimientos de VENCIMIENTOS.md (sin IA)"),
+    BotCommand("mercados", "Tradeando y medias de 200 semanas (sin IA)"),
+    BotCommand("salud", "Resumen del reloj: anoche y la semana (sin IA)"),
     BotCommand("reminders", "Ver y cancelar recordatorios y tareas programadas"),
     BotCommand("nota", "Captura rápida en el vault"),
     BotCommand("leer", "Enlaces pendientes de leer"),
@@ -117,6 +127,11 @@ def create_bot_application(
             logger.info("Iniciando conexiones con servidores MCP...")
             await mcp_manager.start()
             logger.info("MCP Manager activo con %d herramientas.", len(mcp_manager.get_tools()))
+            if orchestrator:
+                visible, hidden, chars = orchestrator.catalog_stats()
+                logger.info(
+                    "Catálogo LLM: %d visibles, %d ocultas, %d caracteres", visible, hidden, chars
+                )
 
         try:
             await app.bot.set_my_commands(DEFAULT_COMMANDS)
@@ -223,6 +238,11 @@ def create_bot_application(
     application.add_handler(CommandHandler("rutinas", routines_command))
     application.add_handler(CommandHandler("termo", termo_command))
     application.add_handler(CommandHandler("consumo", usage_command))
+    application.add_handler(CommandHandler("patrimonio", wealth_command))
+    application.add_handler(CommandHandler("gastos", spending_command))
+    application.add_handler(CommandHandler("vencimientos", due_dates_command))
+    application.add_handler(CommandHandler("mercados", markets_command))
+    application.add_handler(CommandHandler("salud", health_command))
     application.add_handler(CommandHandler("reminders", reminders_command))
     application.add_handler(CommandHandler("nota", nota_command))
     application.add_handler(CommandHandler("leer", leer_command))

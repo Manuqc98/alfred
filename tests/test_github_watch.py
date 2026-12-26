@@ -628,3 +628,148 @@ async def test_a_rate_limit_403_is_not_counted_as_missing_permissions(headers):
     async with _client(handler) as client:
         fetched = await fetch_snapshots(client, [REPO])
     assert fetched.failures == 1 and fetched.denied == 0
+
+
+# ---------------------------------------------------------------- detalle de jobs y PR parados
+
+
+def _snapshot_of(runs=(), pulls=()):
+    return RepoSnapshot(REPO, parse_runs({"workflow_runs": list(runs)}, REPO), tuple(pulls))
+
+
+def test_new_failures_are_listed_and_details_are_escaped():
+    previous = evaluate_github({}, [_snapshot_of([_run(10, "success")])], NOW).state
+    snap = _snapshot_of([_run(11)])
+    dry = evaluate_github(previous, [snap], NOW)
+    assert dry.failed_runs == ((REPO, 11),)
+    detail = github_watch.parse_failure_detail(
+        {
+            "jobs": [
+                {"name": "lint", "conclusion": "success", "steps": []},
+                {
+                    "name": "tests <b>",
+                    "conclusion": "failure",
+                    "steps": [
+                        {"name": "setup", "conclusion": "success"},
+                        {"name": "pytest " + "x" * 80, "conclusion": "failure"},
+                    ],
+                },
+            ]
+        }
+    )
+    assert detail.startswith(" — job «tests <b>» · paso «pytest")
+    report = evaluate_github(previous, [snap], NOW, details={(REPO, 11): detail})
+    assert "job «tests &lt;b&gt;»" in report.text
+    assert "pytest" not in report.record_text
+    assert github_watch.parse_failure_detail({"jobs": "x"}) == ""
+
+
+async def test_failure_details_only_for_listed_runs_and_capped():
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        assert request.url.params["filter"] == "latest"
+        return httpx.Response(
+            200, json={"jobs": [{"name": "build", "conclusion": "failure", "steps": []}]}
+        )
+
+    runs = [(REPO, n) for n in range(1, 20)] + [("../x", 3)]
+    async with _client(handler) as client:
+        details = await github_watch.fetch_failure_details(client, runs)
+    assert len(asked) == github_watch.MAX_FAILURE_DETAILS
+    assert details[(REPO, 1)] == " — job «build»"
+
+
+def _stale_pull(number, days, draft=False):
+    return PullInfo(
+        number, "Arreglo", "octocat", "", updated_at=NOW - timedelta(days=days), draft=draft
+    )
+
+
+def test_stale_prs_alert_once_and_rearm_when_updated():
+    previous = evaluate_github({}, [_snapshot_of()], NOW).state
+    snap = _snapshot_of(
+        pulls=[_stale_pull(5, 10), _stale_pull(6, 10, draft=True), _stale_pull(7, 2)]
+    )
+    seen = evaluate_github(
+        previous, [_snapshot_of(pulls=snap.pulls)], NOW
+    ).state  # Los PR ya vistos
+    off = evaluate_github(seen, [snap], NOW, stale_pr_days=0)
+    assert off.text == ""
+
+    report = evaluate_github(seen, [snap], NOW, stale_pr_days=7)
+    assert "⏳" in report.text and "#5" in report.text and "#6" not in report.text
+    assert "#7" not in report.text and "1 pull request(s) parado(s)" in report.record_text
+    again = evaluate_github(report.state, [snap], NOW, stale_pr_days=7)
+    assert again.text == ""
+
+    touched = _snapshot_of(pulls=[_stale_pull(5, 8)])
+    rearmed = evaluate_github(again.state, [touched], NOW, stale_pr_days=7)
+    assert "#5" in rearmed.text
+    closed = evaluate_github(rearmed.state, [_snapshot_of()], NOW, stale_pr_days=7)
+    assert "stale" not in closed.state[REPO]
+
+
+def test_parse_pulls_reads_draft_and_updated_at():
+    (pull,) = parse_pulls([{**_pull(3), "draft": True, "updated_at": "2026-11-01T10:00:00Z"}])
+    assert pull.draft and pull.updated_at == datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc)
+
+
+def test_legacy_state_without_stale_key_is_read_cleanly():
+    legacy = {REPO: {"runs": {}, "pulls": [5]}}
+    snap = _snapshot_of(pulls=[_stale_pull(5, 10)])
+    report = evaluate_github(legacy, [snap], NOW, stale_pr_days=7)
+    assert "⏳" in report.text and "#5" in report.text
+
+
+async def test_engine_sends_ci_alert_when_jobs_fail_and_skips_jobs_for_already_seen(
+    tmp_path, monkeypatch
+):
+    db_file = tmp_path / "g2.db"
+    await init_db(db_file)
+    settings = _settings(
+        telegram_allowed_user_id=123456789,
+        database_path=db_file,
+        github_token="ghp_secreto",
+        github_watch_repos=REPO,
+    )
+    app = MagicMock()
+    app.bot.send_message = AsyncMock()
+    orchestrator = MagicMock()
+    orchestrator.record_proactive_message = AsyncMock()
+    app.bot_data = {
+        "allowed_user_id": 123456789,
+        "alfred_tone": "jarvis",
+        "is_sleeping": False,
+        "orchestrator": orchestrator,
+        "mcp_manager": MagicMock(),
+    }
+    runs_data: list = []
+    job_requests: list[str] = []
+
+    def handler(request):
+        if request.url.path.endswith("/jobs"):
+            job_requests.append(request.url.path)
+            return httpx.Response(500, json={"message": "boom"})
+        if request.url.path.endswith("/actions/runs"):
+            return httpx.Response(200, json={"workflow_runs": runs_data})
+        return httpx.Response(200, json=[])
+
+    monkeypatch.setattr(github_watch, "build_client", lambda token: _client(handler))
+    engine = ProactivityEngine(app, settings)
+
+    # Siembra inicial
+    assert await engine.run_watcher(GITHUB_WATCHER, now=_at(12)) == []
+    assert job_requests == []
+
+    # Fallo nuevo: consulta /jobs, falla con 500, pero el aviso sale igual sin job/paso
+    runs_data[:] = [_run(11, age_hours=0)]
+    sent = await engine.run_watcher(GITHUB_WATCHER, now=_at(12, 30))
+    assert len(sent) == 1
+    assert "job «" not in sent[0]
+    assert len(job_requests) == 1
+
+    # Siguiente revisión con el mismo fallo ya avisado: no vuelve a pedir /jobs
+    assert await engine.run_watcher(GITHUB_WATCHER, now=_at(13)) == []
+    assert len(job_requests) == 1

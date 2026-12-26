@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import stat
+import time
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -30,6 +31,9 @@ DRIVE_UPLOAD_TIMEOUT_SECONDS = 300.0  # Hasta 20 MB por una conexión doméstica
 # Mismos plazos que el cliente por defecto del SDK: el servidor puede mantener abierto el flujo SSE
 MCP_HTTP_TIMEOUT = httpx2.Timeout(30.0, read=300.0)
 MAX_TOKEN_FILE_BYTES = 4096
+# Como mucho un intento de reconexión cada 5 minutos por servidor (salvo el botón de /status)
+RECONNECT_COOLDOWN_SECONDS = 300.0
+CLOSE_STACK_TIMEOUT_SECONDS = 5.0
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _ENV_VAR_PATTERN = re.compile(r"\$\{?([A-Za-z0-9_]+)\}?")
 _CONNECTION_ERROR_PHRASES = (
@@ -169,6 +173,7 @@ class MCPManager:
         self._connect_locks: Dict[str, asyncio.Lock] = {}
         self._inflight: Dict[str, int] = {}
         self._idle_tasks: Dict[str, asyncio.Task[None]] = {}
+        self._last_reconnect: Dict[str, float] = {}
 
     def _load_servers_config(self) -> Dict[str, Any]:
         if not self.config_path.exists():
@@ -266,6 +271,46 @@ class MCPManager:
                 return False
             self._server_configs[name] = conf
             return await self._connect(name, conf)
+
+    def is_connected(self, name: str) -> bool:
+        """Indica si el servidor tiene una sesión abierta."""
+        return name in self._sessions
+
+    def _in_reconnect_cooldown(self, name: str) -> bool:
+        last = self._last_reconnect.get(name)
+        return last is not None and time.monotonic() - last < RECONNECT_COOLDOWN_SECONDS
+
+    async def _drop_server(self, name: str) -> None:
+        """Olvida la sesión del servidor y cierra limpiamente su tarea propietaria."""
+        await self._disconnect_server(name, restore_lazy_tools=name in self._lazy_tools)
+
+    async def reconnect_server(self, name: str, *, force: bool = False) -> bool:
+        """Cierra la sesión del servidor (si la hay) y vuelve a conectarlo.
+
+        Respeta un enfriamiento de `RECONNECT_COOLDOWN_SECONDS` por servidor para no martillear
+        un servicio caído; `force=True` (botón de /status) lo salta.
+        """
+        conf = self._load_servers_config().get(name)
+        if not conf or conf.get("disabled", False):
+            return False
+        if not force and self._in_reconnect_cooldown(name):
+            return name in self._sessions
+        self._last_reconnect[name] = time.monotonic()
+        self._server_configs[name] = conf
+        await self._drop_server(name)
+        logger.info("Reconectando servidor MCP '%s'...", name)
+        return await self._connect(name, conf)
+
+    async def ensure_http_servers(self) -> None:
+        """Reconecta los servidores HTTP activos declarados que no están conectados (con enfriamiento)."""
+        for name, conf in self._load_servers_config().items():
+            if (
+                conf.get("url")
+                and not conf.get("disabled", False)
+                and not conf.get("lazy", False)
+                and name not in self._sessions
+            ):
+                await self.reconnect_server(name)
 
     @staticmethod
     def _stdio_params(s_conf: Dict[str, Any], env_map: Dict[str, str]) -> StdioServerParameters:
@@ -411,7 +456,9 @@ class MCPManager:
             try:
                 await server_stack.aclose()
             except Exception as close_error:
-                logger.debug("Aviso al cerrar sesión MCP '%s': %s", s_name, close_error)
+                logger.debug(
+                    "Aviso al cerrar sesión MCP '%s' (%s).", s_name, _error_type_name(close_error)
+                )
 
         # Cada servidor vive en su propia tarea para permitir arranque paralelo y cierre individual
         # respetando la afinidad de tarea que exige anyio para sus cancel scopes.
@@ -451,9 +498,9 @@ class MCPManager:
             stop_event.set()
         if owner_task is not None:
             try:
-                await owner_task
+                await asyncio.wait_for(owner_task, CLOSE_STACK_TIMEOUT_SECONDS)
             except Exception as e:
-                logger.debug("Aviso al detener tarea MCP '%s': %s", s_name, e)
+                logger.debug("Aviso al detener tarea MCP '%s' (%s).", s_name, _error_type_name(e))
 
         for tool_name in [t for t, srv in self._tool_to_server.items() if srv == s_name]:
             self._tool_to_server.pop(tool_name, None)
@@ -643,6 +690,11 @@ class MCPManager:
             )
             return combined
         except Exception as e:
+            # Solo fallos de transporte: un error de la propia herramienta no se reintenta
+            if not isinstance(e, (MCPToolError, PermissionError)) and self._is_http_server(
+                server_name
+            ):
+                return await self._retry_http_call(server_name, name, arguments, e)
             err_str = str(e)
             if server_name == OBSIDIAN_SERVER and (
                 isinstance(e, TimeoutError)
@@ -658,6 +710,29 @@ class MCPManager:
                 self._inflight[server_name] = remaining
                 if remaining == 0 and server_name in self._sessions:
                     self._schedule_idle_disconnect(server_name)
+
+    def _is_http_server(self, server_name: str) -> bool:
+        conf = self._load_servers_config().get(server_name) or {}
+        return bool(conf.get("url"))
+
+    async def _retry_http_call(
+        self, server_name: str, name: str, arguments: Dict[str, Any], error: Exception
+    ) -> str:
+        """Fallo de transporte en un servidor HTTP: una reconexión y un único reintento."""
+        # Solo el tipo: el mensaje de un error HTTP puede llevar cabeceras
+        logger.warning(
+            "Fallo de transporte en '%s' (%s); reconectando.", server_name, _error_type_name(error)
+        )
+        if self._in_reconnect_cooldown(server_name):
+            # Dentro del enfriamiento no se reconecta: se olvida la sesión muerta para que
+            # `ensure_http_servers` la recupere después, y no se reintenta sobre ella
+            await self._drop_server(server_name)
+            raise error
+        if not await self.reconnect_server(server_name) or server_name not in self._sessions:
+            raise error
+        if self._tool_to_server.get(name) != server_name:
+            raise error
+        return await self._execute_session_tool(server_name, name, arguments)
 
     async def close(self) -> None:
         """Cierra todas las sesiones MCP de forma limpia."""

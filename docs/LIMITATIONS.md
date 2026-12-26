@@ -60,7 +60,8 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
   - Cubre IBKR, ING (5 cuentas), Kutxabank, N26 y Trade Republic: es la única fuente del patrimonio consolidado (ADR-029).
   - Sus datos son tan recientes como la última sincronización de Folio (`ledger_import_status` lo dice). Folio reintenta solo a los proveedores que fallan (por defecto a los 15, 60 y 180 minutos); si uno lleva 2 días o más sin sincronizar, el vigilante `folio_consents` avisa, pero no sabe la causa: `ledger_consents` no la trae.
   - Alfred no renueva consentimientos: solo indica cómo. La URL del banco se pide a Folio y hay que abrirla en el portátil, porque la redirección vuelve a `localhost`.
-  - Si Folio no estaba en marcha cuando arrancó Alfred, las `ledger_*` no aparecen en la conversación hasta reiniciar Alfred; el vigilante de consentimientos sí reconecta solo a las 09:30.
+  - Si Folio no estaba en marcha cuando arrancó Alfred, cada turno intenta conectarlo (`ensure_http_servers`) y `/status` ofrece «🔌 Reconectar Folio» (ADR-042). Las reconexiones automáticas de un mismo servidor esperan 5 minutos entre sí.
+  - Al reconectar, la sesión vieja se cierra desde otra tarea: anyio puede dejar un error de cierre, que se ignora (solo queda su tipo en el log).
   - Si falta `~/.config/folio/token`, Folio se omite al arrancar (aviso en el log).
   - El vigilante de consentimientos no borra eventos: si renuevas antes de tiempo, el evento se mueve a la nueva fecha; si caduca y Folio lo marca `expired`, solo avisa por Telegram y el evento antiguo queda en el calendario. Un evento movido o duplicado a mano no se detecta salvo por su marcador.
   - Una conexión HTTP abierta en caliente desde el vigilante se cierra al apagar Alfred desde otra tarea; anyio puede dejar un aviso en el log (`debug`) al cerrar, sin efecto en los datos.
@@ -72,6 +73,8 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - Cambiar el título o la fecha de un vencimiento lo convierte en otro: sus avisos empiezan de cero.
 - El tiempo no aparece en el briefing hasta definir `WEATHER_LATITUDE` y `WEATHER_LONGITUDE`.
 - El aviso de sesión de Tradeando del briefing no conoce los festivos de EE. UU.
+- `timers` del vigilante del PC: un timer que nunca se ha disparado no se puede evaluar. La presión de memoria solo existe con PSI en el kernel (`/proc/pressure/memory`); sin ella, esa comprobación se omite.
+- «🔁 Reiniciar un servicio» solo cubre servicios `--user` listados; una unidad cuyo `callback_data` supere los 64 bytes de Telegram no aparece en el menú.
 - Duchas del termo tras un entreno (ADR-020): solo cuentan los eventos con hora que lleven una de las palabras de `TERMO_SKIP_SHOWER_KEYWORDS` en el título. Un entreno añadido después de las 11:45 no quita la ducha ese día, y uno cancelado después de las 07:45 no la devuelve: hay que pedírselo a Alfred.
 
 ### F. Datos del reloj (app «Alfred Salud», ADR-019)
@@ -138,3 +141,10 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
   - No distingue entre Alfred caído, portátil apagado y falta de red.
   - Si el portátil se apaga cada noche, la comprobación necesita un horario o un margen que lo tenga en cuenta.
 - **Extractos hacia Folio:** el tipo de cuenta de un PDF de ING lo detecta Folio. Si no lo reconoce, lo rechaza y hay que convertirlo a mano con su herramienta.
+
+### I. Integraciones de 2026-12-26 (ADR-037 a ADR-042)
+- **stocks200WMA:** solo el esquema v2 del bot. Si el bot cambia su base, Alfred deja de leerla («esquema no compatible») hasta adaptar el código. Los datos son tan recientes como el último ciclo del bot.
+- **Cierre de la SM1:** depende del modo `--cierre-jornada` del bot y de su contrato v1; viene apagado hasta probarlo. Si el bot no conoce resultados o cuotas de cierre, lo indica en sus avisos.
+- **Watchlist en streaming:** TMDB identifica por título y año exactos (±1 año); los títulos traducidos de forma distinta salen «sin identificar» durante 30 días. Las plataformas se casan por nombre con una tabla cerrada: una plataforma nueva o renombrada no aparece hasta añadirla. Con muchas películas sin caché, la primera consulta deja algunas «sin comprobar todavía» (25 s de plazo).
+- **Adjuntos de Gmail:** solo en el camino de la checklist de correo del heartbeat, hasta 3 botones. El adjunto queda dos veces en `DRIVE_OUTBOX_DIR` (la copia de Gmail y la de la propuesta) hasta la purga de 24 h.
+- **Pull requests parados:** se mide por `updated_at`, que cambia con cualquier comentario o etiqueta.

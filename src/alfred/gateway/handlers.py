@@ -51,6 +51,13 @@ from alfred.gateway.media import (
     text_message_handler,
     voice_message_handler,
 )
+from alfred.gateway.quick import (
+    due_dates_command,
+    health_command,
+    markets_command,
+    spending_command,
+    wealth_command,
+)
 from alfred.gateway.turn import (
     MAX_APPROVAL_INTRO_CHARS,
     MAX_REPLY_CONTEXT_CHARS,
@@ -140,6 +147,11 @@ __all__ = [
     "think_command",
     "tone_command",
     "usage_command",
+    "due_dates_command",
+    "health_command",
+    "markets_command",
+    "spending_command",
+    "wealth_command",
     "voice_message_handler",
     "wake_command",
 ]

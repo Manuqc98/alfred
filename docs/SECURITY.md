@@ -38,11 +38,12 @@ El agente las invoca de forma autónoma:
 - **Gimnasio (Hevy):** `hevy_query_sql` (`mode=ro`), `hevy_exercise_progression`, `hevy_get_folders`, `hevy_list_routines`, `hevy_search_exercises`, `hevy_check_new_workouts`, `hevy_sync`, `hevy_sync_csv`, `hevy_sync_incremental`, `hevy_regenerate_dashboards`, `hevy_create_folder`, `hevy_create_routine`, `hevy_update_routine`.
 - **Agenda y Tareas:** `gcal_status`, `gcal_list_events`, `gcal_create_event`, `gcal_update_event`, `gtasks_list_tasks`, `gtasks_create_task`, `gtasks_update_task`.
 - **Folio (MCP HTTP de solo lectura, ADR-028/029/030), única fuente financiera:** `ledger_import_status`, `ledger_balances`, `ledger_positions`, `ledger_net_worth`, `ledger_consents`, `ledger_spending`. Devuelven agregados; Folio no expone movimientos uno a uno. Cualquier `ledger_*` nueva que apareciera no está en el YAML, así que caería en `confirm` por defecto y nunca sería `auto` ni entraría en tareas de fondo.
-- **Lectura y Cine:** `books_search`, `books_get_summary`, `books_sync`, `letterboxd_search`, `letterboxd_get_summary`, `letterboxd_sync`.
+- **Lectura y Cine:** `books_search`, `books_get_summary`, `books_sync`, `letterboxd_search`, `letterboxd_get_summary`, `letterboxd_sync`, `watchlist_streaming` (interna, TMDB con Bearer; vetada en tareas de fondo, ADR-040).
+- **Mercados:** `stocks200wma_status` (interna, lectura `mode=ro` de la SQLite del bot stocks200WMA, ADR-037).
 - **Web:** `web_search`, `web_browse`.
 - **Termo y lavadora (`wiz-termo-pvpc`):** `termo_plan`, `termo_estado`, `pvpc_precios`, `lavadora_mejor_inicio`, `lavadora_reservar`, `lavadora_cancelar`. Consultan el demonio local o guardan reservas de la lavadora; ninguna enciende ni apaga nada.
 - **Bot de Tradeando (`tradeando`):** `tradeando_status`, `tradeando_today`, `tradeando_why_no_entry`. Solo leen el estado que publica el bot; ninguna opera, envía alertas ni lanza backtests.
-- **Gmail (solo lectura, scope `gmail.readonly`):** `gmail_list_unread`, `gmail_search`, `gmail_read_thread`. El correo es la vía más probable de inyección de prompts (cualquiera puede escribirte): su contenido llega siempre como `<untrusted_external_content>` y Alfred no tiene herramientas para enviar, modificar ni borrar correo.
+- **Gmail (solo lectura, scope `gmail.readonly`):** `gmail_list_unread`, `gmail_search`, `gmail_read_thread` y `gmail_list_attachments` (oculta al LLM, ADR-041). El correo es la vía más probable de inyección de prompts (cualquiera puede escribirte): su contenido llega siempre como `<untrusted_external_content>` y Alfred no tiene herramientas para enviar, modificar ni borrar correo.
 - **Google Drive (scope `drive.metadata.readonly`, ADR-034):** `drive_search`. Solo metadatos. Otra persona puede compartirte un fichero con un nombre malicioso: los nombres llegan como `<untrusted_external_content>`, y las tareas de fondo no reciben la herramienta.
 - **Herramientas internas de Alfred:** `vault_append` (append-only, solo inbox y notas de captura), `vault_semantic_search` (solo lectura sobre el índice local FTS5/embeddings del vault, ADR-033), `memory_add`, `memory_replace`, `memory_remove` (ficheros de memoria del vault; con guardia dinámica de confirmación y botón «Deshacer», ver más abajo), `conversation_search`, `schedule_create`, `schedule_list`, `schedule_cancel`, `health_summary` (resúmenes del reloj calculados en código, sin texto libre del móvil).
 - **Borrados sin confirmación (decisión del usuario, ADR-012):** `gcal_delete_event`, `hevy_delete_routine`, `hevy_delete_folder`.
@@ -280,3 +281,34 @@ Alfred no abre puertos para Telegram. El receptor de salud es la única excepci�
 - Alfred solo pasa a Folio el nombre del fichero ya guardado; no escribe en la base de datos de Folio.
 - La respuesta de Folio se muestra escapada y recortada, y no se guarda en el historial.
 - Un estado `imported` con un código HTTP de error no se da por bueno.
+
+## 11. Integraciones de 2026-12-26 (ADR-037 a ADR-042)
+
+### Catálogo del LLM y reconexión de MCP (ADR-042)
+- **`LLM_HIDDEN_TOOLS`** (`agent/loop.py`) no se envían al LLM. Si el modelo las pide igualmente, recibe un error con su `ToolResult` (invariante 7) y la llamada no se ejecuta, antes incluso de mirar el `PermissionGate`. Ocultar no cambia el nivel de permiso: el código que las llama sigue pasando por `MCPManager.call_tool`, que bloquea `deny`.
+- **Reconexión HTTP:** solo servidores con `url` (Folio). Un `MCPToolError` o un `PermissionError` nunca se reintentan; un fallo de transporte reconecta y reintenta una vez, con 5 minutos mínimos entre reconexiones automáticas. En el log, solo el nombre del servidor y el tipo de error.
+
+### stocks200WMA (ADR-037)
+- Ruta absoluta, fichero normal y sin enlaces simbólicos; apertura `mode=ro` con tope de filas. Un esquema distinto del v2 no se lee.
+- Los nombres de los valores vienen de Yahoo a través del bot: se limpian (40 caracteres, sin controles) y se escapan en Telegram. En el historial del vigilante solo quedan los símbolos.
+
+### Cierre de jornada de la SM1 (ADR-038)
+- Mismo aislamiento que el pase del sábado: sin shell, entorno mínimo sin el `.env` de Alfred, sesión de procesos propia, 180 s y 256 KB. La salida se valida (contrato v1) y nunca va al log.
+
+### Vigilante del PC y servicios (ADR-039)
+- `systemctl` se llama sin shell, con `--` antes del nombre y un patrón cerrado de unidad (`*.service`). Solo servicios `--user` de la lista `restartable_units` del YAML local, que se relee al pulsar. Nunca `sudo`.
+- El reinicio pide confirmación y no lo puede pedir el LLM: solo el botón de `/status`.
+
+### Watchlist en streaming (ADR-040)
+- `TMDB_API_TOKEN` es `SecretStr` y va solo en la cabecera `Authorization` contra `api.themoviedb.org`; sin redirecciones ni proxies del entorno. Nunca va al log.
+- Salen hacia TMDB los títulos y años de la watchlist (datos públicos de Letterboxd del usuario). La ruta de `letterboxd.sqlite` es relativa al vault, sin `..` ni enlaces, y se abre en solo lectura.
+- Lo que devuelve TMDB se presenta envuelto como contenido externo; solo se aceptan plataformas de una tabla cerrada.
+
+### Adjuntos de Gmail hacia `#archivar` (ADR-041)
+- Gmail sigue en `gmail.readonly`. `gmail_stage_attachment` es `confirm` y además está oculta al LLM: solo la llama el botón `gmatt:`, que el usuario pulsa sobre un aviso del heartbeat.
+- Ids de mensaje y de parte validados con un patrón antes de llamar a Gmail; el `attachmentId` se vuelve a pedir en el momento. Tope de 20 MB antes y después de descargar.
+- Escritura en `DRIVE_OUTBOX_DIR` con nombre saneado, carpeta aleatoria 0700, `O_EXCL|O_NOFOLLOW` y 0600. Alfred vuelve a comprobar la referencia (`DriveOutbox.path_for`: patrón, dentro de la carpeta, sin enlaces, fichero normal, ≤ 20 MB).
+- El botón no sube nada: abre la propuesta de `#archivar`, con su LLM sin herramientas y su confirmación. El nombre del adjunto lo escribe un tercero: va saneado en el botón y en la propuesta.
+
+### Comandos sin LLM
+- `/patrimonio`, `/gastos`, `/vencimientos`, `/mercados` y `/salud` no escriben en `messages`: sus cifras no llegan a Gemini en el turno siguiente.

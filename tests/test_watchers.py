@@ -614,6 +614,9 @@ async def test_start_registers_all_enabled_watchers_from_single_table(runner_env
     settings.oddspapi_api_key = SecretStr("clave-prueba")
     settings.github_token = SecretStr("token-prueba")
     settings.deadman_ping_url = SecretStr("https://hc.example.com/ping/abc")
+    settings.stocks200wma_db_path = "/tmp/estado-200wma.sqlite3"
+    settings.sm1_close_enabled = True
+    settings.sm1_bot_dir = "/tmp/bot-sm1"
     engine = ProactivityEngine(app, settings)
     await engine.start()
 
@@ -1277,7 +1280,7 @@ def test_ing_monthly_watcher_registration_and_trigger():
     trigger = ING_MANUAL_EXTRACTS_WATCHER.trigger(settings, TZ)
     fire = trigger.get_next_fire_time(None, datetime(2027, 1, 3, 12, 0, tzinfo=TZ))
     assert (fire.date(), fire.hour, fire.minute) == (date(2027, 1, 3), 18, 0)
-    assert ING_MANUAL_EXTRACTS_WATCHER in WATCHERS and len(WATCHERS) == 11
+    assert ING_MANUAL_EXTRACTS_WATCHER in WATCHERS and len(WATCHERS) == 13
 
 
 def test_ing_monthly_reminder_hour_is_bounded():
@@ -1290,3 +1293,28 @@ def test_ing_monthly_reminder_hour_is_bounded():
                 telegram_allowed_user_id=1,
                 folio_ing_monthly_reminder_hour=bad,
             )
+
+
+def test_attachment_buttons_only_archivable_types_and_at_most_three():
+    from alfred.proactivity.heartbeat import attachment_buttons
+
+    listing = {
+        "attachments": [
+            {"part_id": "1", "filename": "a.pdf", "size": 10},
+            {"part_id": "2", "filename": "b.exe", "size": 10},
+            {"part_id": "3", "filename": "c.JPG", "size": 10},
+            {"part_id": "4", "filename": "d.docx", "size": 10},
+            {"part_id": "5", "filename": "e.pdf", "size": 10},
+            {"part_id": "../6", "filename": "f.pdf", "size": 10},
+            {"part_id": "7", "filename": "g.pdf", "size": "10"},
+        ]
+    }
+    rows = attachment_buttons([("aabbccdd11223344", listing)])
+    assert [row[0][1] for row in rows] == [
+        "gmatt:aabbccdd11223344:1",
+        "gmatt:aabbccdd11223344:3",
+        "gmatt:aabbccdd11223344:4",
+    ]
+    assert attachment_buttons([("no-hex!", listing)]) == ()
+    assert attachment_buttons([("aabbccdd11223344", None)]) == ()
+    assert all(len(row[0][1].encode()) <= 64 for row in rows)

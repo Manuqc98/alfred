@@ -63,6 +63,7 @@ DEEP_GATHER_TOOLS: FrozenSet[str] = frozenset(
         "health_summary",
         "tradeando_status",
         "tradeando_today",
+        "stocks200wma_status",
         "web_search",
         "web_browse",
         "conversation_search",

@@ -24,8 +24,10 @@ from alfred.tools import LocalToolRegistry
 from alfred.tools.capture import build_capture_tools
 from alfred.tools.gym import build_gym_tools
 from alfred.tools.health import build_health_tools
+from alfred.tools.markets import build_market_tools
 from alfred.tools.memory import build_memory_tools, build_search_tools
 from alfred.tools.schedule import build_schedule_tools
+from alfred.tools.streaming import build_streaming_tools
 from alfred.tools.vault import build_vault_tools
 from alfred.vault.capture import VaultWriter
 from alfred.vault.context import DEFAULT_EXCLUDED_DIRS, VaultMapCache
@@ -85,12 +87,16 @@ def main() -> None:
         timezone=settings.timezone,
         extra_notes=[settings.read_later_note],
         plan_dir=settings.gym_plan_dir,
+        archive_index_note=settings.archive_index_note,
     )
     local_tools = LocalToolRegistry()
     local_tools.register_many(build_memory_tools(long_term_memory))
     local_tools.register_many(build_search_tools(settings.database_path))
     local_tools.register_many(build_capture_tools(vault_writer))
     local_tools.register_many(build_health_tools(settings.database_path, settings.timezone))
+    if settings.stocks200wma_db_path.strip():
+        local_tools.register_many(build_market_tools(settings))
+    local_tools.register_many(build_streaming_tools(settings))
 
     vault_excluded = (*DEFAULT_EXCLUDED_DIRS, settings.alfred_vault_dir)
     vault_map = VaultMapCache(

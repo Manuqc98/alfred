@@ -335,21 +335,35 @@ def subprocess_env(
     env = {key: source[key] for key in ENV_PASSTHROUGH if source.get(key)}
     env.setdefault("PATH", DEFAULT_PATH)
     env.setdefault("TZ", settings.timezone)
-    env["SM1_PREMATCH_DIR"] = str(Path(settings.sm1_prematch_dir).expanduser())
+    if settings.sm1_prematch_dir.strip():
+        env["SM1_PREMATCH_DIR"] = str(Path(settings.sm1_prematch_dir).expanduser())
     return env
 
 
-def bot_command(settings: Settings) -> Tuple[Path, Sequence[str]]:
-    """(carpeta del bot, argv) del pase del sábado."""
+PASS_FLAG = "--pase-sabado"
+
+
+def bot_command(settings: Settings, flag: str = PASS_FLAG) -> Tuple[Path, Sequence[str]]:
+    """(carpeta del bot, argv) del modo pedido (`--pase-sabado`, `--cierre-jornada`)."""
     bot_dir = Path(settings.sm1_bot_dir).expanduser()
-    return bot_dir, (str(bot_dir / ".venv" / "bin" / "python"), "main.py", "--pase-sabado")
+    return bot_dir, (str(bot_dir / ".venv" / "bin" / "python"), "main.py", flag)
+
+
+@dataclass(frozen=True)
+class BotRun:
+    """Salida estándar del bot (si terminó bien) o el motivo corto del fallo."""
+
+    stdout: Optional[bytes]
+    error: str = ""
+    # Salida de un bot que terminó con código distinto de 0 (su `{"version", "error"}`)
+    failed_output: bytes = b""
 
 
 async def _read_capped(process: asyncio.subprocess.Process) -> bytes:
     """Lee la salida estándar hasta EOF o hasta pasar el tope, y espera al proceso si cabe.
 
     Si la salida supera `MAX_STDOUT_BYTES` se deja de leer (el proceso sigue vivo y lo mata el
-    `finally` de `run_pass`): un bot desbocado no puede llenar la memoria de Alfred.
+    `finally` de `run_bot`): un bot desbocado no puede llenar la memoria de Alfred.
     """
     if process.stdout is None:
         return b""
@@ -374,16 +388,19 @@ def _kill_group(process: asyncio.subprocess.Process) -> None:
         pass
 
 
-async def run_pass(settings: Settings, timeout: float = PASS_TIMEOUT_SECONDS) -> PassResult:
-    """Ejecuta el pase del sábado y devuelve el informe validado o el motivo del fallo.
+async def run_bot(
+    settings: Settings, flag: str, timeout: float = PASS_TIMEOUT_SECONDS, label: str = "el bot"
+) -> BotRun:
+    """Ejecuta `main.py <flag>` del bot de apuestas y devuelve su salida estándar o el fallo.
 
     El bot corre en su propia sesión (`start_new_session`): si se pasa de tiempo, de salida o
-    se cancela la tarea, el `finally` mata a todo su grupo de procesos y lo espera.
+    se cancela la tarea, el `finally` mata a todo su grupo de procesos y lo espera. En el log
+    solo queda `label`, el tipo de error o el código de salida, nunca la salida.
     """
-    bot_dir, argv = bot_command(settings)
+    bot_dir, argv = bot_command(settings, flag)
     if not (bot_dir / "main.py").is_file() or not Path(argv[0]).exists():
-        logger.warning("SM1: no encuentro el bot de apuestas para el pase del sábado.")
-        return PassResult(None, "no encuentro el bot de apuestas (SM1_BOT_DIR)")
+        logger.warning("SM1: no encuentro el bot de apuestas para %s.", label)
+        return BotRun(None, "no encuentro el bot de apuestas (SM1_BOT_DIR)")
     try:
         process = await asyncio.create_subprocess_exec(
             *argv,
@@ -395,15 +412,15 @@ async def run_pass(settings: Settings, timeout: float = PASS_TIMEOUT_SECONDS) ->
             start_new_session=True,
         )
     except OSError as err:
-        logger.warning("SM1: no se pudo lanzar el pase del sábado (%s).", type(err).__name__)
-        return PassResult(None, "no se pudo lanzar el bot")
+        logger.warning("SM1: no se pudo lanzar %s (%s).", label, type(err).__name__)
+        return BotRun(None, "no se pudo lanzar el bot")
     finished = False
     try:
         try:
             stdout = await asyncio.wait_for(_read_capped(process), timeout)
         except asyncio.TimeoutError:
-            logger.warning("SM1: el pase del sábado superó %d s y se ha parado.", int(timeout))
-            return PassResult(None, f"el bot tardó más de {int(timeout)} s")
+            logger.warning("SM1: %s superó %d s y se ha parado.", label, int(timeout))
+            return BotRun(None, f"el bot tardó más de {int(timeout)} s")
         finished = len(stdout) <= MAX_STDOUT_BYTES
     finally:
         # Tiempo agotado, salida excesiva o tarea cancelada: fuera el bot y lo que haya lanzado
@@ -412,12 +429,22 @@ async def run_pass(settings: Settings, timeout: float = PASS_TIMEOUT_SECONDS) ->
         if process.returncode is None:
             await process.wait()
     if len(stdout) > MAX_STDOUT_BYTES:
-        logger.warning("SM1: la salida del pase del sábado supera el tope y se ha parado.")
-        return PassResult(None, "la salida del bot es demasiado grande")
+        logger.warning("SM1: la salida de %s supera el tope y se ha parado.", label)
+        return BotRun(None, "la salida del bot es demasiado grande")
     if process.returncode != 0:
-        logger.warning("SM1: el pase del sábado terminó con el código %s.", process.returncode)
-        return PassResult(None, f"el bot terminó con el código {process.returncode}")
-    report = parse_pass_output(stdout)
+        logger.warning("SM1: %s terminó con el código %s.", label, process.returncode)
+        return BotRun(
+            None, f"el bot terminó con el código {process.returncode}", failed_output=stdout
+        )
+    return BotRun(stdout)
+
+
+async def run_pass(settings: Settings, timeout: float = PASS_TIMEOUT_SECONDS) -> PassResult:
+    """Ejecuta el pase del sábado y devuelve el informe validado o el motivo del fallo."""
+    run = await run_bot(settings, PASS_FLAG, timeout, "el pase del sábado")
+    if run.stdout is None:
+        return PassResult(None, run.error)
+    report = parse_pass_output(run.stdout)
     if report is None:
         logger.warning("SM1: la salida del pase del sábado no cumple el contrato v1.")
         return PassResult(None, "la salida del bot no es válida")

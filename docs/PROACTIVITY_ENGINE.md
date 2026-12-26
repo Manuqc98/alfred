@@ -21,6 +21,8 @@ Alfred no solo responde: te escribe cuando hay algo útil que decir, recuerda lo
 | Extractos mensuales de ING | Cada día a las `FOLIO_ING_MONTHLY_REMINDER_HOUR` (18:00) si `FOLIO_ING_MONTHLY_REMINDER_ENABLED`; avisa solo el primer domingo del mes (§16) | No | Eventos por mes y último mes avisado en `folio_ing_monthly_reminders` (`kv_state`) |
 | GitHub | Cada `GITHUB_WATCH_INTERVAL_MINUTES` (30) si hay `GITHUB_TOKEN` (§17) | No | Última ejecución por workflow y rama y PR abiertos por repo en `github_watch_state` (`kv_state`) |
 | Latido externo | Cada `DEADMAN_PING_INTERVAL_MINUTES` (5) si `DEADMAN_PING_URL` es válida (§18) | No | Ninguno |
+| Señales de 200 WMA | Cada `STOCKS200WMA_WATCH_INTERVAL_MINUTES` (30) si hay `STOCKS200WMA_DB_PATH` (§19) | No | Señales ya vistas en `stocks200wma_seen` (`kv_state`) |
+| Cierre de jornada de la SM1 | Lunes a las `SM1_CLOSE_HOUR` (09:00) si `SM1_CLOSE_ENABLED` y `SM1_BOT_DIR` (§20) | No | Huellas de los cierres enviados en `sm1_close_sent` (`kv_state`) |
 
 ```mermaid
 sequenceDiagram
@@ -56,7 +58,7 @@ sequenceDiagram
 |---|---|---|
 | `morning_briefing` | `0 8 * * *` | **Híbrido determinista (ADR-024)**. En código (`proactivity/briefing_data.py`): «Agenda del día» (eventos de hoy + tareas que vencen hoy o vencidas, sin días futuros) y «Casa y día» (tiempo, aviso del termo solo si está en `off` o se omitió ducha, y Tradeando; ver §10). Una sola llamada al LLM en **JSON estricto sin herramientas** elige correos importantes por `id` (validados y formateados en código con remitente y asunto reales; se omite el bloque si no hay ninguno) y redacta el «Enfoque del día» (con una recomendación breve del reloj si hay datos, sin cifras, §13). El precio de la luz y el horario del termo nunca aparecen. Si falla el LLM, se entregan igualmente los bloques factuales. También bajo demanda con `/briefing`. |
 | `hevy_weekly` | `0 10 * * fri` | **Híbrido determinista (ADR-024)**: entrenos realizados y nuevos récords estrictos (`mejor_1rm_semana > mejor_1rm_antes > 0`) calculados en código (`proactivity/hevy_week.py`), análisis conciso y «Plan frente a lo hecho» en una sola llamada al LLM sin herramientas junto al reloj (§13), borrado de rutinas/carpetas «Semana …» y planificación de la semana siguiente con Argon (ver §5). |
-| `ibkr_weekly` | `0 15 * * fri` | Sin LLM, solo lectura de Folio (ADR-029).<br>1. Lee `ledger_positions` (posiciones valoradas al último precio) y `ledger_net_worth` (desglose diario por proveedor).<br>2. Envía el valor de mercado total, cada posición con su valor y su peso, y para IBKR y Trade Republic las posiciones, el efectivo o margen, el neto y la variación semanal.<br>Si Folio no responde, avisa sin detalles. Folio no guarda el coste de compra: no hay rentabilidad latente. |
+| `ibkr_weekly` | `0 15 * * fri` | Sin LLM, solo lectura de Folio (ADR-029).<br>1. Lee `ledger_positions` (posiciones valoradas al último precio) y `ledger_net_worth` (desglose diario por proveedor).<br>2. Envía el valor de mercado total, cada posición con su valor y su peso, y para IBKR y Trade Republic las posiciones, el efectivo o margen, el neto y la variación semanal.<br>3. Con `STOCKS200WMA_DB_PATH`, añade «📐 200 WMA de la cartera» y el VIX (ADR-037); si la base no responde, el informe sale sin ese bloque.<br>Si Folio no responde, avisa sin detalles. Folio no guarda el coste de compra: no hay rentabilidad latente. |
 | `weekly_review` | `0 19 * * sun` | **Híbrido determinista (ADR-024)**: precarga en código entrenos de los últimos 7 días (`hevy_query_sql`), calendario de los 7 días anteriores y los 7 siguientes, tareas completadas y pendientes y notas del inbox de la semana, y los **gastos del mes** de Folio (`ledger_spending` del día 1 a hoy frente al mismo tramo del mes anterior, con las 5 categorías principales; `finance/spending.py`, fuera del prompt y fuera del historial: en la conversación se guarda la revisión sin ese bloque, con una nota de que se consulte `ledger_spending` si el usuario pregunta); renderiza todos los hechos en Python y llama al LLM una sola vez sin herramientas para proponer 3 focos para la próxima semana (con una o dos recomendaciones del reloj integradas, sin cifras, §13). |
 
 Los prompts están en `proactivity/prompts.py`. Si una tarea de sistema falla porque la API se ha quedado sin saldo (HTTP 402), Alfred lo avisa por Telegram una vez al día. Se siembran **una sola vez**: si cancelas una desde `/reminders`, no reaparece al reiniciar. Se omiten mientras Alfred hiberna (`/sleep`).
@@ -91,6 +93,7 @@ Cada 2 horas (`HEARTBEAT_INTERVAL_MINUTES`, por defecto 120) dentro del horario 
   - Antes de llamar al LLM, Alfred consulta `gmail_list_unread` con `collect_tool_results` y filtra en código los correos cuyo identificador de mensaje (`id`, con respaldo `thread_id`) ya está en `kv_state` (`heartbeat_seen_email_ids`, ventana de los últimos 200 con refresco de los activos). Una respuesta nueva en el mismo hilo tiene un `id` nuevo y sí se evalúa.
   - Si la checklist solo mira correos y no hay correos nuevos (o la bandeja está vacía), el latido termina con **0 llamadas al LLM**.
   - Si hay correos nuevos, invoca al modelo ligero en **JSON estricto sin herramientas** (`{"notificar": [{"id", "motivo"}]}`). El código descarta cualquier `id` inexistente, deduplica por hilo, formatea el aviso con el remitente y asunto reales de Gmail y solo marca los correos como vistos tras un JSON válido y envío correcto a Telegram.
+  - **Adjuntos hacia `#archivar` (ADR-041)**: cuando el aviso va a salir, el código consulta `gmail_list_attachments` de hasta 3 correos avisados y añade hasta 3 botones «🗂️ Archivar» (`gmatt:<id>:<parte>`) para los tipos de `#archivar` de hasta 20 MB, en el último trozo del mensaje. Si la consulta falla, el aviso sale sin botones. El botón no sube nada: abre la propuesta de `#archivar` (`TELEGRAM_SPEC.md`).
   - Si el usuario añade puntos distintos al correo en `HEARTBEAT.md`, el latido usa `HEARTBEAT_PROMPT` con `HEARTBEAT_TOOLS` y sigue filtrando los correos ya evaluados.
 - Respeta `QUIET_HOURS_START`/`QUIET_HOURS_END` (por defecto 23:00–07:30) y la hibernación.
 - Usa `LLM_LIGHT_MODEL` si está configurado para abaratar las comprobaciones.
@@ -232,6 +235,9 @@ Comprueba **sin LLM** el estado del portátil (`system/pc_watch.py`). Qué se vi
 | `fresh_files` | El fichero más reciente de un patrón supera `max_age_hours`: un cron o una copia de seguridad que ha dejado de ejecutarse |
 | `disks` | Punto de montaje ausente o con menos espacio libre que `min_free_percent` |
 | `battery` | Portátil sin cargador y batería por debajo de `min_percent` |
+| `memory` | Memoria disponible por debajo de `min_available_percent`, swap por encima de `max_swap_percent` o presión de memoria (`/proc/pressure/memory`, `avg60`) por encima de `max_pressure_avg60` (ADR-039) |
+| `timers` | Un timer de systemd (`unit`, `scope`) que no se dispara desde hace más de `max_age_hours` o que no está activo (ADR-039) |
+| `restartable_units` | No vigila: lista los servicios `--user` que `/status` deja reiniciar con «🔁 Reiniciar un servicio» (ADR-039) |
 
 - Cada `PC_WATCH_INTERVAL_MINUTES` (15 por defecto; 0 lo desactiva), `run_pc_watch` ejecuta las comprobaciones.
 - Una incidencia tiene que verse en **dos revisiones seguidas**. Luego se avisa **una vez**, y otra vez cuando se resuelve («✅ Resuelto: …»).
@@ -341,7 +347,7 @@ Tres cuentas de ING no van por PSD2 y Folio no puede sincronizarlas: **Cuenta Na
 - **Estado** (`folio_ing_monthly_reminders` en `kv_state`): `{"events": {"YYYY-MM": "<event_id>"}, "last_notified_month": "YYYY-MM"}`; `events` guarda los últimos 12 meses. El mes avisado solo se marca cuando Telegram acepta el envío (`on_sent`). Si el calendario falla no se guarda el evento y se reintenta al día siguiente.
 - Si Alfred está apagado a esa hora el primer domingo, ese mes no hay aviso por Telegram (el evento del calendario sí estaba ya creado).
 
-> **Entrega, estado y reintentos (ADR-027):** toda entrega proactiva pasa por `ProactivityEngine._deliver`. Las tareas de sistema o con prompt solo se guardan en la conversación tras enviarse por Telegram (si el envío falla, se reintentan hasta 3 veces). Los once vigilantes (`watch.py` + `watchers.py`) comparten además un único ejecutor (`run_watcher`) que aplica el prólogo (usuario, hibernación, disparador activo, herramientas MCP y horario de silencio), carga las claves de `kv_state` tolerando valores corruptos y persiste el estado de cada aviso únicamente cuando Telegram acepta el envío (releyendo las claves antes de `on_sent` para no pisar acciones concurrentes como el botón «Hecho»).
+> **Entrega, estado y reintentos (ADR-027):** toda entrega proactiva pasa por `ProactivityEngine._deliver`. Las tareas de sistema o con prompt solo se guardan en la conversación tras enviarse por Telegram (si el envío falla, se reintentan hasta 3 veces). Los trece vigilantes (`watch.py` + `watchers.py`) comparten además un único ejecutor (`run_watcher`) que aplica el prólogo (usuario, hibernación, disparador activo, herramientas MCP y horario de silencio), carga las claves de `kv_state` tolerando valores corruptos y persiste el estado de cada aviso únicamente cuando Telegram acepta el envío (releyendo las claves antes de `on_sent` para no pisar acciones concurrentes como el botón «Hecho»).
 
 ## 17. GitHub: CI y pull requests (ADR-036)
 
@@ -350,6 +356,8 @@ Tres cuentas de ING no van por PSD2 y Folio no puede sincronizarlas: **Cuenta Na
   - ❌ CI fallido: una ejecución nueva que termina en `failure`, `timed_out` o `startup_failure`. Las canceladas y omitidas no cuentan.
   - ✅ CI recuperado: el mismo workflow y rama pasa después de un fallo avisado.
   - 🔀 Pull request nuevo: un número que no estaba en el estado. Los cerrados se olvidan.
+  - Detalle del fallo: para cada CI fallido, el job y el paso que fallaron (`actions/runs/{id}/jobs`, hasta 12 por revisión). Si la consulta falla, el aviso sale sin detalle.
+  - ⏳ Pull request parado: abierto y sin cambios desde hace `GITHUB_STALE_PR_DAYS` (7; 0 lo apaga) días. Una vez por cada `updated_at`; los borradores no cuentan.
   - La primera vez que se ve un repo solo se avisa de los fallos de las últimas 24 horas.
 - **Estado:** solo se guarda cuando Telegram acepta el aviso; si falla, se repite en la siguiente revisión. Un repo que no se puede leer conserva su estado.
 - **Historial:** solo recuentos y nombres de repos; los títulos y ramas no llegan al LLM.
@@ -364,3 +372,19 @@ Tres cuentas de ING no van por PSD2 y Folio no puede sincronizarlas: **Cuenta Na
 - **Disparador:** cada `DEADMAN_PING_INTERVAL_MINUTES` (5) si `DEADMAN_PING_URL` es una URL `https://` válida. No necesita usuario, y sale también de noche y en hibernación.
 - **Efecto:** un GET vacío. No envía avisos por Telegram ni guarda estado; un fallo solo deja una línea en el log, sin la URL.
 - Si dejan de llegar latidos (Alfred caído, portátil apagado o sin red), avisa el servicio externo por el canal que el usuario haya configurado allí.
+
+## 19. Señales de 200 WMA (stocks200WMA, ADR-037)
+
+- **Disparador:** cada `STOCKS200WMA_WATCH_INTERVAL_MINUTES` (30; 0 lo apaga) si hay `STOCKS200WMA_DB_PATH`. Respeta el horario de silencio y sale también en hibernación.
+- **Lógica pura** (`evaluate_stocks200wma`): compara las señales activas de la tabla `alertas` (clave `símbolo|mercado|señal|disparada_en`) con `stocks200wma_seen` (las 300 últimas). La primera revisión siembra las existentes sin avisar.
+- **Aviso:** «📐 200 WMA · señales nuevas», hasta 10 líneas y «… y N más», con «Solo datos de tu bot: no es una recomendación». En el historial solo quedan los símbolos.
+- Un esquema distinto del v2 o una base que no se puede abrir se registran en el log (solo el tipo) y no avisan.
+
+## 20. Cierre de jornada de la SM1 (ADR-038)
+
+- **Disparador:** lunes a las `SM1_CLOSE_HOUR` (9; de 7 a 22) si `SM1_CLOSE_ENABLED` y `SM1_BOT_DIR`. Viene apagado por defecto.
+- **Ejecución:** `main.py --cierre-jornada` del bot con `sm1_pass.run_bot` (entorno mínimo, sin shell, 180 s, 256 KB de salida y grupo de procesos muerto al acabar).
+- **Validación:** contrato v1 estricto (`sm1_close.validate_close`); cualquier número fuera de rango invalida toda la salida.
+- **Aviso:** resumen de la jornada (pase del sábado y apuestas reales: liquidadas, aciertos, pendientes, apostado, beneficio, ROI y CLV medio), detalle por apuesta (hasta 25 líneas), resumen de la temporada y avisos del bot. HTML en código, sin LLM.
+- **Silencio y repetición:** sin apuestas liquidadas ni pendientes no se envía nada. La huella de la jornada y sus resultados se guarda en `sm1_close_sent` tras el envío; si se liquida algo pendiente, la huella cambia y vuelve a salir.
+- **Fallos:** un aviso corto con el motivo (el `error` del bot o su código de salida). En el log, solo el tipo de error o el código.

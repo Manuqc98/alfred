@@ -43,6 +43,7 @@ from alfred.mcp.client import MCPToolError
 from alfred.memory.db import clear_history, get_state, set_state
 from alfred.security.actions import describe_supervised_action, format_approved_result
 from alfred.system.obsidian import is_obsidian_running
+from alfred.system.services import restartable_units
 from alfred.tools.gym import start_planning
 
 logger = logging.getLogger("alfred.gateway.handlers.commands")
@@ -50,6 +51,9 @@ logger = logging.getLogger("alfred.gateway.handlers.commands")
 # Código de salida de /shutdown: la unidad systemd lo declara en RestartPreventExitStatus
 SHUTDOWN_EXIT_CODE = 3
 SHUTDOWN_REQUESTED = "shutdown_requested"
+FOLIO_SERVER = "folio"
+FOLIO_CALLBACK = "sys_folio"
+SERVICES_MENU_CALLBACK = "svc:menu"
 
 
 def shutdown_exit_code(bot_data: Dict[str, Any]) -> Optional[int]:
@@ -85,6 +89,10 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "• /rutinas — Planificar la semana de gimnasio en Hevy y Calendar\n"
         "• /termo — Estado y control directo del termo (sin IA)\n"
         "• /consumo — Gasto estimado de Gemini este mes\n"
+        "• /patrimonio · /gastos — Patrimonio y gastos del mes en Folio (sin IA)\n"
+        "• /vencimientos — Fechas de VENCIMIENTOS.md (sin IA)\n"
+        "• /mercados — Tradeando y medias de 200 semanas (sin IA)\n"
+        "• /salud — Resumen del reloj de anoche y de la semana (sin IA)\n"
         "• /reminders — Recordatorios y tareas programadas\n"
         "• /nota — Captura rápida en el vault\n"
         "• /leer — Enlaces pendientes de leer\n"
@@ -166,6 +174,12 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         pc_status = "⚠️ " + escape_html("; ".join(incidents)) if incidents else "✅ Sin incidencias"
         pc_line = f"\n• <b>PC:</b> {pc_status}"
 
+    # Folio (MCP HTTP): si la sesión está abierta ahora mismo
+    folio_line = ""
+    if mcp_mgr is not None:
+        folio_ok = bool(mcp_mgr.is_connected(FOLIO_SERVER))
+        folio_line = f"\n• <b>Folio:</b> {'🟢 conectado' if folio_ok else '🔴 sin conexión'}"
+
     # Datos del reloj: solo con el receptor de salud activo
     health_line = ""
     if context.bot_data.get("health_receiver") and context.bot_data.get("db_path"):
@@ -183,20 +197,27 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"• <b>Obsidian:</b> {obsidian_status}\n"
         f"• <b>Modo de conexión:</b> Long Polling (Seguro)\n"
         f"• <b>Próxima tarea:</b> <code>{next_task_str}</code>"
+        f"{folio_line}"
         f"{pc_line}"
         f"{health_line}"
     )
 
-    reply_markup = None
+    keyboard = []
     if not obsidian_online:
-        keyboard = [
+        keyboard.append(
             [
                 InlineKeyboardButton(
                     "🚀 Iniciar Obsidian en el escritorio", callback_data="start_obsidian"
                 )
             ]
-        ]
-        reply_markup = InlineKeyboardMarkup(keyboard)
+        )
+    if mcp_mgr is not None:
+        keyboard.append([InlineKeyboardButton("🔌 Reconectar Folio", callback_data=FOLIO_CALLBACK)])
+    if restartable_units():
+        keyboard.append(
+            [InlineKeyboardButton("🔁 Reiniciar un servicio", callback_data=SERVICES_MENU_CALLBACK)]
+        )
+    reply_markup = InlineKeyboardMarkup(keyboard) if keyboard else None
 
     await update.message.reply_text(
         status_text, parse_mode=ParseMode.HTML, reply_markup=reply_markup

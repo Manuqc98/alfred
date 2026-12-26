@@ -208,6 +208,16 @@ flowchart LR
 - [x] Vigilante de GitHub (CI fallido, CI recuperado y pull requests nuevos) y latido externo (ADR-036).
 - [x] Extractos por Telegram con el veredicto de Folio, que es quien valida e inserta.
 
+### Fase 21: Integraciones y eficiencia (diciembre de 2026)
+- [x] Catálogo del LLM recortado (`LLM_HIDDEN_TOOLS`) y reconexión de MCP por HTTP con «🔌 Reconectar Folio» (ADR-042).
+- [x] Bot stocks200WMA: `stocks200wma_status`, vigilante de señales nuevas y bloque en el informe de IBKR (ADR-037).
+- [x] Vigilante del PC con memoria y timers, y reinicio de servicios de usuario desde `/status` (ADR-039).
+- [x] `#archivar` ampliado: cambiar carpeta, vencimientos anuales e índice de lo archivado; GitHub con el paso que falló y pull requests parados.
+- [x] Adjuntos de Gmail hacia `#archivar` desde el heartbeat (ADR-041).
+- [x] Cierre de jornada de la SM1 los lunes (ADR-038).
+- [x] Watchlist de Letterboxd en plataformas de streaming con TMDB (ADR-040).
+- [x] Comandos sin LLM: `/patrimonio`, `/gastos`, `/vencimientos`, `/mercados` y `/salud`.
+
 ### Ideas pendientes
 - [ ] Respuestas por nota de voz (TTS).
 - [ ] Temas de foro de Telegram por dominio (Gym, Dinero, Notas) con sesiones separadas.

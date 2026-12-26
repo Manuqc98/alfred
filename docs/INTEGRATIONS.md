@@ -185,6 +185,8 @@ Implementado en `segundo-cerebro` (`gmail_client.py`), reutilizando el token OAu
 - `gmail_list_unread(max_results=15, only_primary=True)`: 🟢 Correos sin leer de la bandeja de entrada (pestaña Principal por defecto).
 - `gmail_search(query, max_results=10)`: 🟢 Búsqueda con la sintaxis de Gmail (`from:`, `subject:`, `newer_than:7d`, `is:important`, `has:attachment`…).
 - `gmail_read_thread(thread_id, max_chars=8000)`: 🟢 Hilo completo en texto plano, sin citas de mensajes anteriores.
+- `gmail_list_attachments(message_id)`: 🟢 Adjuntos de un mensaje (parte, nombre saneado, tipo y tamaño; hasta 20). Oculta al LLM (`LLM_HIDDEN_TOOLS`): la usa el heartbeat para ofrecer los botones «🗂️ Archivar» (ADR-041).
+- `gmail_stage_attachment(message_id, part_id)`: 🟡 Descarga un adjunto (≤ 20 MB) a `DRIVE_OUTBOX_DIR` con nombre saneado, `O_EXCL|O_NOFOLLOW` y 0600, y devuelve una referencia `adjunto:<hex>/<nombre>`. Oculta al LLM; solo la llama el botón `gmatt:` antes de abrir la propuesta de `#archivar`, que sigue necesitando «☁️ Subir».
 - Sin envío, borradores, etiquetado ni borrado (el scope no lo permite). Activación: habilitar la Gmail API en el proyecto de Google Cloud y reautorizar con `setup_gcal_oauth.py`.
 
 ### 4.3c. Google Drive (listar y subir, ADR-034)
@@ -193,7 +195,7 @@ Implementado en `segundo-cerebro` (`drive_client.py`) con el mismo token OAuth y
 - `drive_upload(source, folder="", allow_duplicate=False)`: 🟡 Sube un fichero (máx. 20 MB) a la carpeta «Alfred» de Drive o a una subcarpeta suya, que crea si falta. `source` es una ruta relativa del vault o la referencia `adjunto:…` de un fichero o foto enviado por Telegram, que se conserva 24 h en `DRIVE_OUTBOX_DIR`. Si ya hay uno con ese nombre no sube nada y Alfred pregunta.
 - Sin borrar, mover, compartir, sobrescribir ni descargar. Activación: habilitar la Google Drive API en el proyecto de Google Cloud y reautorizar con `setup_gcal_oauth.py`, marcando todos los permisos.
 
-- **Receta `#archivar`** (ADR-035): una foto o un documento con `#archivar` en el pie se propone para Drive con el nombre `AAAA-MM-DD Emisor - Concepto.ext` y una subcarpeta de la lista cerrada (Facturas, Recibos, Contratos, Seguros, Impuestos, Nominas, Garantias, Salud, Vehiculo, Otros). El LLM, sin herramientas, solo extrae los datos; el código llama a `drive_upload` tras el botón y, si se pide, apunta el vencimiento en `VENCIMIENTOS.md`.
+- **Receta `#archivar`** (ADR-035): una foto o un documento con `#archivar` en el pie se propone para Drive con el nombre `AAAA-MM-DD Emisor - Concepto.ext` y una subcarpeta de la lista cerrada (Facturas, Recibos, Contratos, Seguros, Impuestos, Nominas, Garantias, Salud, Vehiculo, Otros). El LLM, sin herramientas, solo extrae los datos; el código llama a `drive_upload` tras el botón y, si se pide, apunta el vencimiento en `VENCIMIENTOS.md`. La propuesta permite cambiar la carpeta («🗂️ Cambiar carpeta») y marcar el vencimiento como anual (`| anual`, por defecto en Seguros e Impuestos). Con `ARCHIVE_INDEX_NOTE`, cada subida añade una línea con el enlace de Drive a esa nota del vault.
 
 ### 4.4. Finanzas e Inversiones
 Desde ADR-029, **Folio es la única fuente financiera** de Alfred (§4.4b): Folio extrae y sincroniza; Alfred solo lee sus vistas. Las herramientas financieras legadas de `segundo-cerebro` (extracción, sincronización y login de brokers y bancos) **se eliminaron** de su servidor y de `config/permissions.yaml` (ADR-030); sus módulos y credenciales quedan archivados fuera de uso en `~/.gemini/config/backups/`.
@@ -219,6 +221,7 @@ Seis lecturas agregadas, todas 🟢 `auto` y de solo lectura (Folio las sirve co
 - `books_sync()`: 🟢 Sincronización de lecturas y regeneración de `Biblioteca.md`.
 - `letterboxd_search(query)` / `letterboxd_get_summary()`: 🟢 Consulta de películas vistas y valoraciones.
 - `letterboxd_sync()`: 🟢 Sincronización de historial cinematográfico.
+- `watchlist_streaming()` (interna, `tools/streaming.py`, ADR-040): 🟢 En qué plataformas de `STREAMING_REGION` está cada película de la watchlist de `letterboxd.sqlite` (`LETTERBOXD_DB_PATH`), con TMDB (`TMDB_API_TOKEN`, Bearer). Caché de 7 días en `kv_state`, pie «Datos: TMDB / JustWatch». Vetada en tareas de fondo y fuera de `/pensar`.
 - `markitdown.convert_to_markdown(source)`: 🟡 Conversión de documentos (PDF, DOCX, XLSX, audio) a Markdown limpio. También la usa en código la receta `#resumen` (ADR-031) sobre el original ya guardado en `99_Attachments/`.
 
 ### 4.6. Búsqueda y Navegación Web en Internet (`web_search`, `web_browse`)
@@ -233,6 +236,7 @@ Seis lecturas agregadas, todas 🟢 `auto` y de solo lectura (Folio las sirve co
 - `vault_semantic_search(query, folder?, limit?)`: 🟢 Búsqueda híbrida (SQLite FTS5 + embeddings `gemini-embedding-001` redactados con RRF) en el Segundo Cerebro (ADR-033); degrada a FTS5 local si no hay API o falla la red.
 - `vault_append(text, note?)`: 🟢 Añade al inbox o a notas de captura sin sobrescribir.
 - `health_summary(fecha?)`: 🟢 Datos del reloj ya resumidos en código (`night_summary` y `week_summary`, §7): el día y los 7 últimos frente a los 7 anteriores. El prompt pide consultarlo antes de recomendar sobre nutrición, sueño, descanso o entreno.
+- `stocks200wma_status(simbolo?, vista?)` (`tools/markets.py`, ADR-037): 🟢 Estado del bot stocks200WMA leído en solo lectura de su SQLite (`STOCKS200WMA_DB_PATH`): resumen, un símbolo o la cartera, con señales BUY/SELL, distancia a la SMA200, RSI y VIX. Solo existe con la ruta configurada; también entra en `/pensar`.
 - `gym_plan_week(semana?, indicaciones?)`: 🟢 Lanza en segundo plano el planificador de gimnasio (ADR-022) para la semana siguiente («actual» para esta) y responde al momento; el plan llega en un mensaje aparte. El prompt pide usarla siempre que el usuario quiera las rutinas de la semana, en vez de crearlas con `hevy_create_routine`. Vetada en tareas de fondo (`BACKGROUND_EXCLUDED_TOOLS`).
 
 ### 4.8. Termo y lavadora (`wiz-termo-pvpc`)
@@ -358,8 +362,20 @@ Tampoco son herramientas del LLM: `proactivity/sm1_odds.py` los consulta con `ht
 - **Activación:** `GITHUB_TOKEN` en `.env`. Mejor un token «fine-grained» con Actions, Metadata y Pull requests en lectura sobre los repos que se quieran vigilar.
 - **Repos:** los de `GITHUB_WATCH_REPOS` (`usuario/repo` separados por comas) o, si está vacío, los propios no archivados ni bifurcados con actividad en los últimos 30 días (máximo 30).
 - **Peticiones:** por repo y revisión, `GET /repos/{repo}/actions/runs` y `GET /repos/{repo}/pulls`. Con 9 repos cada 30 minutos son unas 900 al día, lejos del límite de 5000 por hora.
-- **Avisos:** CI fallido, CI recuperado y pull requests nuevos, con enlace a `github.com`.
+- **Avisos:** CI fallido, CI recuperado y pull requests nuevos, con enlace a `github.com`. Un CI fallido añade el job y el paso que fallaron (`GET /repos/{repo}/actions/runs/{id}/jobs`, hasta 12 fallos por revisión). Un pull request abierto sin cambios en `GITHUB_STALE_PR_DAYS` días (7; 0 lo apaga, los borradores no cuentan) se avisa una vez por actualización.
 
 ## 10. Latido externo (ADR-036)
 
 `system/deadman.py`. Un GET vacío a `DEADMAN_PING_URL` cada `DEADMAN_PING_INTERVAL_MINUTES` (5). Sirve cualquier servicio que avise cuando deja de recibir peticiones (Healthchecks.io, por ejemplo). Alfred no envía ningún dato: el servicio solo ve la IP pública y la hora.
+
+## 11. stocks200WMA (medias de 200 semanas, ADR-037)
+
+`finance/stocks200wma.py`. Lectura local y sin red de la base SQLite del bot del usuario (`STOCKS200WMA_DB_PATH`, ruta absoluta, sin enlaces simbólicos), abierta con `mode=ro`. Solo acepta el esquema v2 (`PRAGMA user_version = 2`): tablas `alertas`, `instantaneas` y `meta` (`vix_ultimo`, `yahoo_ok`, `cartera_ok`). La usan `stocks200wma_status`, el vigilante `stocks200wma_watch`, el informe de IBKR de los viernes y `/mercados`.
+
+## 12. TMDB (watchlist en streaming, ADR-040)
+
+`tools/streaming.py`. `GET /search/movie` y `GET /movie/{id}/watch/providers` contra `https://api.themoviedb.org/3`, con `Authorization: Bearer <TMDB_API_TOKEN>` (token de lectura de la API v4), sin redirecciones ni proxies del entorno, 8 s por petición, 6 en paralelo y 25 s en total. Los datos de plataformas son de JustWatch a través de TMDB; el pie lo indica.
+
+## 13. Bot de apuestas: cierre de jornada (ADR-038)
+
+`proactivity/sm1_close.py`. Los lunes a las `SM1_CLOSE_HOUR`, con `SM1_CLOSE_ENABLED`, Alfred ejecuta `main.py --cierre-jornada` del bot de `SM1_BOT_DIR` con el mismo entorno mínimo y límites que el pase del sábado, y valida su JSON (contrato v1 compartido con el bot). El bot solo consulta la RFEVB y BetExplorer; Alfred no hace red.

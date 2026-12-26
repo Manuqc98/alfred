@@ -45,7 +45,15 @@ def test_load_config_reads_yaml_and_tolerates_missing_or_invalid_files(tmp_path)
 def test_repo_config_is_valid_and_only_uses_known_sections():
     config = load_pc_watch_config()
 
-    assert set(config) <= {"systemd", "fresh_files", "disks", "battery"}
+    assert set(config) <= {
+        "systemd",
+        "fresh_files",
+        "disks",
+        "battery",
+        "memory",
+        "timers",
+        "restartable_units",
+    }
     for rule in config.get("fresh_files", []):
         assert rule["name"] and rule["glob"] and rule["max_age_hours"] > 0
     for rule in config.get("disks", []):

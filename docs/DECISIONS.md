@@ -735,3 +735,94 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
 - **Consecuencias**:
   - Dos destinos de red nuevos: `api.github.com` y el dominio del latido. El latido revela al servicio la IP pública y los horarios de uso del portátil.
   - Si el portátil se apaga a diario, la comprobación del servicio debe tener ese horario o un margen amplio, o avisará cada noche.
+
+---
+
+## ADR-037: Bot stocks200WMA en Alfred, en Solo Lectura
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario).
+- **Contexto**:
+  - El bot `stocks200WMA` del usuario vigila las medias de 200 semanas de su cartera y su watchlist y guarda su estado en una base SQLite propia (esquema v2: `alertas`, `instantaneas` y `meta`).
+  - Para ver sus señales había que abrir otro canal, y el informe de IBKR del viernes no las cruzaba con la cartera.
+- **Decisión**:
+  1. **Lectura directa y sin red** (`finance/stocks200wma.py`): `STOCKS200WMA_DB_PATH` (ruta absoluta, fichero normal, nunca un enlace simbólico) se abre con `mode=ro`, `busy_timeout` y un tope de filas. Si `PRAGMA user_version` no es 2, «esquema no compatible» y no se lee nada.
+  2. **Herramienta `stocks200wma_status`** (`auto`, en `DEEP_GATHER_TOOLS`): resumen, un símbolo o la cartera, en texto ya recortado. Solo existe si la ruta está configurada.
+  3. **Vigilante `stocks200wma_watch`** (cada `STOCKS200WMA_WATCH_INTERVAL_MINUTES`, 0 lo apaga, sin LLM): avisa una vez de cada señal nueva (`símbolo|mercado|señal|disparada_en`), como mucho 10 líneas y «… y N más». La primera revisión siembra las señales existentes sin avisar. En el historial solo quedan los símbolos.
+  4. **Informe de IBKR**: añade «200 WMA de la cartera» y el VIX si la base responde; si no, el informe sale igual.
+  5. **`/mercados`** muestra el mismo bloque (ADR-040 no aplica: es local).
+- **Alternativas descartadas**: un MCP propio para el bot (otro proceso para tres consultas de solo lectura) y copiar la base al vault (datos financieros fuera de su sitio).
+- **Consecuencias**: Alfred depende del esquema v2 del bot; un cambio de esquema desactiva la integración en lugar de leer mal. Siempre «solo datos de tu bot: no es una recomendación».
+
+---
+
+## ADR-038: Cierre de Jornada de la SM1 los Lunes
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario).
+- **Contexto**: el pase del sábado (ADR-032) muestra qué apostar, pero el resultado de esas apuestas y de las reales del usuario solo se veía en el correo del viernes siguiente.
+- **Decisión**:
+  1. `sm1_pass.run_bot(settings, flag, timeout)` reúne la ejecución común (entorno mínimo, sesión propia, tope de 256 KB y de tiempo, grupo de procesos muerto al acabar). `run_pass` lo usa sin cambiar su comportamiento.
+  2. **Vigilante `sm1_close`** (`proactivity/sm1_close.py`, lunes a las `SM1_CLOSE_HOUR`, sin LLM): con `SM1_CLOSE_ENABLED` y `SM1_BOT_DIR`, ejecuta `main.py --cierre-jornada`.
+  3. **Contrato v1 compartido con el bot**, validado en código: `version`, `temporada`, `jornada`, `generado`, `completa`, `jornada_resumen` y `temporada_resumen` (`pase` y `reales`, cada uno nulo o con recuentos, euros, ROI y CLV), `detalle` (hasta 40) y `avisos`. Un número fuera de rango, no finito o de tipo equivocado invalida toda la salida.
+  4. **Una vez por resultado**: si no hay apuestas liquidadas ni pendientes, silencio. Una huella de la jornada y sus resultados en `kv_state` (`sm1_close_sent`, las 12 últimas) evita repetirlo; si se liquida algo pendiente, la huella cambia y vuelve a salir.
+  5. **Fallos**: aviso corto con el motivo (el `error` del bot si lo da, o el código de salida). En el log solo el tipo de error o el código.
+- **Alternativas descartadas**: pedir al LLM que resuma el resultado (cifras que no debe recalcular) y leer los ficheros del bot desde Alfred (acoplaría Alfred a su formato interno).
+- **Consecuencias**: el vigilante viene apagado (`SM1_CLOSE_ENABLED=false`) hasta probar el modo del bot. Alfred sigue sin apostar ni tocar casas (invariante 12).
+
+---
+
+## ADR-039: Vigilante del PC Ampliado y Reinicio de Servicios desde `/status`
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario).
+- **Contexto**: el vigilante del PC (`pc_watch`) no veía la falta de memoria ni los timers de systemd que dejan de dispararse, y reiniciar un servicio colgado obligaba a abrir una terminal.
+- **Decisión**:
+  1. `config/pc_watch.yaml` admite `memory` (memoria disponible, swap y presión de `/proc/pressure/memory`) y `timers` (unidad `.timer`, ámbito y horas máximas desde el último disparo). Mismo patrón: dos revisiones seguidas para avisar y aviso al resolverse.
+  2. `restartable_units` declara qué servicios de usuario se pueden reiniciar. `/status` muestra «🔁 Reiniciar un servicio» solo si la lista existe; el botón pide confirmación y ejecuta `systemctl --user restart --no-block -- <unidad>` sin shell, con 10 s de límite, y comprueba `is-active` a los 5 s.
+  3. La unidad se valida con un patrón cerrado (`*.service`) y se vuelve a comprobar contra el YAML al pulsar; un `callback_data` de más de 64 bytes se omite.
+  4. `/status` muestra también el estado de Folio y el botón «🔌 Reconectar Folio» (ADR-042).
+- **Alternativas descartadas**: reiniciar servicios del sistema (exigiría `sudo`) o dejar que el LLM elija la unidad.
+- **Consecuencias**: solo servicios `--user` que el usuario haya listado. Reiniciar Alfred desde su propio botón no está pensado (el proceso muere a mitad de la respuesta).
+
+---
+
+## ADR-040: Watchlist de Letterboxd en Plataformas de Streaming con TMDB
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario; decisión D2 = A).
+- **Contexto**: la watchlist de Letterboxd ya se sincroniza al vault (`letterboxd.sqlite`), pero saber qué película está en qué plataforma exigía buscar una a una.
+- **Decisión**:
+  1. **Herramienta `watchlist_streaming`** (`tools/streaming.py`, `auto`, fuera de las tareas de fondo y de `/pensar`): lee la watchlist de `LETTERBOXD_DB_PATH` (relativa al vault, sin `..` ni enlaces simbólicos, en solo lectura).
+  2. **TMDB con Bearer** (`TMDB_API_TOKEN`, `SecretStr`): host fijo `https://api.themoviedb.org/3`, cabecera `Authorization` (nunca en la URL ni en el log), sin redirecciones ni proxies del entorno, 8 s por petición, 6 en paralelo y 25 s en total. Sin token, explica cómo configurarlo y no hace red.
+  3. **Identificación conservadora**: `/search/movie` con título y año; solo vale un título normalizado igual (título u original) y año ±1. Si no, «sin identificar». Luego `/movie/{id}/watch/providers`, `results[STREAMING_REGION].flatrate`.
+  4. **Tabla cerrada de plataformas** (`netflix`, `prime`, `disney`, `hbo`, `appletv`, `skyshowtime`, `mubi`, `movistar`, `filmin`), filtrable con `STREAMING_PLATFORMS`; los «channels» de otras tiendas no cuentan.
+  5. **Caché en `kv_state`** (`watchlist_streaming_cache`): plataformas 7 días, id permanente, «sin identificar» 30 días. Lo que no da tiempo a comprobar sale como «N sin comprobar todavía».
+  6. Pie «Datos: TMDB / JustWatch», como piden sus condiciones.
+- **Alternativas descartadas**: rascar JustWatch (sin API pública y con protecciones; invariante 12 por analogía) y una clave v3 en la URL (acabaría en logs de `httpx`).
+- **Consecuencias**: un destino de red nuevo (`api.themoviedb.org`). Los títulos de las películas salen hacia TMDB.
+
+---
+
+## ADR-041: Adjuntos de Gmail hacia `#archivar` desde el Heartbeat
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario).
+- **Contexto**: las facturas llegan por correo y había que descargarlas y reenviarlas a Telegram con `#archivar` (ADR-035).
+- **Decisión**:
+  1. **Dos métodos nuevos en `segundo-cerebro`** (con copia de seguridad previa y consentimiento): `gmail_list_attachments` (`auto`, solo nombre, tipo y tamaño, hasta 20) y `gmail_stage_attachment` (`confirm`): descarga un adjunto de hasta 20 MB a la carpeta de salida de Drive (`DRIVE_OUTBOX_DIR`), con nombre saneado, `O_EXCL|O_NOFOLLOW` y permisos 0600, y devuelve una referencia `adjunto:<hex>/<nombre>`. Gmail sigue en `gmail.readonly`.
+  2. **Ambas ocultas al LLM** (`LLM_HIDDEN_TOOLS`, ADR-042): solo las llama el código.
+  3. **Heartbeat**: cuando va a avisar de correos (camino de la checklist de correo), lista los adjuntos de hasta 3 correos avisados y añade hasta 3 botones «🗂️ Archivar» (`gmatt:<id>:<parte>`) para los tipos de `#archivar` de hasta 20 MB. Si la consulta falla, el aviso sale sin botones. Los botones van en el último trozo del mensaje.
+  4. **El botón no sube nada**: valida los ids, deja el adjunto en la carpeta de salida (`DriveOutbox.path_for` comprueba que la referencia apunta dentro, sin enlaces y ≤ 20 MB) y abre la misma propuesta de `#archivar`, que sigue necesitando «☁️ Subir».
+- **Alternativas descartadas**: dar al LLM acceso a los adjuntos (un correo no confiable decidiría qué se descarga) y un scope de Gmail con escritura.
+- **Consecuencias**: el adjunto queda dos veces en la carpeta de salida (el original y la copia de la propuesta) hasta la purga de 24 h.
+
+---
+
+## ADR-042: Catálogo del LLM Recortado y Reconexión de MCP por HTTP
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario).
+- **Contexto**:
+  - Cada petición a Gemini lleva el esquema de 60–70 herramientas, y varias solo las usa el código (catálogo de Hevy, sincronizaciones, conversión de documentos, las de `mcp-obsidian` duplicadas por `vault_*`).
+  - Si Folio (MCP por HTTP, ADR-028) se reiniciaba, Alfred seguía con la sesión muerta hasta su propio reinicio.
+- **Decisión**:
+  1. **`LLM_HIDDEN_TOOLS`** (`agent/loop.py`): esas herramientas no se envían al LLM; si aun así las pide, recibe un error «no está disponible en la conversación» con su `ToolResult` (invariante 7). El código (`collect_tool_results`, vigilantes, recetas) las sigue usando. Al arrancar se registra en el log cuántas quedan visibles y cuántos caracteres ocupa el catálogo.
+  2. **Reconexión de MCP por HTTP** (`mcp/client.py`): cada servidor tiene su propia pila (`AsyncExitStack`), así que se puede cerrar y volver a abrir solo. Un fallo de transporte en un servidor HTTP reconecta y reintenta una vez (nunca tras `MCPToolError` ni `PermissionError`), con 5 minutos de espera mínima entre reconexiones automáticas. Antes de cada turno, `ensure_http_servers` reconecta los HTTP que no estén conectados.
+  3. **Botón «🔌 Reconectar Folio»** en `/status`, que fuerza la reconexión y la comprueba con `ledger_import_status`.
+- **Alternativas descartadas**: reiniciar Alfred al perder Folio (corta conversaciones y tareas) y reintentos ilimitados (bucles contra un servicio caído).
+- **Consecuencias**: menos tokens por petición. La pila vieja se cierra desde otra tarea y sus errores se ignoran (límite conocido en `LIMITATIONS.md`).

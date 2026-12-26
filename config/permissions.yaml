@@ -50,6 +50,9 @@ tools:
   gmail_search: auto
   gmail_list_unread: auto
   gmail_read_thread: auto
+  # Adjuntos de un correo (ADR-041): solo los usa el código del heartbeat y del botón «Archivar»
+  # (ocultas al LLM con LLM_HIDDEN_TOOLS). Copiar uno a la bandeja de Drive pide confirmación
+  gmail_list_attachments: auto
 
   # Google Drive: solo metadatos (scope drive.metadata.readonly), vetada en segundo plano (ADR-034)
   drive_search: auto
@@ -84,6 +87,13 @@ tools:
   tradeando_status: auto
   tradeando_today: auto
   tradeando_why_no_entry: auto
+
+  # Bot de medias de 200 semanas (stocks200WMA, ADR-037): lee su SQLite en solo lectura
+  stocks200wma_status: auto
+
+  # Watchlist de Letterboxd en streaming (TMDB, ADR-040): consulta pública, fuera de /pensar y de
+  # las tareas de fondo
+  watchlist_streaming: auto
 
   # Herramientas internas de Alfred (lectura)
   conversation_search: auto
@@ -144,6 +154,7 @@ tools:
 
   # Saca un fichero del portátil: siempre con confirmación (ADR-034)
   drive_upload: confirm
+  gmail_stage_attachment: confirm
 
   # Cambiar el modo del termo (on/off/boost) o sus duchas actúa sobre un aparato de la casa.
   # Las duchas tras un vóley o gimnasio del calendario las quita el código (ADR-020)

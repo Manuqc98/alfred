@@ -1,6 +1,7 @@
 """Orquestador conversacional principal de Alfred con integración MCP y Permission Gate."""
 
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
@@ -66,6 +67,40 @@ BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = (
         "gym_plan_week",
         # Drive solo se consulta cuando el usuario lo pide (drive_upload ya exige confirmación)
         "drive_search",
+        # Hace hasta cientos de peticiones a TMDB: solo cuando el usuario lo pregunta (ADR-040)
+        "watchlist_streaming",
+    }
+)
+
+# Herramientas que siguen existiendo para el código (precargas, recetas, planificador) pero que no
+# se ofrecen al LLM en ningún catálogo: solo las usa el código o repiten lo que ya hacen las
+# `vault_*` (ADR-042). No cambia su nivel de permiso: `permissions.yaml` y `MCPManager` siguen igual
+LLM_HIDDEN_TOOLS: FrozenSet[str] = frozenset(
+    {
+        # Solo código
+        "hevy_exercise_catalog",
+        "hevy_regenerate_dashboards",
+        "hevy_check_new_workouts",
+        "hevy_sync_incremental",
+        "hevy_sync_csv",
+        "gcal_status",
+        "convert_to_markdown",
+        "vault_convert_to_markdown",
+        "gmail_list_attachments",
+        "gmail_stage_attachment",
+        # Redundantes con vault_* (que leen del disco aunque Obsidian esté cerrado)
+        "obsidian_get_file_contents",
+        "obsidian_batch_get_file_contents",
+        "obsidian_list_files_in_vault",
+        "obsidian_list_files_in_dir",
+        "obsidian_simple_search",
+        "obsidian_complex_search",
+        "obsidian_search_by_tag",
+        "obsidian_get_frontmatter",
+        "obsidian_get_recent_changes",
+        "obsidian_list_commands",
+        "obsidian_put_content",
+        "obsidian_append_content",
     }
 )
 
@@ -336,11 +371,15 @@ class AgentOrchestrator:
         include: Optional[FrozenSet[str]] = None,
         exclude: FrozenSet[str] = frozenset(),
     ) -> List[ToolSpec]:
-        """Herramientas internas + MCP, sin las DENY y opcionalmente solo las AUTO."""
+        """Herramientas internas + MCP, sin las DENY ni las ocultas y opcionalmente solo las AUTO."""
         specs: List[ToolSpec] = list(self.local_tools.get_tools())
         if self.mcp_manager:
             specs.extend(self.mcp_manager.get_tools())
-        specs = list(self.permission_gate.filter_tools_for_llm(specs))
+        specs = [
+            s
+            for s in self.permission_gate.filter_tools_for_llm(specs)
+            if s.name not in LLM_HIDDEN_TOOLS
+        ]
         if include is not None:
             specs = [s for s in specs if s.name in include]
         if only_auto:
@@ -397,6 +436,33 @@ class AgentOrchestrator:
             ),
             is_error=True,
         )
+
+    def _hidden_result(self, call: ToolCall) -> ToolResult:
+        """Resultado de error para una herramienta oculta al LLM (ADR-042): no se ejecuta."""
+        logger.warning("El LLM pidió una herramienta oculta: '%s'; no se ejecuta.", call.name)
+        return ToolResult(
+            call_id=call.id,
+            name=call.name,
+            content=_wrap_untrusted(
+                call.name,
+                f"Error: la herramienta '{call.name}' no está disponible en la conversación.",
+                ' security_block="true"',
+            ),
+            is_error=True,
+        )
+
+    def catalog_stats(self) -> Tuple[int, int, int]:
+        """(herramientas visibles, ocultas, caracteres del catálogo) de la conversación."""
+        visible = self._available_tools()
+        all_names = {t.name for t in self.local_tools.get_tools()}
+        if self.mcp_manager:
+            all_names |= {t.name for t in self.mcp_manager.get_tools()}
+        hidden = len(all_names & LLM_HIDDEN_TOOLS)
+        chars = sum(
+            len(t.name) + len(t.description or "") + len(json.dumps(t.parameters or {}))
+            for t in visible
+        )
+        return len(visible), hidden, chars
 
     async def _execute_call(
         self, call: ToolCall, authorized: bool = False, max_output_chars: Optional[int] = None
@@ -556,6 +622,14 @@ class AgentOrchestrator:
             messages_to_send = (
                 [Message.system(self._system_prompt(active_tone))] + history + [ephemeral_user_msg]
             )
+            if self.mcp_manager:
+                # Un servidor HTTP (Folio) que arrancó después o se cayó vuelve al catálogo
+                try:
+                    await self.mcp_manager.ensure_http_servers()
+                except Exception as exc:
+                    logger.warning(
+                        "No se pudo reconectar un servidor MCP HTTP (%s).", type(exc).__name__
+                    )
 
             return await self._run_tool_loop(
                 messages_to_send=messages_to_send,
@@ -704,6 +778,11 @@ class AgentOrchestrator:
                     level = PermissionLevel.CONFIRM
                 logger.info("Herramienta solicitada: '%s' (Nivel: %s)", call.name, level.value)
 
+                # Una herramienta oculta no se ejecuta ni se encola aunque el LLM la invente
+                if call.name in LLM_HIDDEN_TOOLS:
+                    tool_results.append(self._hidden_result(call))
+                    continue
+
                 # S1: Si es DENY (o no se ofreció en una tarea de fondo), bloquear la ejecución
                 if level == PermissionLevel.DENY or (not interactive and call.name not in offered):
                     tool_results.append(self._denied_result(call))
@@ -799,7 +878,9 @@ class AgentOrchestrator:
                 rem_level = self.permission_gate.get_level(rem_call.name)
                 if rem_level == PermissionLevel.AUTO and requires_memory_confirmation(rem_call):
                     rem_level = PermissionLevel.CONFIRM
-                if rem_level == PermissionLevel.DENY:
+                if rem_call.name in LLM_HIDDEN_TOOLS:
+                    all_results.append(self._hidden_result(rem_call))
+                elif rem_level == PermissionLevel.DENY:
                     all_results.append(self._denied_result(rem_call))
                 elif rem_level == PermissionLevel.AUTO:
                     all_results.append(await self._execute_call(rem_call))

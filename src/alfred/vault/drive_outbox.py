@@ -6,8 +6,10 @@ que el LLM nunca maneja rutas del disco.
 """
 
 import logging
+import re
 import secrets
 import shutil
+import stat
 import time
 from pathlib import Path
 from typing import Optional
@@ -18,6 +20,8 @@ logger = logging.getLogger("alfred.vault.drive_outbox")
 
 KEEP_SECONDS = 24 * 3600
 NAME_MAX_BYTES = 200  # El sistema de ficheros admite 255 por nombre
+MAX_FILE_BYTES = 20 * 1024 * 1024
+_REFERENCE = re.compile(r"adjunto:([0-9a-f]{8})/([^/\\\x00]{1,255})")
 
 
 class DriveOutbox:
@@ -41,6 +45,34 @@ class DriveOutbox:
         with (folder / name).open("xb") as handle:
             handle.write(data)
         return f"adjunto:{item_id}/{name}"
+
+    def path_for(self, reference: str) -> Path:
+        """Fichero de una referencia `adjunto:<8hex>/<nombre>` de esta bandeja.
+
+        Lanza `ValueError` si la referencia no tiene esa forma, sale de la carpeta, no es un
+        fichero regular, pasa por un enlace simbólico o supera 20 MB.
+        """
+        match = _REFERENCE.fullmatch(reference or "")
+        if not match or match.group(2) in (".", ".."):
+            raise ValueError("Referencia de adjunto no válida.")
+        folder = self.directory / match.group(1)
+        path = folder / match.group(2)
+        try:
+            if folder.is_symlink() or not folder.is_dir():
+                raise ValueError("El adjunto ya no está en la bandeja.")
+            info = path.lstat()
+        except OSError:
+            raise ValueError("El adjunto ya no está en la bandeja.") from None
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("El adjunto no es un fichero normal.")
+        if info.st_size > MAX_FILE_BYTES:
+            raise ValueError("El adjunto pasa de 20 MB.")
+        if (
+            path.resolve().parent != folder.resolve()
+            or folder.resolve().parent != self.directory.resolve()
+        ):
+            raise ValueError("El adjunto queda fuera de la bandeja.")
+        return path
 
     def purge(self, now: Optional[float] = None) -> None:
         """Borra las copias de más de 24 horas. Solo toca carpetas creadas por `save`."""

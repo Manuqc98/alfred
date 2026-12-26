@@ -49,7 +49,13 @@ _TEMPLATES: Dict[str, str] = {
 
 
 # Vencimiento añadido por código: fecha ISO y un título de letras, números, espacios, . y -
-_DUE_LINE = re.compile(r"- \d{4}-\d{2}-\d{2} \| [\w][\w .\-]{0,99}")
+_DUE_LINE = re.compile(r"- \d{4}-\d{2}-\d{2} \| [\w][\w .\-]{0,99}(?: \| anual)?")
+
+
+def _due_identity(line: str) -> str:
+    """«fecha | título» de una línea de vencimiento, sin opciones ni espacios sobrantes."""
+    fields = [field.strip() for field in line.strip().split("|")]
+    return " | ".join(fields[:2]).lower()
 
 
 class LongTermMemory:
@@ -106,7 +112,9 @@ class LongTermMemory:
         if path.is_symlink() or not self.base_dir.is_dir():
             raise ValueError("El fichero de vencimientos no está disponible.")
         current = self._read_file(path)
-        if any(existing.strip() == line for existing in current.splitlines()):
+        # Mismo vencimiento = misma fecha y título, aunque cambien las opciones (`| anual`…)
+        wanted = _due_identity(line)
+        if any(_due_identity(existing) == wanted for existing in current.splitlines()):
             return False
         prefix = "" if not current or current.endswith("\n") else "\n"
         with path.open("a", encoding="utf-8") as handle:

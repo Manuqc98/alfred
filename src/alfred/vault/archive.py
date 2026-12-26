@@ -36,6 +36,8 @@ CATEGORIES: Dict[str, tuple[str, str]] = {
     "otro": ("Otros", "Documento"),
 }
 DEFAULT_CATEGORY = "otro"
+# Categorías cuyo vencimiento se repite cada año por defecto (lo decide el código, no el LLM)
+ANNUAL_CATEGORIES = frozenset({"seguro", "impuesto"})
 
 # Tipos que se archivan y el que se declara a Gemini cuando el fichero va como adjunto
 ARCHIVE_SUFFIXES: Dict[str, Optional[str]] = {
@@ -101,6 +103,8 @@ class ArchiveProposal:
     due: Optional[date] = None
     due_title: str = ""
     from_llm: bool = True
+    due_who: str = ""  # Emisor (o concepto) con el que se recompone el título al cambiar de carpeta
+    annual: bool = False  # El vencimiento se repite cada año (`| anual` en VENCIMIENTOS.md)
 
 
 @dataclass
@@ -152,6 +156,19 @@ class ArchiveRegistry:
         self._handled[item_id] = moment
         while len(self._handled) > MAX_PENDING * 5:
             self._handled.pop(next(iter(self._handled)), None)
+        return item
+
+    def peek(
+        self, item_id: str, user_id: int, now: Optional[float] = None
+    ) -> Optional[PendingArchive]:
+        """La propuesta sin consumirla (para cambiar su carpeta), si sigue vigente y es suya."""
+        moment = time.time() if now is None else now
+        item = self._pending.get(item_id)
+        if item is None or item.user_id != user_id:
+            return None
+        if moment - item.created_at > self.expiration_seconds:
+            self._pending.pop(item_id, None)
+            return None
         return item
 
     def was_handled(self, item_id: str) -> bool:
@@ -271,8 +288,6 @@ def parse_archive(
     # El título del vencimiento vuelve al historial en cada aviso: lleva la etiqueta fija y solo
     # el emisor (o el concepto si no hay emisor), no todo el texto que propuso el documento
     who = issuer or concept
-    labelled = who if label.lower() in who.lower() else f"{label} {who}"
-    due_title = labelled[:DUE_TITLE_MAX_CHARS].rstrip(_ALLOWED_PUNCTUATION)
 
     return ArchiveProposal(
         category=category,
@@ -280,7 +295,31 @@ def parse_archive(
         file_name=_file_name(f"{issued:%Y-%m-%d} {subject}", suffix),
         amount=_parse_amount(data.get("importe")),
         due=due,
-        due_title=due_title if due else "",
+        due_title=_due_title(label, who) if due else "",
+        due_who=who,
+        annual=bool(due) and category in ANNUAL_CATEGORIES,
+    )
+
+
+def _due_title(label: str, who: str) -> str:
+    labelled = who if label.lower() in who.lower() else f"{label} {who}".strip()
+    return labelled[:DUE_TITLE_MAX_CHARS].rstrip(_ALLOWED_PUNCTUATION)
+
+
+def with_category(proposal: ArchiveProposal, category: str) -> ArchiveProposal:
+    """Propuesta con otra categoría: carpeta, título del vencimiento y «anual» recompuestos.
+
+    Una clave fuera de `CATEGORIES` deja la propuesta como estaba.
+    """
+    if category not in CATEGORIES:
+        return proposal
+    folder, label = CATEGORIES[category]
+    return replace(
+        proposal,
+        category=category,
+        folder=folder,
+        due_title=_due_title(label, proposal.due_who) if proposal.due else "",
+        annual=bool(proposal.due) and category in ANNUAL_CATEGORIES,
     )
 
 
@@ -302,6 +341,25 @@ def build_archive_prompt(document_block: Optional[str]) -> str:
     )
 
 
-def due_line(due: date, title: str) -> str:
+def due_line(due: date, title: str, annual: bool = False) -> str:
     """Línea de `VENCIMIENTOS.md`; el título se vuelve a sanear por si cambia quien llama."""
-    return f"- {due.isoformat()} | {plain_text(title, DUE_TITLE_MAX_CHARS)}"
+    line = f"- {due.isoformat()} | {plain_text(title, DUE_TITLE_MAX_CHARS)}"
+    return f"{line} | anual" if annual else line
+
+
+def drive_link(value: Any) -> str:
+    """Enlace de Drive apto para mostrar o guardar; cualquier otro se descarta."""
+    link = str(value or "")
+    if not link.startswith("https://drive.google.com/") or len(link) > 300:
+        return ""
+    if any(c in "\"'<>|" or ord(c) <= 32 or ord(c) == 127 for c in link):
+        return ""
+    return link
+
+
+def archive_index_line(day: date, proposal: ArchiveProposal, link: str = "") -> str:
+    """Línea del índice de documentos archivados: `- fecha | carpeta | nombre | importe | enlace`."""
+    name = plain_text(proposal.file_name, STEM_MAX_CHARS + 20)
+    return (
+        f"- {day.isoformat()} | {proposal.folder} | {name} | {proposal.amount} | {drive_link(link)}"
+    ).rstrip()

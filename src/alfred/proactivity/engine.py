@@ -1,5 +1,6 @@
 """Motor de Proactividad y Tareas Autónomas en segundo plano con APScheduler."""
 
+import asyncio
 import json
 import logging
 from datetime import date, datetime, time, timedelta
@@ -26,6 +27,7 @@ from telegram.constants import ParseMode
 from telegram.ext import Application
 
 from alfred.config import Settings
+from alfred.finance import stocks200wma
 from alfred.finance.ibkr_report import format_ibkr_report
 from alfred.finance.spending import SPENDING_HISTORY_NOTE, monthly_spending_section
 from alfred.finance.update import folio_json
@@ -454,7 +456,9 @@ class ProactivityEngine:
         """Envía un mensaje proactivo y solo entonces guarda estado y registra en historial."""
         try:
             if fmt == "markdown":
-                if not await self._send_proactive_message(chat_id=user_id, text=text):
+                if not await self._send_proactive_message(
+                    chat_id=user_id, text=text, reply_markup=reply_markup
+                ):
                     raise RuntimeError(f"No se pudo enviar '{title}'.")
             elif reply_markup is not None:
                 await self.app.bot.send_message(
@@ -486,17 +490,24 @@ class ProactivityEngine:
             await orchestrator.record_proactive_message(str(user_id), title, recorded)
         return True
 
-    async def _send_proactive_message(self, chat_id: int, text: str) -> bool:
-        """Envía un mensaje proactivo al usuario formateado en HTML nativo con fallback seguro."""
+    async def _send_proactive_message(
+        self, chat_id: int, text: str, reply_markup: Optional[InlineKeyboardMarkup] = None
+    ) -> bool:
+        """Envía un mensaje proactivo al usuario formateado en HTML nativo con fallback seguro.
+
+        Los botones (`reply_markup`) van en el último trozo del mensaje partido.
+        """
         raw_chunks = split_long_message(text, max_length=3500)
         ok = True
-        for raw_chunk in raw_chunks:
+        for index, raw_chunk in enumerate(raw_chunks):
             chunk = markdown_to_telegram_html(raw_chunk)
+            markup = reply_markup if index == len(raw_chunks) - 1 else None
             try:
                 await self.app.bot.send_message(
                     chat_id=chat_id,
                     text=chunk,
                     parse_mode=ParseMode.HTML,
+                    reply_markup=markup,
                 )
             except Exception as err:
                 logger.warning("Error enviando HTML proactivo (%s). Fallback a texto limpio.", err)
@@ -506,6 +517,7 @@ class ProactivityEngine:
                         chat_id=chat_id,
                         text=clean_text,
                         parse_mode=None,
+                        reply_markup=markup,
                     )
                 except Exception as critical_err:
                     logger.error("Error crítico enviando mensaje proactivo: %s", critical_err)
@@ -553,7 +565,20 @@ class ProactivityEngine:
         except Exception as err:
             logger.info("Informe de cartera: sin desglose por proveedor (%s).", type(err).__name__)
             net_worth = None
-        return format_ibkr_report(positions, net_worth)
+        report = format_ibkr_report(positions, net_worth)
+        wma_section = await self._stocks200wma_section()
+        return f"{report}\n\n{wma_section}" if wma_section else report
+
+    async def _stocks200wma_section(self) -> Optional[str]:
+        """Sección «📐 200 WMA de la cartera» (ADR-037); None si el bot no está o falla."""
+        if not stocks200wma.is_configured(self.settings):
+            return None
+        try:
+            status = await asyncio.to_thread(stocks200wma.load_status, self.settings)
+        except Exception as err:
+            logger.info("Informe de cartera: sin bloque de 200 WMA (%s).", type(err).__name__)
+            return None
+        return stocks200wma.format_portfolio_section(status)
 
     async def _send_html(self, chat_id: int, text: str) -> None:
         """Envía HTML ya formateado (sin pasar por Markdown), en trozos por líneas si es largo."""

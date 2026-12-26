@@ -16,6 +16,10 @@ logger = logging.getLogger("alfred.vault.capture")
 
 _HASHTAG_REGEX = re.compile(r"(?<!\w)#[\wáéíóúñü\-]+", re.IGNORECASE)
 _LIST_MARKERS = ("- ", "* ", "> ")
+_ARCHIVE_INDEX_LINE = re.compile(
+    r"- \d{4}-\d{2}-\d{2} \| [\w ]{1,40} \| [\w .\-]{1,200} \| (?:\d{1,7},\d{2} €)? \|"
+    r"(?: https://drive\.google\.com/[^\s\"'<>|]{1,275})?"
+)
 
 
 def _ends_with_newline(path: Path) -> bool:
@@ -61,6 +65,7 @@ class VaultWriter:
         timezone: str = "Europe/Madrid",
         extra_notes: Iterable[str] = (),
         plan_dir: Optional[str] = None,
+        archive_index_note: str = "",
     ) -> None:
         self.vault_path = Path(vault_path)
         self.inbox_template = inbox_template
@@ -69,6 +74,9 @@ class VaultWriter:
         self.inbox_dir = PurePosixPath(inbox_template).parent
         self.allowed_notes = {PurePosixPath(n) for n in (*self.routes.values(), *extra_notes)}
         self.plan_dir = plan_dir.strip().strip("/") if plan_dir and plan_dir.strip() else None
+        # Índice de documentos archivados (ADR-035): fuera de `allowed_notes`, así que
+        # `vault_append` no puede escribir en él; solo `append_archive_index`
+        self.archive_index_note = (archive_index_note or "").strip()
 
     def _check_allowed(self, relative: str) -> None:
         rel = PurePosixPath(relative.strip())
@@ -182,6 +190,36 @@ class VaultWriter:
             fh.write(f"{prefix}{content}\n")
         written = str(target.relative_to(self.vault_path.resolve()))
         logger.info("Plan de gimnasio añadido a '%s' (%d caracteres).", written, len(content))
+        return written
+
+    def append_archive_index(self, line: str) -> Optional[str]:
+        """Añade una línea al índice de `#archivar` tras una subida confirmada (ADR-035).
+
+        Solo con `ARCHIVE_INDEX_NOTE` configurada; la línea la compone el código y se vuelve a
+        validar aquí. La nota tiene que estar dentro del vault, sin enlaces simbólicos en la ruta,
+        y se crea con su cabecera si no existe. Devuelve la ruta escrita o None si está apagado.
+        """
+        if not self.archive_index_note:
+            return None
+        if not _ARCHIVE_INDEX_LINE.fullmatch(line):
+            raise ValueError("Línea de índice no válida.")
+        target = self.resolve(self.archive_index_note)
+        root = self.vault_path.resolve()
+        # Si la ruta tal cual no coincide con la resuelta, pasa por un enlace simbólico (o por «..»)
+        if root / self.archive_index_note.strip() != target:
+            raise ValueError("La nota del índice no puede pasar por enlaces simbólicos.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            prefix = "" if _ends_with_newline(target) else "\n"
+        else:
+            prefix = (
+                "# Documentos archivados en Drive\n\n"
+                "Fecha | Carpeta | Nombre | Importe | Enlace\n\n"
+            )
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(f"{prefix}{line}\n")
+        written = str(target.relative_to(root))
+        logger.info("Índice de documentos archivados actualizado en '%s'.", written)
         return written
 
     def pending_items(self, relative_path: str, limit: int = 15) -> List[str]:

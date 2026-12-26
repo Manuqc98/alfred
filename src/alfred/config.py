@@ -207,6 +207,13 @@ class Settings(BaseSettings):
             "llegan con #resumen; las notas van al inbox"
         ),
     )
+    archive_index_note: str = Field(
+        default="",
+        description=(
+            "Nota del vault (.md) donde se añade una línea por cada documento subido con "
+            "#archivar; vacía = desactivado"
+        ),
+    )
     drive_outbox_dir: str = Field(
         default="~/.cache/alfred/drive_outbox",
         description=(
@@ -351,6 +358,22 @@ class Settings(BaseSettings):
         default="",
         description="Repos «usuario/repo» separados por comas; vacío = los propios con actividad",
     )
+    github_stale_pr_days: int = Field(
+        default=7,
+        ge=0,
+        le=365,
+        description="Días sin cambios tras los que se avisa (una vez) de un PR abierto; 0 = desactivado",
+    )
+    # Bot de medias de 200 semanas (stocks200WMA, ADR-037): lectura en solo lectura de su SQLite
+    stocks200wma_db_path: str = Field(
+        default="",
+        description="Ruta absoluta a la SQLite del bot stocks200WMA; vacía = desactivado",
+    )
+    stocks200wma_watch_interval_minutes: int = Field(
+        default=30,
+        ge=0,
+        description="Minutos entre revisiones de señales nuevas del bot de 200 WMA; 0 = sin espejo",
+    )
     # Latido externo (ADR-036): un servicio avisa si Alfred o el portátil dejan de responder
     deadman_ping_url: Optional[SecretStr] = Field(
         default=None,
@@ -459,6 +482,39 @@ class Settings(BaseSettings):
             "Repositorio del bot de apuestas de la SM1 (con su .venv): tras guardar una "
             "instantánea se ejecuta su `main.py --pase-sabado`; vacío = no se ejecuta"
         ),
+    )
+
+    # Cierre de la jornada de la SM1 (ADR-038): el lunes, resultado de las apuestas del bot
+    sm1_close_enabled: bool = Field(
+        default=False,
+        description="Ejecuta el lunes `main.py --cierre-jornada` del bot de apuestas y envía el resumen",
+    )
+    sm1_close_hour: int = Field(
+        default=9,
+        ge=7,
+        le=22,
+        description="Hora del lunes a la que se ejecuta el cierre de la jornada de la SM1",
+    )
+
+    # Watchlist de Letterboxd en plataformas de streaming (TMDB, ADR-040)
+    tmdb_api_token: Optional[SecretStr] = Field(
+        default=None,
+        description="Token de lectura de la API de TMDB (v4, Bearer); sin él no se consulta",
+    )
+    streaming_region: str = Field(
+        default="ES",
+        description="País (ISO 3166-1, dos letras) de las plataformas de streaming",
+    )
+    streaming_platforms: str = Field(
+        default="",
+        description=(
+            "Plataformas que interesan, separadas por comas (netflix, prime, disney, hbo, appletv, "
+            "skyshowtime, mubi, movistar, filmin); vacío = todas"
+        ),
+    )
+    letterboxd_db_path: str = Field(
+        default="99_Attachments/Cine/letterboxd.sqlite",
+        description="SQLite de Letterboxd sincronizada por segundo-cerebro, relativa al vault",
     )
 
     # Datos del reloj (app «Alfred Salud» → receptor HTTPS en la red local, ADR-019)

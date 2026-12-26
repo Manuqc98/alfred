@@ -9,7 +9,8 @@ el aviso de Telegram se formatea en código con el remitente y asunto reales de 
 import json
 import re
 from datetime import datetime
-from typing import List, Optional, Sequence, Tuple
+from pathlib import PurePosixPath
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from alfred.proactivity.briefing_data import (
     UnreadEmail,
@@ -17,12 +18,20 @@ from alfred.proactivity.briefing_data import (
     parse_llm_json,
     validate_email_picks,
 )
-from alfred.proactivity.watch import WatchAlert, WatchOutcome, dump_json
+from alfred.proactivity.watch import ButtonRow, WatchAlert, WatchOutcome, dump_json
+from alfred.vault.archive import ARCHIVE_SUFFIXES
 
 HEARTBEAT_SEEN_IDS_KEY = "heartbeat_seen_email_ids"
 HEARTBEAT_RECENT_KEY = "heartbeat_recent"
 HEARTBEAT_MAX_SEEN_IDS = 200
 HEARTBEAT_MAX_RECENT = 3
+# Puente Gmail → #archivar (ADR-041)
+MAX_ATTACHMENT_EMAILS = 3
+MAX_ATTACHMENT_BUTTONS = 3
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+ATTACHMENT_LABEL_CHARS = 28
+_MESSAGE_ID = re.compile(r"^[0-9a-f]{8,32}$")
+_PART_ID = re.compile(r"^\d+(\.\d+){0,4}$")
 
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 
@@ -58,12 +67,50 @@ def append_recent(recent: Sequence[str], now: datetime, text: str) -> List[str]:
     return (list(recent) + [f"{now:%d/%m %H:%M} {text[:200]}"])[-HEARTBEAT_MAX_RECENT:]
 
 
+def attachment_buttons(
+    listings: Sequence[Tuple[str, Optional[Mapping[str, Any]]]],
+) -> Tuple[ButtonRow, ...]:
+    """Botones «🗂️ Archivar» para los adjuntos archivables de los correos avisados.
+
+    `listings` son pares (id del mensaje, respuesta de `gmail_list_attachments`). Solo tipos de
+    `#archivar` y hasta 20 MB; como mucho `MAX_ATTACHMENT_BUTTONS`, uno por fila.
+    """
+    rows: List[ButtonRow] = []
+    for message_id, listing in listings:
+        if not _MESSAGE_ID.fullmatch(message_id or "") or not isinstance(listing, Mapping):
+            continue
+        items = listing.get("attachments")
+        for item in items if isinstance(items, list) else []:
+            if len(rows) >= MAX_ATTACHMENT_BUTTONS:
+                return tuple(rows)
+            if not isinstance(item, Mapping):
+                continue
+            part_id = str(item.get("part_id") or "")
+            name = str(item.get("filename") or "")
+            size = item.get("size")
+            if (
+                not _PART_ID.fullmatch(part_id)
+                or not isinstance(size, int)
+                or isinstance(size, bool)
+            ):
+                continue
+            if (
+                size > MAX_ATTACHMENT_BYTES
+                or PurePosixPath(name).suffix.lower() not in ARCHIVE_SUFFIXES
+            ):
+                continue
+            label = " ".join(name.split())[:ATTACHMENT_LABEL_CHARS] or "adjunto"
+            rows.append(((f"🗂️ Archivar {label}", f"gmatt:{message_id}:{part_id}"),))
+    return tuple(rows)
+
+
 def evaluate_heartbeat_email_only(
     seen_ids: Sequence[str],
     recent: Sequence[str],
     emails: Sequence[UnreadEmail],
     raw_llm_output: Optional[str],
     now: datetime,
+    buttons: Tuple[ButtonRow, ...] = (),
 ) -> Tuple[WatchOutcome, bool]:
     """Evalúa la respuesta JSON del heartbeat de correo y devuelve `(outcome, json_valid)`.
 
@@ -88,6 +135,7 @@ def evaluate_heartbeat_email_only(
                 WatchAlert(
                     text=alert_text,
                     fmt="markdown",
+                    buttons=buttons,
                     state_updates={
                         HEARTBEAT_SEEN_IDS_KEY: updated_seen,
                         HEARTBEAT_RECENT_KEY: updated_recent,

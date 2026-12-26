@@ -2,12 +2,13 @@
 
 import asyncio
 import logging
+import re
 import tempfile
 from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Awaitable, Callable, List, Optional
 from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -22,16 +23,20 @@ from alfred.vault.archive import (
     ARCHIVE_CALLBACK_PREFIX,
     ARCHIVE_SUFFIXES,
     ARCHIVE_SYSTEM_PROMPT,
+    CATEGORIES,
     MAX_INLINE_BYTES,
     MAX_TEXT_CHARS,
     ArchiveProposal,
     ArchiveRegistry,
     PendingArchive,
+    archive_index_line,
     archive_suffix,
     build_archive_prompt,
+    drive_link,
     due_line,
     fallback_proposal,
     parse_archive,
+    with_category,
 )
 
 logger = logging.getLogger("alfred.gateway.archive")
@@ -40,7 +45,17 @@ ACTION_UPLOAD = "up"
 ACTION_UPLOAD_AND_DUE = "due"
 ACTION_DUPLICATE = "dup"
 ACTION_CANCEL = "no"
+ACTION_CATEGORY_MENU = "cat"
+ACTION_SET_CATEGORY = "set-"  # «set-<clave>»
+ACTION_TOGGLE_ANNUAL = "yr"
 _ACTIONS = frozenset({ACTION_UPLOAD, ACTION_UPLOAD_AND_DUE, ACTION_DUPLICATE, ACTION_CANCEL})
+# Puente Gmail → #archivar (ADR-041): `gmatt:<message_id>:<part_id>`
+GMAIL_ATTACHMENT_PREFIX = "gmatt:"
+GMAIL_MESSAGE_ID = re.compile(r"^[0-9a-f]{8,32}$")
+GMAIL_PART_ID = re.compile(r"^\d+(\.\d+){0,4}$")
+GMAIL_STAGE_TOOL = "gmail_stage_attachment"
+MAX_GMAIL_BYTES = 20 * 1024 * 1024
+Send = Callable[..., Awaitable[Any]]
 _PLAIN_TEXT_SUFFIXES = frozenset({".txt", ".csv"})
 HANDLED_TEXT = "ℹ️ Esa propuesta ya está atendida: mira el mensaje anterior o tu Drive."
 EXPIRED_TEXT = "⌛ Esta propuesta ha caducado. Vuelve a enviar el documento con #archivar."
@@ -128,7 +143,10 @@ def _card(proposal: ArchiveProposal) -> str:
     if proposal.amount:
         lines.append(f"Importe: {escape_html(proposal.amount)}")
     if proposal.due:
-        lines.append(f"📅 Vence el {proposal.due:%d/%m/%Y}: «{escape_html(proposal.due_title)}»")
+        yearly = " · cada año" if proposal.annual else ""
+        lines.append(
+            f"📅 Vence el {proposal.due:%d/%m/%Y}: «{escape_html(proposal.due_title)}»{yearly}"
+        )
     if not proposal.from_llm:
         lines.append("<i>No pude leer sus datos: propongo el nombre original.</i>")
     lines.append("\nNo subo nada hasta que lo confirmes.")
@@ -144,8 +162,77 @@ def _keyboard(item: PendingArchive) -> InlineKeyboardMarkup:
     rows = [[button("☁️ Subir", ACTION_UPLOAD)]]
     if item.proposal.due:
         rows.append([button("☁️ Subir y apuntar el vencimiento", ACTION_UPLOAD_AND_DUE)])
+    options = [button("🗂️ Cambiar carpeta", ACTION_CATEGORY_MENU)]
+    if item.proposal.due:
+        label = "🔁 Anual: sí" if item.proposal.annual else "🔁 Anual: no"
+        options.append(button(label, ACTION_TOGGLE_ANNUAL))
+    rows.append(options)
     rows.append([button("❌ Cancelar", ACTION_CANCEL)])
     return InlineKeyboardMarkup(rows)
+
+
+def _category_keyboard(item: PendingArchive) -> InlineKeyboardMarkup:
+    """Las 10 carpetas de la lista cerrada, de dos en dos, y «Volver» a la propuesta."""
+    buttons = [
+        InlineKeyboardButton(
+            f"{'✅ ' if key == item.proposal.category else ''}{folder}",
+            callback_data=f"{ARCHIVE_CALLBACK_PREFIX}{ACTION_SET_CATEGORY}{key}:{item.id}",
+        )
+        for key, (folder, _) in CATEGORIES.items()
+    ]
+    rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
+    rows.append(
+        [
+            InlineKeyboardButton(
+                "↩️ Volver",
+                callback_data=(
+                    f"{ARCHIVE_CALLBACK_PREFIX}{ACTION_SET_CATEGORY}{item.proposal.category}:"
+                    f"{item.id}"
+                ),
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+async def propose_archive(
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    user_id: int,
+    chat_id: int,
+    send: Send,
+    data: bytes,
+    file_name: str,
+    is_photo: bool,
+) -> None:
+    """Núcleo de la receta: propone nombre y carpeta, guarda la copia y pide confirmación.
+
+    No depende de `update.message`: `send(text, **kwargs)` responde donde toque (el mensaje del
+    usuario o el chat, desde un botón). Nunca sube nada: eso solo lo hace el botón «☁️ Subir».
+    """
+    outbox = context.bot_data.get("drive_outbox")
+    mcp_manager = context.bot_data.get("mcp_manager")
+    if not outbox or not mcp_manager or not mcp_manager.has_tool(DRIVE_UPLOAD_TOOL):
+        await send("❌ Google Drive no está disponible ahora mismo.")
+        return
+    suffix = archive_suffix(file_name)
+    if suffix is None:
+        allowed = ", ".join(sorted(ARCHIVE_SUFFIXES))
+        await send(f"⚠️ Con #archivar solo archivo estos tipos: {allowed}.")
+        return
+    _wake_if_sleeping(context, "document")
+    async with keep_typing(context.bot, chat_id, ChatAction.UPLOAD_DOCUMENT):
+        proposal = await _propose(context, data, file_name, suffix, is_photo)
+        try:
+            reference = await asyncio.to_thread(outbox.save, proposal.file_name, data)
+        except OSError as err:
+            logger.error("Archivar: no se pudo guardar el adjunto (%s).", type(err).__name__)
+            await send("⚠️ No pude preparar el documento para subirlo.")
+            return
+    # La tarjeta enseña el nombre con el que quedó guardado, que es el que se sube
+    proposal = replace(proposal, file_name=reference.partition("/")[2] or proposal.file_name)
+    item = _registry(context).register(user_id, reference, proposal)
+    await send(_card(proposal), parse_mode=ParseMode.HTML, reply_markup=_keyboard(item))
 
 
 async def archive_attachment(
@@ -156,35 +243,88 @@ async def archive_attachment(
     file_name: str,
     is_photo: bool,
 ) -> None:
-    """Guarda el adjunto con el nombre propuesto en la bandeja de Drive y pide confirmación."""
+    """Adjunto de Telegram con `#archivar`: entra en la receta respondiendo a ese mensaje."""
     message = update.message
-    outbox = context.bot_data.get("drive_outbox")
-    mcp_manager = context.bot_data.get("mcp_manager")
     if not message or not update.effective_user:
         return
-    if not outbox or not mcp_manager or not mcp_manager.has_tool(DRIVE_UPLOAD_TOOL):
-        await message.reply_text("❌ Google Drive no está disponible ahora mismo.")
-        return
-    suffix = archive_suffix(file_name)
-    if suffix is None:
-        allowed = ", ".join(sorted(ARCHIVE_SUFFIXES))
-        await message.reply_text(f"⚠️ Con #archivar solo archivo estos tipos: {allowed}.")
-        return
-    _wake_if_sleeping(context, "document")
-    async with keep_typing(context.bot, message.chat_id, ChatAction.UPLOAD_DOCUMENT):
-        proposal = await _propose(context, data, file_name, suffix, is_photo)
-        try:
-            reference = await asyncio.to_thread(outbox.save, proposal.file_name, data)
-        except OSError as err:
-            logger.error("Archivar: no se pudo guardar el adjunto (%s).", type(err).__name__)
-            await message.reply_text("⚠️ No pude preparar el documento para subirlo.")
-            return
-    # La tarjeta enseña el nombre con el que quedó guardado, que es el que se sube
-    proposal = replace(proposal, file_name=reference.partition("/")[2] or proposal.file_name)
-    item = _registry(context).register(update.effective_user.id, reference, proposal)
-    await message.reply_text(
-        _card(proposal), parse_mode=ParseMode.HTML, reply_markup=_keyboard(item)
+    await propose_archive(
+        context,
+        user_id=update.effective_user.id,
+        chat_id=message.chat_id,
+        send=message.reply_text,
+        data=data,
+        file_name=file_name,
+        is_photo=is_photo,
     )
+
+
+async def handle_gmail_attachment_callback(
+    query: Any, context: ContextTypes.DEFAULT_TYPE, data: str
+) -> None:
+    """Botón «🗂️ Archivar» de un aviso de correo (ADR-041): copia el adjunto y lo propone.
+
+    Copiar el adjunto a la bandeja de Drive (`gmail_stage_attachment`) es la confirmación del
+    usuario de esta herramienta `confirm`; subirlo a Drive sigue pidiendo el botón «☁️ Subir».
+    """
+    message_id, _, part_id = data[len(GMAIL_ATTACHMENT_PREFIX) :].partition(":")
+    if not GMAIL_MESSAGE_ID.fullmatch(message_id) or not GMAIL_PART_ID.fullmatch(part_id):
+        return
+    user_id = query.from_user.id if getattr(query, "from_user", None) else 0
+    chat = getattr(query, "message", None)
+    chat_id = chat.chat_id if chat is not None else context.bot_data.get("allowed_user_id")
+    if not user_id or not chat_id:
+        return
+
+    async def send(text: str, **kwargs: Any) -> Any:
+        return await context.bot.send_message(chat_id=chat_id, text=text, **kwargs)
+
+    mcp_manager = context.bot_data.get("mcp_manager")
+    outbox = context.bot_data.get("drive_outbox")
+    if not mcp_manager or not outbox or not mcp_manager.has_tool(GMAIL_STAGE_TOOL):
+        await send("❌ No puedo leer adjuntos de Gmail ahora mismo.")
+        return
+    try:
+        staged = await mcp_manager.call_json(
+            GMAIL_STAGE_TOOL, {"message_id": message_id, "part_id": part_id}
+        )
+        if staged.get("status") != "staged":
+            raise ValueError("respuesta inesperada")
+        path = outbox.path_for(str(staged.get("reference") or ""))
+        # shortcut: la propuesta vuelve a guardar estos bytes en la carpeta de salida, así que el
+        # adjunto queda dos veces hasta la purga de 24 h (complejidad sencilla: reutilizar la
+        # referencia de Gmail en la propuesta)
+        content = await asyncio.to_thread(path.read_bytes)
+    except Exception as err:
+        logger.warning(
+            "Archivar desde Gmail: no se pudo copiar el adjunto (%s).", type(err).__name__
+        )
+        await send("⚠️ No pude descargar ese adjunto del correo.")
+        return
+    if len(content) > MAX_GMAIL_BYTES:
+        await send("⚠️ El adjunto pasa de 20 MB: no lo archivo.")
+        return
+    await propose_archive(
+        context,
+        user_id=user_id,
+        chat_id=int(chat_id),
+        send=send,
+        data=content,
+        file_name=path.name,
+        is_photo=False,
+    )
+
+
+def _append_index(context: ContextTypes.DEFAULT_TYPE, proposal: ArchiveProposal, link: str) -> None:
+    """Línea en el índice `ARCHIVE_INDEX_NOTE` tras una subida confirmada (si está activo)."""
+    writer = context.bot_data.get("vault_writer")
+    if writer is None or not getattr(writer, "archive_index_note", ""):
+        return
+    try:
+        writer.append_archive_index(
+            archive_index_line(datetime.now(_tz(context)).date(), proposal, link)
+        )
+    except (OSError, ValueError) as err:
+        logger.warning("Archivar: no se pudo actualizar el índice (%s).", type(err).__name__)
 
 
 async def _record(context: ContextTypes.DEFAULT_TYPE, user_id: int, text: str) -> None:
@@ -202,7 +342,7 @@ def _add_due(context: ContextTypes.DEFAULT_TYPE, proposal: ArchiveProposal) -> s
     if not memory or not proposal.due:
         return "⚠️ No pude apuntar el vencimiento: la memoria del vault no está disponible."
     try:
-        added = memory.add_due_date(due_line(proposal.due, proposal.due_title))
+        added = memory.add_due_date(due_line(proposal.due, proposal.due_title, proposal.annual))
     except (OSError, ValueError) as err:
         logger.warning("Archivar: no se pudo apuntar el vencimiento (%s).", type(err).__name__)
         return "⚠️ No pude apuntar el vencimiento en VENCIMIENTOS.md."
@@ -212,12 +352,49 @@ def _add_due(context: ContextTypes.DEFAULT_TYPE, proposal: ArchiveProposal) -> s
     return f"📅 El vencimiento del {when} ya estaba apuntado."
 
 
+async def _edit_proposal(
+    query: Any, context: ContextTypes.DEFAULT_TYPE, action: str, item_id: str, user_id: int
+) -> None:
+    """Cambia la carpeta o el «anual» de una propuesta sin consumirla y vuelve a pintarla."""
+    item = _registry(context).peek(item_id, user_id)
+    if item is None:
+        await query.edit_message_text(EXPIRED_TEXT)
+        return
+    if action.startswith(ACTION_SET_CATEGORY) and (
+        action[len(ACTION_SET_CATEGORY) :] not in CATEGORIES
+    ):
+        return  # Clave fuera de la lista cerrada: ni se edita el mensaje ni la propuesta
+    if action == ACTION_CATEGORY_MENU:
+        await query.edit_message_text(
+            f"{_card(item.proposal)}\n\n🗂️ <b>Elige la carpeta:</b>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=_category_keyboard(item),
+        )
+        return
+    if action == ACTION_TOGGLE_ANNUAL:
+        if item.proposal.due:
+            item.proposal = replace(item.proposal, annual=not item.proposal.annual)
+    else:
+        item.proposal = with_category(item.proposal, action[len(ACTION_SET_CATEGORY) :])
+    await query.edit_message_text(
+        _card(item.proposal), parse_mode=ParseMode.HTML, reply_markup=_keyboard(item)
+    )
+
+
 async def handle_archive_callback(
     query: Any, context: ContextTypes.DEFAULT_TYPE, data: str
 ) -> None:
-    """Botones de la propuesta: subir, subir y apuntar el vencimiento, otra copia o cancelar."""
+    """Botones de la propuesta: subir, subir y apuntar el vencimiento, otra copia, cancelar,
+    cambiar la carpeta o marcar el vencimiento como anual."""
     action, _, item_id = data[len(ARCHIVE_CALLBACK_PREFIX) :].partition(":")
     user_id = query.from_user.id if query.from_user else 0
+    if (
+        action == ACTION_CATEGORY_MENU
+        or action == ACTION_TOGGLE_ANNUAL
+        or action.startswith(ACTION_SET_CATEGORY)
+    ):
+        await _edit_proposal(query, context, action, item_id, user_id)
+        return
     if action not in _ACTIONS:
         return
     registry = _registry(context)
@@ -297,9 +474,10 @@ async def handle_archive_callback(
         return
 
     lines = [f"✅ Subido a Drive: {name_html} en <code>{escape_html(target)}</code>."]
-    link = str(uploaded.get("link") or "")
-    if link.startswith("https://drive.google.com/") and not any(c in link for c in "\"'<> \n"):
+    link = drive_link(uploaded.get("link"))
+    if link:
         lines.append(f'<a href="{escape_html(link)}">Abrir en Drive</a>')
+    _append_index(context, proposal, link)
     # Al historial solo va la carpeta: el nombre sale de un documento que no es de fiar
     record = f"Subí a Drive un documento con #archivar, a la carpeta «{target}»."
     if (action == ACTION_UPLOAD_AND_DUE or item.want_due) and proposal.due:
