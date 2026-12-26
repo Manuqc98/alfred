@@ -194,6 +194,52 @@ def _dot_similarities(blobs: Sequence[bytes], query_vec: Sequence[float], dim: i
     return scores
 
 
+def _build_vector_matrix(valid_blobs: Sequence[bytes], dim: int) -> Any:
+    """Empaqueta blobs float32 en una matriz numpy contigua (o lista de bytes si falta numpy)."""
+    if not valid_blobs or dim <= 0:
+        return None
+    try:
+        import numpy as np
+
+        raw = bytearray(len(valid_blobs) * dim * 4)
+        stride = dim * 4
+        for idx, blob in enumerate(valid_blobs):
+            offset = idx * stride
+            raw[offset : offset + stride] = blob
+        return np.frombuffer(raw, dtype=np.float32).reshape(len(valid_blobs), dim)
+    except Exception:
+        return list(valid_blobs)
+
+
+def _score_cached_vectors(
+    matrix_or_blobs: Any,
+    query_vec: Sequence[float],
+    dim: int,
+    indices: Optional[Sequence[int]] = None,
+) -> List[float]:
+    """Calcula similitud coseno sobre la caché compacta sin copiar ni concatenar blobs."""
+    if matrix_or_blobs is None or dim <= 0:
+        return []
+    count = len(indices) if indices is not None else len(matrix_or_blobs)
+    if count == 0:
+        return []
+
+    q_norm = math.sqrt(sum(v * v for v in query_vec))
+    if q_norm <= 0.0 or not math.isfinite(q_norm):
+        return [0.0] * count
+    q_unit = [v / q_norm for v in query_vec]
+
+    if isinstance(matrix_or_blobs, list):
+        selected = [matrix_or_blobs[i] for i in indices] if indices is not None else matrix_or_blobs
+        return _dot_similarities(selected, q_unit, dim)
+
+    import numpy as np
+
+    q_arr = np.asarray(q_unit, dtype=np.float32)
+    target = matrix_or_blobs if indices is None else matrix_or_blobs[list(indices)]
+    return [float(s) for s in (target @ q_arr).tolist()]
+
+
 def extract_note_tags(text: str) -> str:
     """Extrae etiquetas del frontmatter YAML y etiquetas inline `#tag` en una cadena limpia."""
     tags: List[str] = []
@@ -377,6 +423,20 @@ class HybridVaultIndex:
         self._embed_task: Optional[asyncio.Task[int]] = None
         self._sync_lock = asyncio.Lock()
         self._embed_lock = asyncio.Lock()
+        self._vec_cache_lock = asyncio.Lock()
+        self._vec_cache_key: Optional[Tuple[str, int]] = None
+        self._vec_cache_ids: List[int] = []
+        self._vec_cache_paths: List[str] = []
+        self._vec_cache_matrix: Any = None
+        self._vec_cache_loaded: bool = False
+
+    def invalidate_vector_cache(self) -> None:
+        """Invalida la caché en memoria de vectores semánticos para forzar su recarga."""
+        self._vec_cache_loaded = False
+        self._vec_cache_key = None
+        self._vec_cache_ids = []
+        self._vec_cache_paths = []
+        self._vec_cache_matrix = None
 
     def schedule_embedding_refresh(self, *, max_chunks: int = 5000) -> Optional[asyncio.Task[int]]:
         """Lanza un backfill de embeddings en segundo plano sin solapar tareas activas."""
@@ -415,6 +475,7 @@ class HybridVaultIndex:
                 await task
             except asyncio.CancelledError:
                 pass
+        self.invalidate_vector_cache()
 
     def _scan_disk_metadata(self) -> Dict[str, Tuple[Path, int, int]]:
         """Escanea solo stat() de ficheros .md seguros del vault."""
@@ -561,9 +622,10 @@ class HybridVaultIndex:
                 await db.commit()
 
             self._last_sync_at = time.monotonic()
-            if (indexed > 0 or removed > 0) and self._vault_map is not None:
-                self._vault_map.invalidate()
-            if indexed or removed:
+            if indexed > 0 or removed > 0:
+                self.invalidate_vector_cache()
+                if self._vault_map is not None:
+                    self._vault_map.invalidate()
                 logger.info(
                     "Índice del vault sincronizado: %d actualizadas, %d sin cambios, %d borradas.",
                     indexed,
@@ -647,6 +709,7 @@ class HybridVaultIndex:
                             packed_rows,
                         )
                         await db.commit()
+                    self.invalidate_vector_cache()
                     updated += len(packed_rows)
 
                 # Cede el bucle de eventos entre lotes para no bloquear Telegram
@@ -711,6 +774,48 @@ class HybridVaultIndex:
                     break
         return results
 
+    async def _load_vector_cache(self, model: str, dim: int) -> Tuple[List[int], List[str], Any]:
+        """Carga en caché solo `(id, rel_path, matriz_float32)` sin arrastrar el contenido de las notas."""
+        key = (model, dim)
+        if self._vec_cache_loaded and self._vec_cache_key == key:
+            return self._vec_cache_ids, self._vec_cache_paths, self._vec_cache_matrix
+
+        async with self._vec_cache_lock:
+            if self._vec_cache_loaded and self._vec_cache_key == key:
+                return self._vec_cache_ids, self._vec_cache_paths, self._vec_cache_matrix
+
+            async with connect_db(self.db_path) as db:
+                cursor = await db.execute(
+                    """
+                    SELECT id, rel_path, embedding
+                    FROM vault_chunks
+                    WHERE embedding IS NOT NULL
+                      AND embedding_model = ?
+                      AND embedding_dim = ?;
+                    """,
+                    (model, dim),
+                )
+                rows = await cursor.fetchall()
+
+            expected_bytes = dim * 4
+            ids: List[int] = []
+            paths: List[str] = []
+            valid_blobs: List[bytes] = []
+            for row in rows:
+                blob = bytes(row[2])
+                if len(blob) == expected_bytes:
+                    ids.append(int(row[0]))
+                    paths.append(str(row[1]))
+                    valid_blobs.append(blob)
+
+            matrix = await asyncio.to_thread(_build_vector_matrix, valid_blobs, dim)
+            self._vec_cache_key = key
+            self._vec_cache_ids = ids
+            self._vec_cache_paths = paths
+            self._vec_cache_matrix = matrix
+            self._vec_cache_loaded = True
+            return ids, paths, matrix
+
     async def _semantic_candidates(
         self,
         query: str,
@@ -719,36 +824,31 @@ class HybridVaultIndex:
         limit: int,
         timeout_seconds: Optional[float] = None,
     ) -> List[Tuple[int, str, str, str, str, float]]:
-        """Devuelve `(chunk_id, rel_path, title, heading, content, cosine_sim)` si hay embeddings."""
+        """Devuelve `(chunk_id, rel_path, title, heading, content, cosine_sim)` en dos fases.
+
+        Fase 1: puntúa contra la matriz de vectores en caché (sin leer el contenido de todo el vault).
+        Fase 2: recupera título, cabecera y contenido en SQLite únicamente para los `limit` ganadores.
+        """
         provider = self.embedding_provider
-        if provider is None or time.monotonic() < self._embed_backoff_until:
+        if provider is None or limit <= 0 or time.monotonic() < self._embed_backoff_until:
             return []
 
         model = provider.model_name
         dim = provider.dimensions
-        folder_sql = ""
-        params: List[Any] = [model, dim]
-        if folder_prefix:
-            folder_sql = "AND (c.rel_path = ? OR c.rel_path LIKE ? ESCAPE '\\')"
-            params.extend([folder_prefix, f"{_escape_like(folder_prefix)}/%"])
-
-        async with connect_db(self.db_path) as db:
-            cursor = await db.execute(
-                f"""
-                SELECT c.id, c.rel_path, f.title, c.heading, c.content, c.embedding
-                FROM vault_chunks c
-                JOIN vault_files f ON f.rel_path = c.rel_path
-                WHERE c.embedding IS NOT NULL
-                  AND c.embedding_model = ?
-                  AND c.embedding_dim = ?
-                  {folder_sql};
-                """,
-                params,
-            )
-            rows = await cursor.fetchall()
-
-        if not rows:
+        chunk_ids, rel_paths, matrix = await self._load_vector_cache(model, dim)
+        if not chunk_ids or matrix is None:
             return []
+
+        indices: Optional[List[int]] = None
+        if folder_prefix:
+            prefix_slash = f"{folder_prefix}/"
+            indices = [
+                i
+                for i, path in enumerate(rel_paths)
+                if path == folder_prefix or path.startswith(prefix_slash)
+            ]
+            if not indices:
+                return []
 
         redacted_query = self._redact(query)
         try:
@@ -772,17 +872,45 @@ class HybridVaultIndex:
         if not vectors or len(vectors[0]) != dim:
             return []
 
-        blobs = [bytes(r[5]) for r in rows]
-        sims = await asyncio.to_thread(_dot_similarities, blobs, vectors[0], dim)
+        sims = await asyncio.to_thread(_score_cached_vectors, matrix, vectors[0], dim, indices)
 
-        scored: List[Tuple[int, str, str, str, str, float]] = []
-        for row, sim in zip(rows, sims):
-            if sim >= self.min_semantic_score:
-                scored.append(
-                    (int(row[0]), str(row[1]), str(row[2]), str(row[3]), str(row[4]), float(sim))
-                )
-        scored.sort(key=lambda item: (-item[5], item[1], item[0]))
-        return scored[:limit]
+        scored: List[Tuple[int, str, float]] = []
+        if indices is None:
+            for cid, rel_path, sim in zip(chunk_ids, rel_paths, sims):
+                if sim >= self.min_semantic_score:
+                    scored.append((cid, rel_path, float(sim)))
+        else:
+            for pos, sim in zip(indices, sims):
+                if sim >= self.min_semantic_score:
+                    scored.append((chunk_ids[pos], rel_paths[pos], float(sim)))
+
+        if not scored:
+            return []
+
+        scored.sort(key=lambda item: (-item[2], item[1], item[0]))
+        winners = scored[:limit]
+        winner_ids = [item[0] for item in winners]
+        placeholders = ",".join("?" for _ in winner_ids)
+
+        async with connect_db(self.db_path) as db:
+            cursor = await db.execute(
+                f"""
+                SELECT c.id, c.rel_path, f.title, c.heading, c.content
+                FROM vault_chunks c
+                JOIN vault_files f ON f.rel_path = c.rel_path
+                WHERE c.id IN ({placeholders});
+                """,
+                winner_ids,
+            )
+            meta_rows = await cursor.fetchall()
+
+        meta_by_id = {int(r[0]): (str(r[1]), str(r[2]), str(r[3]), str(r[4])) for r in meta_rows}
+        results: List[Tuple[int, str, str, str, str, float]] = []
+        for cid, _rel_path, sim in winners:
+            meta = meta_by_id.get(cid)
+            if meta is not None:
+                results.append((cid, meta[0], meta[1], meta[2], meta[3], sim))
+        return results
 
     async def search(
         self,
