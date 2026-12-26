@@ -13,7 +13,113 @@ import aiosqlite
 from alfred.llm.types import Message, Role, ToolCall, ToolResult
 
 SQLITE_TIMEOUT_SECONDS = 15.0
+# Solo activado desde tests/conftest.py para evitar fsync por cada commit en BD temporales
+_TEST_SYNCHRONOUS_OFF = False
 _T = TypeVar("_T")
+
+_SCHEMA_DDL = """
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT,
+    tool_calls TEXT,
+    tool_results TEXT,
+    provider_meta TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
+
+CREATE TABLE IF NOT EXISTS kv_state (
+    key TEXT PRIMARY KEY,
+    value TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    prompt TEXT,
+    message TEXT,
+    system_key TEXT UNIQUE,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+-- Consumo del LLM por petición (solo números, nunca contenido)
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    model TEXT NOT NULL,
+    task TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage(created_at);
+
+-- Datos del reloj enviados por la app «Alfred Salud» (ver alfred.health)
+CREATE TABLE IF NOT EXISTS health_records (
+    record_key TEXT PRIMARY KEY,
+    day TEXT NOT NULL,
+    type TEXT NOT NULL,
+    start_at TEXT NOT NULL,
+    end_at TEXT,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_health_records_day ON health_records(day, type);
+
+-- Índice de texto completo sobre el contenido conversacional (user/assistant)
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
+USING fts5(content, content='messages', content_rowid='id');
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages
+WHEN new.content IS NOT NULL BEGIN
+    INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages
+WHEN old.content IS NOT NULL BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content)
+    VALUES ('delete', old.id, old.content);
+END;
+
+-- Índice híbrido del Segundo Cerebro (FTS5 + embeddings opcionales, ADR-033)
+CREATE TABLE IF NOT EXISTS vault_files (
+    rel_path TEXT PRIMARY KEY,
+    mtime_ns INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    content_hash TEXT NOT NULL,
+    title TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '',
+    indexed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vault_chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rel_path TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    heading TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    embedding BLOB,
+    embedding_model TEXT,
+    embedding_dim INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(rel_path, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_vault_chunks_path ON vault_chunks(rel_path);
+CREATE INDEX IF NOT EXISTS idx_vault_chunks_model ON vault_chunks(embedding_model);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS vault_chunks_fts USING fts5(
+    title,
+    rel_path,
+    heading,
+    content,
+    tokenize='unicode61 remove_diacritics 2'
+);
+"""
 
 
 @asynccontextmanager
@@ -23,6 +129,9 @@ async def connect_db(
     """Abre una conexión SQLite tolerante a escrituras concurrentes (`timeout` + `busy_timeout`)."""
     async with aiosqlite.connect(db_path, timeout=SQLITE_TIMEOUT_SECONDS) as db:
         await db.execute(f"PRAGMA busy_timeout = {int(SQLITE_TIMEOUT_SECONDS * 1000)};")
+        if _TEST_SYNCHRONOUS_OFF:
+            await db.execute("PRAGMA synchronous=OFF;")
+            await db.execute("PRAGMA temp_store=MEMORY;")
         if row_factory is not None:
             db.row_factory = row_factory
         yield db
@@ -32,165 +141,16 @@ async def init_db(db_path: Path) -> None:
     """Inicializa el esquema de la base de datos si no existe y activa WAL."""
     async with connect_db(db_path) as db:
         await db.execute("PRAGMA journal_mode=WAL;")
-        await db.execute("PRAGMA synchronous=NORMAL;")
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT,
-                tool_calls TEXT,
-                tool_results TEXT,
-                provider_meta TEXT,
-                created_at TEXT NOT NULL
-            );
-            """
-        )
-        await db.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
-            """
-        )
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS kv_state (
-                key TEXT PRIMARY KEY,
-                value TEXT,
-                updated_at TEXT NOT NULL
-            );
-            """
-        )
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS scheduled_jobs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                title TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                spec TEXT NOT NULL,
-                prompt TEXT,
-                message TEXT,
-                system_key TEXT UNIQUE,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL
-            );
-            """
-        )
-
-        # Consumo del LLM por petición (solo números, nunca contenido)
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS llm_usage (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                created_at TEXT NOT NULL,
-                model TEXT NOT NULL,
-                task TEXT NOT NULL,
-                prompt_tokens INTEGER NOT NULL DEFAULT 0,
-                cached_tokens INTEGER NOT NULL DEFAULT 0,
-                output_tokens INTEGER NOT NULL DEFAULT 0,
-                cost_usd REAL NOT NULL DEFAULT 0
-            );
-            """
-        )
-        await db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage(created_at);"
-        )
-
-        # Datos del reloj enviados por la app «Alfred Salud» (ver alfred.health)
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS health_records (
-                record_key TEXT PRIMARY KEY,
-                day TEXT NOT NULL,
-                type TEXT NOT NULL,
-                start_at TEXT NOT NULL,
-                end_at TEXT,
-                data TEXT NOT NULL
-            );
-            """
-        )
-        await db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_health_records_day ON health_records(day, type);"
-        )
-
-        # Índice de texto completo sobre el contenido conversacional (user/assistant)
+        if not _TEST_SYNCHRONOUS_OFF:
+            await db.execute("PRAGMA synchronous=NORMAL;")
         cursor = await db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts';"
         )
         fts_exists = await cursor.fetchone() is not None
-        await db.execute(
-            """
-            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
-            USING fts5(content, content='messages', content_rowid='id');
-            """
-        )
-        await db.execute(
-            """
-            CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages
-            WHEN new.content IS NOT NULL BEGIN
-                INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
-            END;
-            """
-        )
-        await db.execute(
-            """
-            CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages
-            WHEN old.content IS NOT NULL BEGIN
-                INSERT INTO messages_fts(messages_fts, rowid, content)
-                VALUES ('delete', old.id, old.content);
-            END;
-            """
-        )
+        await db.executescript(_SCHEMA_DDL)
         if not fts_exists:
             await db.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');")
-
-        # Índice híbrido del Segundo Cerebro (FTS5 + embeddings opcionales, ADR-033)
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS vault_files (
-                rel_path TEXT PRIMARY KEY,
-                mtime_ns INTEGER NOT NULL,
-                size INTEGER NOT NULL,
-                content_hash TEXT NOT NULL,
-                title TEXT NOT NULL,
-                tags TEXT NOT NULL DEFAULT '',
-                indexed_at TEXT NOT NULL
-            );
-            """
-        )
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS vault_chunks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                rel_path TEXT NOT NULL,
-                chunk_index INTEGER NOT NULL,
-                heading TEXT NOT NULL DEFAULT '',
-                content TEXT NOT NULL,
-                embedding BLOB,
-                embedding_model TEXT,
-                embedding_dim INTEGER NOT NULL DEFAULT 0,
-                UNIQUE(rel_path, chunk_index)
-            );
-            """
-        )
-        await db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_vault_chunks_path ON vault_chunks(rel_path);"
-        )
-        await db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_vault_chunks_model ON vault_chunks(embedding_model);"
-        )
-        await db.execute(
-            """
-            CREATE VIRTUAL TABLE IF NOT EXISTS vault_chunks_fts USING fts5(
-                title,
-                rel_path,
-                heading,
-                content,
-                tokenize='unicode61 remove_diacritics 2'
-            );
-            """
-        )
-        await db.commit()
+            await db.commit()
 
 
 async def save_message(
