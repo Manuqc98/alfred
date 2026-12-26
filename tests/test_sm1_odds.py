@@ -429,7 +429,11 @@ async def test_check_warns_once_if_the_key_is_rejected(settings, caplog):
     assert all(API_KEY not in r.getMessage() for r in _alfred_logs(caplog))
 
 
-async def test_check_retries_once_when_rate_limited(settings):
+async def test_check_retries_once_when_rate_limited(settings, monkeypatch):
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(sm1_odds.asyncio, "sleep", fake_sleep)
     sources, state = FakeSources(), {}
     replies = [(429, {"error": {"code": "RATE_LIMITED", "retryMs": 0}}), NOT_FOUND]
 

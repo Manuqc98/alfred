@@ -20,6 +20,23 @@ from alfred.llm.types import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _fast_genai_client(monkeypatch):
+    """Evita cargar los certificados SSL del sistema (~190 ms) en cada GeminiProvider de test."""
+    import alfred.llm.gemini as gemini_mod
+
+    class _StubGenAIClient:
+        def __init__(self, *, api_key=None, http_options=None, **_kwargs):
+            self.api_key = api_key
+            self._api_client = MagicMock()
+            self._api_client._http_options = http_options
+            self.aio = MagicMock()
+            self.aio.models = MagicMock()
+            self.aio.models.generate_content = AsyncMock()
+
+    monkeypatch.setattr(gemini_mod.genai, "Client", _StubGenAIClient)
+
+
 def test_neutral_types():
     """Verifica la creación y comportamiento de los tipos neutros."""
     u = Message.user("Hola Alfred")

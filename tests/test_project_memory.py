@@ -4,14 +4,29 @@ Uso:
   python3 -m unittest discover tests
 """
 
+import contextlib
+import importlib.util
+import io
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "project-memory.py"
+
+
+def _load_script_module():
+    spec = importlib.util.spec_from_file_location("alfred_tool_project_memory", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_MOD = _load_script_module()
 
 
 class MemoriaDeProyecto(unittest.TestCase):
@@ -24,11 +39,45 @@ class MemoriaDeProyecto(unittest.TestCase):
         self.tmp.cleanup()
 
     def ejecutar(self, *args, usar_repo=True):
-        cmd = [sys.executable, str(SCRIPT)]
+        argv = [str(SCRIPT)]
         if usar_repo:
-            cmd += ["--repo", str(self.repo)]
-        cmd += list(args)
-        return subprocess.run(cmd, capture_output=True, text=True)
+            argv += ["--repo", str(self.repo)]
+        argv += list(args)
+        stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+        code = 0
+        real_connect = sqlite3.connect
+
+        def _fast_connect(*c_args, **c_kwargs):
+            conn = real_connect(*c_args, **c_kwargs)
+            conn.execute("PRAGMA synchronous = OFF")
+            return conn
+
+        with (
+            patch.object(_MOD.sqlite3, "connect", side_effect=_fast_connect),
+            patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(stdout_buf),
+            contextlib.redirect_stderr(stderr_buf),
+        ):
+            try:
+                _MOD.main()
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+        return subprocess.CompletedProcess(
+            args=[sys.executable, *argv],
+            returncode=code,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
+        )
+
+    def test_cli_subproceso_real(self):
+        """Comprueba al menos una invocación real como subproceso CLI."""
+        r = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(self.repo), "init"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.repo / ".agents" / "memory.sqlite3").is_file())
 
     def test_init_y_status_con_repo(self):
         r = self.ejecutar("init")
