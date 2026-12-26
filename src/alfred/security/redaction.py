@@ -10,20 +10,23 @@ from typing import Iterable, Optional, Pattern
 
 # 1. IBAN Internacional (ej. ES91 2100 0418 4502 0005 1332, IE29 AIBK 9311 5212 3456 78 o sin espacios)
 # Formato: país + control + 1er bloque alfanumérico (código de banco, p. ej. AIBK) + bloques numéricos
+# (?<![A-Za-z0-9]) en vez de \b para enmascarar también tras guion bajo (ej. Cuenta_ES91… en nombres de archivo)
 _IBAN_REGEX: Pattern = re.compile(
-    r"\b([A-Z]{2}\d{2})[\s\-]?[A-Z0-9]{4}(?:[\s\-]?\d{4}){2,6}(?:[\s\-]?\d{1,4})?\b",
+    r"(?<![A-Za-z0-9])([A-Z]{2}\d{2})[\s\-]?[A-Z0-9]{4}(?:[\s\-]?\d{4}){2,6}(?:[\s\-]?\d{1,4})?(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
 # 2. Tarjetas de crédito / débito (16 dígitos con separadores o seguidos)
-_CARD_REGEX: Pattern = re.compile(r"\b(?:\d{4}[\s\-]?){3}(\d{4})\b")
+_CARD_REGEX: Pattern = re.compile(r"(?<![A-Za-z0-9])(?:\d{4}[\s\-]?){3}(\d{4})(?![A-Za-z0-9])")
 
 # 3. Código Cuenta Cliente (CCC español: 20 dígitos en bloques 4-4-2-10)
-_CCC_REGEX: Pattern = re.compile(r"\b\d{4}[\s\-]?\d{4}[\s\-]?\d{2}[\s\-]?\d{6}(\d{4})\b")
+_CCC_REGEX: Pattern = re.compile(
+    r"(?<![A-Za-z0-9])\d{4}[\s\-]?\d{4}[\s\-]?\d{2}[\s\-]?\d{6}(\d{4})(?![A-Za-z0-9])"
+)
 
 # 4. DNI / NIE Español
-_DNI_REGEX: Pattern = re.compile(r"\b\d{8}[\s\-]?[A-Za-z]\b")
-_NIE_REGEX: Pattern = re.compile(r"\b[XYZxyz]\d{7}[\s\-]?[A-Za-z]\b")
+_DNI_REGEX: Pattern = re.compile(r"(?<![A-Za-z0-9])\d{8}[\s\-]?[A-Za-z](?![A-Za-z0-9])")
+_NIE_REGEX: Pattern = re.compile(r"(?<![A-Za-z0-9])[XYZxyz]\d{7}[\s\-]?[A-Za-z](?![A-Za-z0-9])")
 
 
 def _mask_iban(match: re.Match) -> str:

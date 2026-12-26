@@ -1,5 +1,6 @@
 """Motor de Proactividad y Tareas Autónomas en segundo plano con APScheduler."""
 
+import asyncio
 import json
 import logging
 from datetime import date, datetime, time, timedelta
@@ -26,12 +27,10 @@ from telegram.constants import ParseMode
 from telegram.ext import Application
 
 from alfred.config import Settings
-from alfred.finance.ibkr_report import (
-    FLEX_STATEMENT_FILE,
-    format_ibkr_report,
-    parse_flex_positions,
-)
-from alfred.finance.update import sync_ibkr
+from alfred.finance import stocks200wma
+from alfred.finance.ibkr_report import format_ibkr_report
+from alfred.finance.spending import SPENDING_HISTORY_NOTE, monthly_spending_section
+from alfred.finance.update import folio_json
 from alfred.gateway.formatting import (
     escape_html,
     markdown_to_telegram_html,
@@ -109,10 +108,10 @@ from alfred.proactivity.watchers import (
 
 logger = logging.getLogger("alfred.proactivity.engine")
 
-# Sin LLM: sincroniza el extracto Flex y calcula el informe a partir de él
+# Sin LLM: solo lee de Folio las posiciones valoradas y el neto por proveedor (ADR-029)
 IBKR_WEEKLY_DESCRIPTION = (
-    "Sincroniza Interactive Brokers (extracto Flex) y envía las que más ganan y pierden y la "
-    "rentabilidad de cada activo, sin LLM."
+    "Lee de Folio (solo lectura) la cartera de inversión valorada y el resumen de IBKR y "
+    "Trade Republic, sin LLM."
 )
 
 HEVY_WEEKLY_DESCRIPTION = (
@@ -364,10 +363,16 @@ class ProactivityEngine:
                 text = await self.run_ibkr_report()
                 await self._deliver(user_id, job.title, text, fmt="html", raise_on_failure=True)
             elif job.system_key == "weekly_review":
-                text = await self.generate_weekly_review(None, title=job.title)
-                if text:
+                review = await self.build_weekly_review(title=job.title)
+                if review:
+                    text, history_text = review
                     await self._deliver(
-                        user_id, job.title, text, fmt="markdown", raise_on_failure=True
+                        user_id,
+                        job.title,
+                        text,
+                        fmt="markdown",
+                        raise_on_failure=True,
+                        record_text=history_text,
                     )
             elif job.system_key == "morning_briefing":
                 # El prompt guardado en la fila es el de la siembra: el actual vive en el código
@@ -451,7 +456,9 @@ class ProactivityEngine:
         """Envía un mensaje proactivo y solo entonces guarda estado y registra en historial."""
         try:
             if fmt == "markdown":
-                if not await self._send_proactive_message(chat_id=user_id, text=text):
+                if not await self._send_proactive_message(
+                    chat_id=user_id, text=text, reply_markup=reply_markup
+                ):
                     raise RuntimeError(f"No se pudo enviar '{title}'.")
             elif reply_markup is not None:
                 await self.app.bot.send_message(
@@ -483,17 +490,24 @@ class ProactivityEngine:
             await orchestrator.record_proactive_message(str(user_id), title, recorded)
         return True
 
-    async def _send_proactive_message(self, chat_id: int, text: str) -> bool:
-        """Envía un mensaje proactivo al usuario formateado en HTML nativo con fallback seguro."""
+    async def _send_proactive_message(
+        self, chat_id: int, text: str, reply_markup: Optional[InlineKeyboardMarkup] = None
+    ) -> bool:
+        """Envía un mensaje proactivo al usuario formateado en HTML nativo con fallback seguro.
+
+        Los botones (`reply_markup`) van en el último trozo del mensaje partido.
+        """
         raw_chunks = split_long_message(text, max_length=3500)
         ok = True
-        for raw_chunk in raw_chunks:
+        for index, raw_chunk in enumerate(raw_chunks):
             chunk = markdown_to_telegram_html(raw_chunk)
+            markup = reply_markup if index == len(raw_chunks) - 1 else None
             try:
                 await self.app.bot.send_message(
                     chat_id=chat_id,
                     text=chunk,
                     parse_mode=ParseMode.HTML,
+                    reply_markup=markup,
                 )
             except Exception as err:
                 logger.warning("Error enviando HTML proactivo (%s). Fallback a texto limpio.", err)
@@ -503,6 +517,7 @@ class ProactivityEngine:
                         chat_id=chat_id,
                         text=clean_text,
                         parse_mode=None,
+                        reply_markup=markup,
                     )
                 except Exception as critical_err:
                     logger.error("Error crítico enviando mensaje proactivo: %s", critical_err)
@@ -530,16 +545,40 @@ class ProactivityEngine:
         await set_state(self.db_path, "billing_alert_day", today)
 
     async def run_ibkr_report(self) -> str:
-        """Descarga el extracto Flex de IBKR y devuelve el informe de rentabilidad (HTML)."""
+        """Informe semanal de la cartera leído de Folio en solo lectura (HTML, sin LLM)."""
         mcp_manager = self.app.bot_data.get("mcp_manager")
-        error = await sync_ibkr(mcp_manager) if mcp_manager else "herramientas MCP no disponibles"
-        path = self.settings.vault_path / self.settings.finance_extracts_dir / FLEX_STATEMENT_FILE
+        unavailable = (
+            "📈 <b>Cartera de inversión</b>\n⚠️ No he podido consultar Folio: "
+            f"{escape_html('herramientas MCP no disponibles' if not mcp_manager else 'Folio no responde')}."
+        )
+        if not mcp_manager:
+            return unavailable
         try:
-            report = parse_flex_positions(path)
-        except (OSError, ValueError) as err:
-            reason = escape_html(error or str(err))
-            return f"📈 <b>Interactive Brokers</b>\n⚠️ No he podido preparar el informe: {reason}"
-        return format_ibkr_report(report, sync_error=error)
+            positions = await folio_json(mcp_manager, "ledger_positions")
+        except Exception as err:
+            logger.warning(
+                "Informe de cartera: no se pudo consultar Folio (%s).", type(err).__name__
+            )
+            return unavailable
+        try:
+            net_worth: Optional[Dict[str, Any]] = await folio_json(mcp_manager, "ledger_net_worth")
+        except Exception as err:
+            logger.info("Informe de cartera: sin desglose por proveedor (%s).", type(err).__name__)
+            net_worth = None
+        report = format_ibkr_report(positions, net_worth)
+        wma_section = await self._stocks200wma_section()
+        return f"{report}\n\n{wma_section}" if wma_section else report
+
+    async def _stocks200wma_section(self) -> Optional[str]:
+        """Sección «📐 200 WMA de la cartera» (ADR-037); None si el bot no está o falla."""
+        if not stocks200wma.is_configured(self.settings):
+            return None
+        try:
+            status = await asyncio.to_thread(stocks200wma.load_status, self.settings)
+        except Exception as err:
+            logger.info("Informe de cartera: sin bloque de 200 WMA (%s).", type(err).__name__)
+            return None
+        return stocks200wma.format_portfolio_section(status)
 
     async def _send_html(self, chat_id: int, text: str) -> None:
         """Envía HTML ya formateado (sin pasar por Markdown), en trozos por líneas si es largo."""
@@ -703,7 +742,27 @@ class ProactivityEngine:
         title: str = "Revisión Semanal",
         now: Optional[datetime] = None,
     ) -> Optional[str]:
-        """Revisión del domingo híbrida (ADR-024): hechos precargados en código + 3 focos de IA."""
+        """Revisión del domingo híbrida (ADR-024): hechos precargados en código + 3 focos de IA.
+
+        Devuelve el texto completo; en el historial se guarda sin los gastos del mes.
+        """
+        review = await self.build_weekly_review(title=title, now=now)
+        if review is None:
+            return None
+        text, history_text = review
+        orchestrator = self.app.bot_data.get("orchestrator")
+        if deliver_session_id and orchestrator:
+            await orchestrator.record_proactive_message(deliver_session_id, title, history_text)
+        return text
+
+    async def build_weekly_review(
+        self, title: str = "Revisión Semanal", now: Optional[datetime] = None
+    ) -> Optional[Tuple[str, str]]:
+        """(texto para Telegram, texto para el historial).
+
+        El del historial no lleva el bloque de gastos: así sus cifras no llegan a Gemini en los
+        turnos siguientes. Si el usuario pregunta por ellos, Alfred usa `ledger_spending`.
+        """
         orchestrator, _, tone = self._context()
         if not orchestrator:
             return None
@@ -777,19 +836,27 @@ class ProactivityEngine:
                 f"({describe_llm_error(err, self.tz) or type(err).__name__})."
             )
 
-        text = assemble_weekly_review(
-            week_start,
-            today,
-            workouts_section=workouts_section,
-            past_events_section=past_events,
-            next_events_section=next_events,
-            tasks_section=tasks_section,
-            inbox_section=inbox_section,
-            focuses_text=focuses,
-        )
-        if deliver_session_id:
-            await orchestrator.record_proactive_message(deliver_session_id, title, text)
-        return text
+        # Gastos del mes de Folio: en código y fuera del prompt de los focos
+        spending = await monthly_spending_section(mcp_manager, today)
+
+        def _assemble(spending_section: Optional[str]) -> str:
+            return assemble_weekly_review(
+                week_start,
+                today,
+                workouts_section=workouts_section,
+                past_events_section=past_events,
+                next_events_section=next_events,
+                tasks_section=tasks_section,
+                inbox_section=inbox_section,
+                focuses_text=focuses,
+                spending_section=spending_section,
+            )
+
+        text = _assemble(spending)
+        history_text = _assemble(None)
+        if spending:
+            history_text += f"\n\n{SPENDING_HISTORY_NOTE}"
+        return text, history_text
 
     async def _health_block(
         self, summary: Callable[[Path, date, ZoneInfo], Awaitable[Optional[str]]], day: date
@@ -893,6 +960,7 @@ class ProactivityEngine:
                     alert.text,
                     fmt=alert.fmt,
                     reply_markup=markup,
+                    record_text=alert.record_text,
                     redact_record=alert.redact_record,
                     on_delivered=_commit,
                 )

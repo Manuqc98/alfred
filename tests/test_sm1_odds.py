@@ -1,5 +1,6 @@
 """Tests del vigilante de cuotas de la SM1 (ADR-021): calendario, ventana, cuotas y avisos."""
 
+import json
 import logging
 from datetime import datetime, timedelta
 from typing import Any, Dict, List
@@ -575,3 +576,181 @@ async def test_engine_respects_quiet_hours_and_needs_the_key(
     await off.start()
     assert off.scheduler.get_job("sm1_odds_watch") is None
     off.stop()
+
+
+# ----------------------------------------------------------------------
+# Instantáneas de cuotas y pase del sábado (ADR-032)
+# ----------------------------------------------------------------------
+
+
+def test_team_names_survive_old_and_new_state_formats():
+    assert sm1_odds.fixture_teams(["Cv Teruel", "CV <Almería>"]) == ("Cv Teruel", "CV Almería")
+    assert sm1_odds.fixture_teams("Club X – Club Y") == ("Club X", "Club Y")
+    assert sm1_odds.fixture_teams(None) == (None, None)
+    assert sm1_odds.display_names({"a": ["X", "Y"], "b": "P – Q", "c": 3}) == {
+        "a": "X – Y",
+        "b": "P – Q",
+    }
+
+
+async def test_check_saves_a_private_snapshot_per_publication(settings, tmp_path):
+    folder = tmp_path / "cuotas"
+    settings = settings.model_copy(update={"sm1_prematch_dir": str(folder)})
+    sources, state = FakeSources(), {}
+
+    alerts = await _check(state, _at(21, 9), settings, sources)
+
+    assert alerts[0].snapshot == "j6_winamax.es_20261121T080000Z.json"
+    path = folder / alerts[0].snapshot
+    assert path.stat().st_mode & 0o777 == 0o600 and folder.stat().st_mode & 0o777 == 0o700
+    assert [p.name for p in folder.iterdir()] == [alerts[0].snapshot]  # sin temporales
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data == {
+        "version": 1,
+        "fuente": "oddspapi",
+        "casa": "winamax.es",
+        "jornada": "6",
+        "capturado": "2026-11-21T08:00:00Z",
+        "partidos": [
+            {
+                "fixture_id": "idA",
+                "inicio": "2026-11-21T17:30:00+00:00",
+                "local": "Cv Teruel",
+                "visitante": "CV Almería",
+                "cuota_local": 1.45,
+                "cuota_visitante": 2.6,
+            }
+        ],
+    }
+    assert state["names"] == {"idA": ["Cv Teruel", "CV Almería"]}
+
+
+async def test_check_without_folder_or_with_a_relative_one_saves_nothing(settings, caplog):
+    alerts = await _check({}, _at(21, 9), settings, FakeSources())
+    assert alerts[0].snapshot == ""
+    relative = settings.model_copy(update={"sm1_prematch_dir": "cuotas"})
+    with caplog.at_level(logging.WARNING):
+        alerts = await _check({}, _at(21, 9), relative, FakeSources())
+    assert alerts[0].snapshot == "" and "instantánea" in caplog.text
+
+
+def _pass_report(cuota: float = 1.62):
+    from alfred.proactivity.sm1_pass import validate_report
+
+    return validate_report(
+        {
+            "version": 1,
+            "jornada": 6,
+            "generado": "2026-11-21T09:00:00Z",
+            "apuestas": [
+                {
+                    "partido": "Cv Teruel – CV Almería",
+                    "inicio": "2026-11-21T17:30:00+00:00",
+                    "seleccion": "Cv Teruel",
+                    "casa": "winamax.es",
+                    "cuota": cuota,
+                    "prob": 0.7,
+                    "ev": 0.134,
+                    "stake_eur": 10,
+                    "motivo": "Favorito del modelo y del mercado",
+                }
+            ],
+            "combinada": None,
+            "descartes": [],
+            "avisos": [],
+        }
+    )
+
+
+async def test_engine_sends_the_pass_after_the_odds_and_only_when_it_changes(
+    mock_app, engine_settings, monkeypatch, tmp_path
+):
+    from alfred.proactivity.sm1_pass import PassResult
+
+    settings = engine_settings.model_copy(
+        update={"sm1_prematch_dir": str(tmp_path / "cuotas"), "sm1_bot_dir": str(tmp_path)}
+    )
+    engine = ProactivityEngine(mock_app, settings)
+    sources = FakeSources()
+    transport = httpx.MockTransport(sources)
+    monkeypatch.setattr(
+        "alfred.proactivity.watchers._sm1_http_client",
+        lambda: httpx.AsyncClient(transport=transport),
+    )
+    results = [
+        PassResult(_pass_report()),
+        PassResult(_pass_report()),
+        PassResult(_pass_report(1.7)),
+    ]
+    run = AsyncMock(side_effect=results)
+    monkeypatch.setattr("alfred.proactivity.watchers.run_sm1_pass", run)
+
+    sent = await engine.run_watcher(SM1_ODDS_WATCHER, now=_at(21, 9))
+    assert len(sent) == 2 and "Winamax ya tiene cuotas" in sent[0]
+    assert "Pase del sábado" in sent[1] and "1,62 en Winamax" in sent[1]
+    assert "EV +13,4 %" in sent[1] and "Alfred no apuesta" in sent[1]
+
+    # 1xBet publica después: mismo pase → solo el aviso de cuotas
+    sources.books["1xbet"] = [_fixture("idA", "2026-11-21T17:30:00.000Z", "1xbet", 1.5, 2.5)]
+    sent = await engine.run_watcher(SM1_ODDS_WATCHER, now=_at(21, 10))
+    assert len(sent) == 1 and "1xBet ya tiene cuotas" in sent[0]
+    assert run.await_count == 2
+
+    # Sin instantánea nueva no se ejecuta el bot
+    assert await engine.run_watcher(SM1_ODDS_WATCHER, now=_at(21, 11)) == []
+    assert run.await_count == 2
+    stored = json.loads(await get_state(settings.database_path, SM1_ODDS_STATE_KEY))
+    assert stored["pass_sent"]
+
+
+async def test_engine_warns_briefly_if_the_pass_fails(
+    mock_app, engine_settings, monkeypatch, tmp_path
+):
+    from alfred.proactivity.sm1_pass import PassResult
+
+    settings = engine_settings.model_copy(
+        update={"sm1_prematch_dir": str(tmp_path / "cuotas"), "sm1_bot_dir": str(tmp_path)}
+    )
+    engine = ProactivityEngine(mock_app, settings)
+    transport = httpx.MockTransport(FakeSources())
+    monkeypatch.setattr(
+        "alfred.proactivity.watchers._sm1_http_client",
+        lambda: httpx.AsyncClient(transport=transport),
+    )
+    monkeypatch.setattr(
+        "alfred.proactivity.watchers.run_sm1_pass",
+        AsyncMock(return_value=PassResult(None, "el bot terminó con el código 2")),
+    )
+    sent = await engine.run_watcher(SM1_ODDS_WATCHER, now=_at(21, 9))
+    assert len(sent) == 2
+    assert "No he podido calcular las apuestas: el bot terminó con el código 2." in sent[1]
+
+
+def test_snapshot_folder_is_tightened_and_failures_leave_nothing(tmp_path):
+    folder = tmp_path / "cuotas"
+    folder.mkdir(mode=0o755)
+    folder.chmod(0o755)
+    outside = tmp_path / "fuera.json"
+    outside.write_text("intacto", encoding="utf-8")
+    # Un enlace con el nombre «previsible» del temporal antiguo no se sigue
+    (folder / ".j6_winamax.es_x.json.tmp").symlink_to(outside)
+
+    path = sm1_odds.save_snapshot(str(folder), "j6_winamax.es_x.json", {"version": 1})
+    assert folder.stat().st_mode & 0o777 == 0o700
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert outside.read_text(encoding="utf-8") == "intacto"
+
+    with pytest.raises(ValueError):
+        sm1_odds.save_snapshot(str(folder), "j6_nan.json", {"cuota": float("nan")})
+    names = sorted(p.name for p in folder.iterdir())
+    assert names == [".j6_winamax.es_x.json.tmp", "j6_winamax.es_x.json"]
+
+
+def test_non_finite_prices_are_ignored():
+    fixtures = [
+        _fixture("idA", "2026-11-21T17:30:00.000Z", "winamax.es", float("inf"), 2.6),
+        _fixture("idB", "2026-11-21T18:00:00.000Z", "winamax.es", 1.5, float("nan")),
+        _fixture("idC", "2026-11-21T18:30:00.000Z", "winamax.es", 1.5, 2.5),
+    ]
+    published = winner_odds(fixtures, "winamax.es", _at(21, 6), _at(23, 7))
+    assert [m.fixture_id for m in published] == ["idC"]

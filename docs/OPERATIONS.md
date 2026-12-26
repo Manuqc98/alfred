@@ -195,6 +195,11 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
 - **Estado**: `uv run python -c "import sqlite3; print(sqlite3.connect('alfred.db').execute(\"SELECT value FROM kv_state WHERE key='sm1_odds_watch'\").fetchone())"`. Borrar esa fila hace que la jornada se vuelva a vigilar desde cero.
 - **Nueva temporada**: el grupo de la SM1 en la RFEVB cambia (`SM1_RFEVB_GROUP_ID`; el informe SM1 de los viernes lo tiene en `superliga_bot/league/teams_catalog.py`). El torneo de OddsPapi (`SM1_ODDSPAPI_TOURNAMENT_ID=1480`) no debería cambiar; se comprueba con `/v4/tournaments?sportId=23`, que gasta 1 petición.
 - Fuera de temporada no hay jornada próxima y no se gasta ninguna petición.
+- **Pase del sábado (ADR-032)**: `SM1_PREMATCH_DIR` (ruta absoluta; Alfred la crea `0700`) y `SM1_BOT_DIR` (el repo del bot con su `.venv`) en `.env`, y reiniciar Alfred. Log:
+  - `SM1: instantánea de cuotas guardada (casa, N partidos).`
+  - `SM1: pase del sábado con N apuestas.` / `Pase del sábado: las apuestas no cambian; no se repite el aviso.`
+  - `SM1: el pase del sábado terminó con el código N.` / `… superó 180 s …` / `… no cumple el contrato v1.` / `no encuentro el bot de apuestas …`: el usuario recibe un aviso corto. Para ver qué falla, ejecuta el bot a mano: `cd "$SM1_BOT_DIR" && SM1_PREMATCH_DIR=… .venv/bin/python main.py --pase-sabado`.
+  - Las instantáneas no se borran solas: ocupan unos pocos KB por jornada.
 
 ### P. Planificador de gimnasio (ADR-022)
 - **Lanzarlo a mano**: `/rutinas` (semana siguiente), `/rutinas actual` o `/rutinas sin pierna pesada, rodilla cargada`. El botón «🔁 Rehacer» del mensaje sustituye esa semana.
@@ -217,4 +222,21 @@ El pie del mensaje dice "Antigravity no disponible" y el log `alfred.agent.deep_
   sudo systemctl restart earlyoom
   ```
 - Las compilaciones de Android con Gradle son lo que más memoria usa: `./gradlew --stop` al acabar libera su demonio.
+
+### R. Vigilante de GitHub (ADR-036)
+- **Activarlo:** crea un token «fine-grained» en GitHub (Settings → Developer settings → Fine-grained tokens) con acceso a tus repos y los permisos **Actions**, **Metadata** y **Pull requests** en solo lectura. Ponlo en `GITHUB_TOKEN` del `.env` y reinicia Alfred.
+- **Repos:** sin `GITHUB_WATCH_REPOS` vigila tus repos con actividad en los últimos 30 días. Para una lista fija: `GITHUB_WATCH_REPOS="usuario/repo1,usuario/repo2"`.
+- **«El token de GitHub no es válido o ha caducado»:** crea otro y reinicia. Los tokens «fine-grained» caducan en la fecha que se eligió al crearlos.
+- **No avisa de nada:** la primera revisión de cada repo es silenciosa salvo fallos de las últimas 24 horas. Estado: clave `github_watch_state` de `kv_state`.
+
+### S. Latido externo (ADR-036)
+- **Activarlo:** crea una comprobación en Healthchecks.io (u otro servicio compatible), copia su URL de ping en `DEADMAN_PING_URL` del `.env` y reinicia Alfred.
+- **Horario:** si el portátil se apaga por la noche, da a la comprobación un horario (por ejemplo, un cron `*/5 9-23 * * *` con tu zona horaria) o un margen de varias horas. Si no, avisará cada noche.
+- **Canal del aviso:** se elige en el servicio (correo, Telegram, etc.). Alfred no interviene.
+- **Comprobar que sale:** el panel del servicio muestra la hora del último ping. En el log de Alfred solo aparece si falla: `Latido externo: …`, sin la URL.
+
+### T. Archivar en Drive con `#archivar` (ADR-035)
+- **«Google Drive no está disponible»:** la herramienta `drive_upload` no está cargada. Comprueba que `segundo-cerebro` arrancó y que Google está autorizado con los permisos de Drive (§9 de `AGENTS.md`).
+- **«No pude leer sus datos»:** el LLM falló o el fichero no tiene texto y supera los 8 MB. Se puede subir igualmente con el nombre original.
+- **Cambiar las subcarpetas:** `CATEGORIES` en `src/alfred/vault/archive.py`. Solo letras, números, espacios, puntos y guiones.
 

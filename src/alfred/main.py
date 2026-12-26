@@ -19,13 +19,19 @@ from alfred.llm.factory import get_light_llm_provider, get_llm_provider
 from alfred.mcp.client import MCPManager
 from alfred.memory.longterm import LongTermMemory
 from alfred.security.permissions import PermissionGate
+from alfred.security.redaction import parse_allowlist, redact_sensitive_data
 from alfred.tools import LocalToolRegistry
 from alfred.tools.capture import build_capture_tools
 from alfred.tools.gym import build_gym_tools
 from alfred.tools.health import build_health_tools
+from alfred.tools.markets import build_market_tools
 from alfred.tools.memory import build_memory_tools, build_search_tools
 from alfred.tools.schedule import build_schedule_tools
+from alfred.tools.streaming import build_streaming_tools
+from alfred.tools.vault import build_vault_tools
 from alfred.vault.capture import VaultWriter
+from alfred.vault.context import DEFAULT_EXCLUDED_DIRS, VaultMapCache
+from alfred.vault.index import GeminiEmbeddingProvider, HybridVaultIndex
 from alfred.voice.transcriber import create_transcriber
 
 
@@ -81,12 +87,49 @@ def main() -> None:
         timezone=settings.timezone,
         extra_notes=[settings.read_later_note],
         plan_dir=settings.gym_plan_dir,
+        archive_index_note=settings.archive_index_note,
     )
     local_tools = LocalToolRegistry()
     local_tools.register_many(build_memory_tools(long_term_memory))
     local_tools.register_many(build_search_tools(settings.database_path))
     local_tools.register_many(build_capture_tools(vault_writer))
     local_tools.register_many(build_health_tools(settings.database_path, settings.timezone))
+    if settings.stocks200wma_db_path.strip():
+        local_tools.register_many(build_market_tools(settings))
+    local_tools.register_many(build_streaming_tools(settings))
+
+    vault_excluded = (*DEFAULT_EXCLUDED_DIRS, settings.alfred_vault_dir)
+    vault_map = VaultMapCache(
+        settings.vault_path,
+        max_chars=settings.vault_map_max_chars,
+        ttl_seconds=settings.vault_map_ttl_seconds,
+        exclude_dirs=vault_excluded,
+    )
+    allowlist = parse_allowlist(settings.redaction_allowlist)
+    embedding_provider = None
+    if settings.vault_semantic_enabled and settings.gemini_api_key:
+        try:
+            embedding_provider = GeminiEmbeddingProvider(
+                settings.gemini_api_key.get_secret_value(),
+                model_name=settings.vault_embedding_model,
+                dimensions=settings.vault_embedding_dimensions,
+            )
+        except Exception as exc:
+            logger.warning(
+                "No se pudo inicializar el proveedor de embeddings del vault (%s); "
+                "se usará solo FTS5 local.",
+                type(exc).__name__,
+            )
+    vault_index = HybridVaultIndex(
+        settings.vault_path,
+        settings.database_path,
+        embedding_provider=embedding_provider,
+        exclude_dirs=vault_excluded,
+        redact_fn=lambda text: redact_sensitive_data(text, allowlist),
+        vault_map=vault_map,
+        min_semantic_score=settings.vault_semantic_min_score,
+    )
+    local_tools.register_many(build_vault_tools(vault_index))
 
     # 3. Inicializar Proveedor LLM Agnóstico y Orquestador
     orchestrator = None
@@ -99,6 +142,8 @@ def main() -> None:
             permission_gate=permission_gate,
             local_tools=local_tools,
             long_term_memory=long_term_memory,
+            vault_map=vault_map,
+            vault_retriever=vault_index,
             light_provider=get_light_llm_provider(settings),
             # El aviso por Telegram lo conecta create_bot_application
             budget=BudgetMonitor(
@@ -184,6 +229,7 @@ def main() -> None:
         mcp_manager=mcp_manager,
         long_term_memory=long_term_memory,
         vault_writer=vault_writer,
+        vault_index=vault_index,
         deep_thinker=deep_thinker,
         gym_planner=gym_planner,
     )

@@ -3,13 +3,13 @@
   "scripts": [
     {
       "name": "Preparar worktree",
-      "command": "umask 077 && (cp \"$T3CODE_PROJECT_ROOT/.env\" . 2>/dev/null || true) && (cp \"$T3CODE_PROJECT_ROOT/config/pc_watch.yaml\" config/ 2>/dev/null || true)",
+      "command": "umask 077 && (cp \"$T3CODE_PROJECT_ROOT/.env\" . 2>/dev/null || true) && (cp \"$T3CODE_PROJECT_ROOT/config/pc_watch.yaml\" config/ 2>/dev/null || true) && (cp \"$T3CODE_PROJECT_ROOT/config/document_routes.yaml\" config/ 2>/dev/null || true) && ([ -d .mypy_cache ] || ! [ -d \"$T3CODE_PROJECT_ROOT/.mypy_cache\" ] || cp -a \"$T3CODE_PROJECT_ROOT/.mypy_cache\" .)",
       "runOnWorktreeCreate": true,
       "async": false
     },
     {
       "name": "Verificar (ruff + mypy + pytest)",
-      "command": "uv run ruff check && uv run ruff format --check && uv run mypy src/ && uv run pytest -q"
+      "command": "uv sync --frozen --all-groups --quiet && { uv run --no-sync ruff check & p1=$!; uv run --no-sync ruff format --check & p2=$!; uv run --no-sync mypy src/ & p3=$!; s=0; wait $p1 || s=1; wait $p2 || s=1; wait $p3 || s=1; [ $s -eq 0 ]; } && if uv run --no-sync python -c \"import xdist\" 2>/dev/null; then uv run --no-sync pytest -n 4 -q; else uv run --no-sync pytest -q; fi"
     },
     {
       "name": "Validar kit",

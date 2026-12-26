@@ -158,12 +158,12 @@ async def test_agent_deny_tool_blocked(tmp_path):
 
     mcp_mock = MagicMock()
     mcp_mock.get_tools.return_value = [
-        ToolSpec(name="broker_live_login", description="2FA", parameters={})
+        ToolSpec(name="hevy_delete_account", description="Borrar cuenta", parameters={})
     ]
     mcp_mock.call_tool = AsyncMock()
 
     provider = ToolMockProvider(
-        tool_to_call="broker_live_login",
+        tool_to_call="hevy_delete_account",
         tool_args={"pin": "1234"},
     )
 

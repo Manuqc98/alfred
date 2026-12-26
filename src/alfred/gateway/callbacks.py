@@ -11,15 +11,28 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, Conflict, NetworkError
 from telegram.ext import ContextTypes
 
-from alfred.finance.update import update_wealth
+from alfred.finance.update import format_sync_summary, update_wealth
+from alfred.gateway.archive import (
+    GMAIL_ATTACHMENT_PREFIX,
+    handle_archive_callback,
+    handle_gmail_attachment_callback,
+)
 from alfred.gateway.commands import (
+    FOLIO_CALLBACK,
+    FOLIO_SERVER,
+    SERVICES_MENU_CALLBACK,
     SHUTDOWN_REQUESTED,
     _apply_termo_mode,
     _fetch_termo_card,
     _graceful_exit,
 )
 from alfred.gateway.formatting import escape_html
-from alfred.gateway.media import FIN_UPDATE_CALLBACK
+from alfred.gateway.media import (
+    FIN_REAUTH_PREFIX,
+    FIN_SYNC_CALLBACK,
+    FIN_UPDATE_CALLBACK,
+    _folio_token_path,
+)
 from alfred.gateway.termo import (
     TERMO_ASK_PREFIX,
     TERMO_CMD_PREFIX,
@@ -41,7 +54,9 @@ from alfred.llm.types import ToolCall
 from alfred.mcp.client import OBSIDIAN_SERVER
 from alfred.memory.longterm import MEMORY_FILES
 from alfred.security.actions import describe_supervised_action
+from alfred.system import services
 from alfred.system.obsidian import start_obsidian
+from alfred.vault.archive import ARCHIVE_CALLBACK_PREFIX
 
 logger = logging.getLogger("alfred.gateway.handlers.callbacks")
 
@@ -185,10 +200,201 @@ async def _handle_finance_update(query, context: ContextTypes.DEFAULT_TYPE) -> N
         await query.edit_message_text("❌ Las herramientas de finanzas no están disponibles.")
         return
     await query.edit_message_text(
-        "⏳ <i>Importando extractos y sincronizando IBKR y bancos…</i>", parse_mode=ParseMode.HTML
+        "⏳ <i>Consultando el patrimonio y KPIs en Folio…</i>", parse_mode=ParseMode.HTML
+    )
+    keyboard = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("🔄 Sincronizar todo", callback_data=FIN_SYNC_CALLBACK),
+                InlineKeyboardButton("📊 Actualizar", callback_data=FIN_UPDATE_CALLBACK),
+            ]
+        ]
     )
     if query.message:
-        await query.message.reply_text(await update_wealth(mcp_manager), parse_mode=ParseMode.HTML)
+        await query.message.reply_text(
+            await update_wealth(mcp_manager),
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard,
+        )
+
+
+async def _handle_finance_sync(query, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Botón «🔄 Sincronizar todo»: dispara POST /api/v1/sync/all en Folio y muestra el resumen."""
+    from alfred.finance.folio_api import sync_all
+
+    await query.edit_message_text(
+        "⏳ <i>Sincronizando proveedores y regenerando el Canvas en Folio…</i>",
+        parse_mode=ParseMode.HTML,
+    )
+    try:
+        result = await sync_all(token_path=_folio_token_path(context))
+        http_status = int(result.get("http_status") or 0)
+        if not (200 <= http_status < 300):
+            summary_html = (
+                "🔄 <b>Sincronización Folio</b>\n"
+                f"⚠️ Folio devolvió un error (<code>HTTP {http_status}</code>). "
+                "Revisa el servicio o el token local."
+            )
+        else:
+            summary_html = format_sync_summary(result)
+    except Exception as err:
+        logger.warning("Folio sync_all falló (%s).", type(err).__name__)
+        summary_html = (
+            "🔄 <b>Sincronización Folio</b>\n"
+            "⚠️ No pude lanzar la sincronización. Comprueba que <code>folio.service</code> esté activo."
+        )
+    mcp_manager = context.bot_data.get("mcp_manager")
+    if mcp_manager:
+        wealth_html = await update_wealth(mcp_manager)
+        summary_html = f"{summary_html}\n\n{wealth_html}"
+    if query.message:
+        await query.message.reply_text(summary_html, parse_mode=ParseMode.HTML)
+
+
+def _is_valid_auth_url(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return False
+    parsed = urlparse(url)
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+async def _handle_finance_reauth(query, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
+    """Botón «🔐 Renovar <Banco>»: pide a Folio la URL OAuth PSD2 y ofrece un botón directo."""
+    from alfred.finance.folio_api import PSD2_PROVIDERS, start_bank_auth
+
+    provider = data[len(FIN_REAUTH_PREFIX) :].strip().lower()
+    if provider not in PSD2_PROVIDERS:
+        await query.edit_message_text("⚠️ Proveedor bancario no compatible con renovación PSD2.")
+        return
+    original = query.message.text_html if query.message and query.message.text else ""
+    try:
+        res = await start_bank_auth(provider, token_path=_folio_token_path(context))
+        http_status = int(res.get("http_status") or 0)
+        auth_url = str(res.get("authorizationUrl") or "").strip()
+        bank_name = str(res.get("bankName") or provider.upper())
+        if not (200 <= http_status < 300) or not _is_valid_auth_url(auth_url):
+            raise ValueError("URL de autorización inválida")
+    except Exception as err:
+        logger.warning("Folio start_bank_auth falló para %s (%s).", provider, type(err).__name__)
+        note = "⚠️ <i>No pude generar el enlace de autorización en Folio.</i>"
+        body = f"{original}\n\n{note}" if original else note
+        await _safe_edit_html(query, body, reply_markup=None)
+        return
+
+    keyboard = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(f"🔗 Autorizar {bank_name}", url=auth_url)]]
+    )
+    note = (
+        f"🔐 <b>Enlace listo para {escape_html(bank_name)}</b> (caduca en 30 min).\n"
+        "Pulsa el botón para aprobar en el banco; Folio sincronizará y actualizará el Canvas automáticamente."
+    )
+    if query.message:
+        await query.message.reply_text(note, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+
+
+SERVICE_ASK_PREFIX = "svc:ask:"
+SERVICE_GO_PREFIX = "svc:go:"
+SERVICE_CANCEL = "svc:no"
+
+
+async def _handle_folio_reconnect(query: Any, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Botón «🔌 Reconectar Folio» de /status: reconecta sin esperar y prueba una lectura."""
+    mcp_mgr = context.bot_data.get("mcp_manager")
+    if not mcp_mgr:
+        await _safe_edit_html(query, "❌ Las herramientas MCP no están disponibles.")
+        return
+    await _safe_edit_html(query, "⏳ <i>Reconectando con Folio…</i>")
+    ok = False
+    try:
+        if await mcp_mgr.reconnect_server(FOLIO_SERVER, force=True):
+            await mcp_mgr.call_json("ledger_import_status", {"limit": 1})
+            ok = True
+    except Exception as err:
+        logger.warning("Reconexión de Folio fallida (%s).", type(err).__name__)
+    text = (
+        "🟢 <b>Folio conectado</b>: responde a las consultas."
+        if ok
+        else "🔴 <b>Folio sigue sin conexión.</b> Comprueba que <code>folio.service</code> esté "
+        "activo y que el token local sea válido."
+    )
+    await _safe_edit_html(query, text)
+
+
+def _service_callback(prefix: str, unit: str) -> Optional[str]:
+    # shortcut: una unidad cuyo callback_data supere los 64 bytes de Telegram no sale en el menú
+    # (complejidad sencilla: un índice corto en memoria lo resolvería)
+    data = f"{prefix}{unit}"
+    return data if len(data.encode()) <= services.CALLBACK_MAX_BYTES else None
+
+
+async def _handle_service_callback(
+    query: Any, context: ContextTypes.DEFAULT_TYPE, data: str
+) -> None:
+    """Reinicio en dos toques de una unidad de `restartable_units` (`--user`, ADR-039)."""
+    if data == SERVICE_CANCEL:
+        await _safe_edit_html(query, "✅ <i>No he reiniciado nada.</i>")
+        return
+    units = services.restartable_units()
+    if data == SERVICES_MENU_CALLBACK:
+        rows = [
+            [InlineKeyboardButton(f"🔁 {unit}", callback_data=callback)]
+            for unit in units
+            if (callback := _service_callback(SERVICE_ASK_PREFIX, unit))
+        ]
+        if not rows:
+            await _safe_edit_html(query, "ℹ️ No hay servicios reiniciables en pc_watch.yaml.")
+            return
+        rows.append([InlineKeyboardButton("❌ Cancelar", callback_data=SERVICE_CANCEL)])
+        await _safe_edit_html(
+            query,
+            "🔁 <b>¿Qué servicio quieres reiniciar?</b>",
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+        return
+    if data.startswith(SERVICE_ASK_PREFIX):
+        unit = data[len(SERVICE_ASK_PREFIX) :]
+        go = _service_callback(SERVICE_GO_PREFIX, unit)
+        if unit not in units or not services.is_valid_unit(unit) or go is None:
+            await _safe_edit_html(query, "⚠️ Ese servicio ya no está en la lista de reiniciables.")
+            return
+        keyboard = InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton("🔁 Sí, reiniciar", callback_data=go),
+                    InlineKeyboardButton("❌ Cancelar", callback_data=SERVICE_CANCEL),
+                ]
+            ]
+        )
+        await _safe_edit_html(
+            query,
+            f"⚠️ ¿Reinicio <code>{escape_html(unit)}</code> (systemd de usuario)?",
+            reply_markup=keyboard,
+        )
+        return
+    if data.startswith(SERVICE_GO_PREFIX):
+        unit = data[len(SERVICE_GO_PREFIX) :]
+        if not services.is_valid_unit(unit):
+            await _safe_edit_html(query, "⚠️ Ese servicio ya no está en la lista de reiniciables.")
+            return
+        name = f"<code>{escape_html(unit)}</code>"
+        await _safe_edit_html(query, f"⏳ <i>Reiniciando {name}…</i>")
+        try:
+            state = await services.restart_user_unit(unit)
+        except ValueError:
+            await _safe_edit_html(query, "⚠️ Ese servicio ya no está en la lista de reiniciables.")
+            return
+        logger.info("Reinicio de un servicio de usuario pedido desde /status (%s).", state)
+        icon = "🟢" if state == "active" else "⚠️"
+        await _safe_edit_html(
+            query, f"{icon} {name} tras el reinicio: <b>{escape_html(state)}</b>."
+        )
 
 
 async def _execute_approved(update: Update, context: ContextTypes.DEFAULT_TYPE, action) -> None:
@@ -307,6 +513,14 @@ async def callback_query_handler(
         )
         return
 
+    # 1b. Reconectar Folio y reiniciar servicios de usuario (/status)
+    if data == FOLIO_CALLBACK:
+        await _handle_folio_reconnect(query, context)
+        return
+    if data.startswith("svc:"):
+        await _handle_service_callback(query, context, data)
+        return
+
     # 2. Acciones de Apagado de Sistema
     if data == "sys_shutdown:cancel":
         await query.edit_message_text(
@@ -331,9 +545,22 @@ async def callback_query_handler(
         asyncio.create_task(_graceful_exit(context.application))
         return
 
-    # 3. Patrimonio: importar los extractos recibidos con #extracto
+    # 3. Patrimonio y flujos cruzados con Folio
     if data == FIN_UPDATE_CALLBACK:
         await _handle_finance_update(query, context)
+        return
+    if data == FIN_SYNC_CALLBACK:
+        await _handle_finance_sync(query, context)
+        return
+    if data.startswith(FIN_REAUTH_PREFIX):
+        await _handle_finance_reauth(query, context, data)
+        return
+
+    if data.startswith(ARCHIVE_CALLBACK_PREFIX):
+        await handle_archive_callback(query, context, data)
+        return
+    if data.startswith(GMAIL_ATTACHMENT_PREFIX):
+        await handle_gmail_attachment_callback(query, context, data)
         return
 
     # 3a. Rehacer la semana de gimnasio

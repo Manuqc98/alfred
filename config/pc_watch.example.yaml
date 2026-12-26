@@ -33,3 +33,22 @@ disks:
 battery:
   alert_when_unplugged: true
   min_percent: 20
+
+# Memoria: RAM disponible, uso de swap y presión de memoria (PSI, /proc/pressure/memory, línea
+# «some», media del último minuto). Cada umbral es opcional; 0 o ausente = no se mira
+memory:
+  min_available_percent: 10
+  max_swap_percent: 80
+  max_pressure_avg60: 20
+
+# Timers de systemd que deben dispararse a menudo: aviso si no están activos o si su último disparo
+# es más antiguo que el límite. Un timer que nunca se ha disparado no se puede evaluar
+timers:
+  - unit: copia-semanal.timer
+    scope: user        # user o system
+    max_age_hours: 192 # Semanal más un día de margen
+
+# Servicios de systemd de USUARIO que /status deja reiniciar con dos toques (lista cerrada).
+# Solo «*.service»; se relee antes de cada reinicio
+restartable_units:
+  - ejemplo.service

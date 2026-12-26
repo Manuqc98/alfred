@@ -507,3 +507,322 @@ Este documento recopila las decisiones de diseño fundamentales tomadas durante 
   - `engine.py` pierde ~600 líneas y `tests/test_proactivity.py` ~430 líneas al sustituir pruebas con motor completo por pruebas puras granulares en `tests/test_watchers.py` y un único bloque de tests para `run_watcher`.
   - La regla «guardar y registrar solo tras entregar» y la resiliencia ante `kv_state` corrupto viven en un solo lugar.
   - Desaparece la carrera entre `mark_due_done` y el envío secuencial de varios vencimientos.
+
+---
+
+## ADR-028: Folio por MCP Streamable HTTP y Vigilante de Consentimientos sin LLM
+
+- **Estado**: Aceptado (2026-12-06).
+- **Contexto**:
+  - Folio es el nuevo libro mayor financiero local del usuario (servicio .NET con PostgreSQL). Expone un MCP de solo lectura por **Streamable HTTP** en `127.0.0.1:8791/mcp`, protegido con un token Bearer, con seis herramientas agregadas `ledger_*`.
+  - `MCPManager` solo sabía lanzar servidores `stdio`.
+  - Los consentimientos PSD2 (ING, Kutxabank) y la sesión de Trade Republic caducan; si nadie los renueva, Folio deja de sincronizar sin que el usuario se entere.
+- **Decisión**:
+  1. **Transporte HTTP en `mcp/client.py`**: una entrada de `mcp_servers.json` con `url` (en vez de `command`) se conecta con `httpx2.AsyncClient(headers=...)` + `streamable_http_client` del SDK `mcp` 2.3 dentro de la misma `AsyncExitStack` por servidor; `ClientSession`, `initialize` y `list_tools` son comunes con stdio, que no cambia.
+     - `${FOLIO_TOKEN}` se resuelve desde `FOLIO_TOKEN_PATH` (`~/.config/folio/token`). Si una variable de las cabeceras queda vacía, el servidor se omite con un aviso que solo la nombra.
+     - El fallo del transporte llega como cancelación desde el grupo de tareas de anyio: `_connect` cierra la pila en la misma tarea para que aflore el error real y solo propaga una cancelación genuina. Folio caído o un 401 no impiden arrancar.
+  2. **Permisos**: las seis `ledger_*` en `auto`. `ledger_transactions` no se expone. Las `finance_*` no cambian.
+  3. **Regla de fuentes** en el system prompt, `/pensar` y etiquetas de progreso: patrimonio total consolidado con `finance_get_summary`; gastos, saldos bancarios, posiciones/serie de IBKR y consentimientos con `ledger_*`; nunca se suman ni mezclan totales.
+  4. **Vigilante `folio_consents`** (09:30, sin LLM, contrato ADR-027): `evaluate_folio_consents` decide; el adaptador reconecta Folio si hace falta y aplica en Google Calendar un evento de día completo por caducidad, idempotente por el marcador `folio-consent:<proveedor>:<caducidad>` (adopta el existente, mueve al renovar, nunca borra). `needs_reauth`/`expired` solo avisan por Telegram, una vez por transición (decisión del usuario del 2026-12-06). `FOLIO_CONSENT_LEAD_DAYS` (7) fija la antelación; 0 lo desactiva.
+- **Alternativas descartadas**:
+  - Un puente stdio→HTTP externo (`mcp-remote` o similar): otra dependencia y otro proceso para algo que el SDK ya trae.
+  - Exigir `ledger_consents` en `required_mcp_tools`: el motor no ejecutaría el vigilante si Folio arrancó después que Alfred, justo cuando más falta hace reconectar.
+  - Crear también un evento para `needs_reauth`/`expired`: el usuario prefiere solo el aviso inmediato.
+  - Exponer `ledger_transactions`: movimientos uno a uno hacia el LLM sin una necesidad clara.
+- **Consecuencias**:
+  - `httpx2` pasa a ser dependencia declarada (ya venía con `mcp`; sin paquetes nuevos en `uv.lock`).
+  - Las `ledger_*` solo aparecen en la conversación si Folio estaba activo al arrancar Alfred (o tras reiniciarlo).
+  - Ocho vigilantes en `WATCHERS`.
+- **Ampliación (2026-12-22)**: Folio ya reintenta por proveedor y puede completar la reautorización bancaria con una redirección. El vigilante se alinea sin dejar de ser de solo lectura:
+  - Avisa una vez por parón si un proveedor `active` lleva 2 días o más sin sincronizar (`lastSyncedAt`). Antes, un proveedor que fallaba con el acceso vigente (IBKR, del 20 al 22 de diciembre) no avisaba a nadie. Desde esa fecha Folio marca además el token Flex caducado como `needs_reauth`, y el aviso explica cómo renovarlo.
+  - Descartado que Alfred reintente la sincronización o pida la URL del banco: exigiría darle escritura sobre Folio, y la URL solo sirve en el navegador del portátil.
+
+---
+
+## ADR-029: Folio como Única Fuente Financiera y Recordatorio Mensual de Extractos de ING
+
+- **Estado**: Aceptado (2026-12-07).
+- **Contexto**:
+  - Folio ya carga todos los proveedores del usuario (IBKR, ING con 5 cuentas, Kutxabank, N26 y Trade Republic) y expone seis lecturas agregadas `ledger_*` (ADR-028).
+  - Alfred seguía teniendo en `auto` las herramientas financieras legadas de `segundo-cerebro` (`finance_*`, `broker_*`, `openbanking_*`): dos fuentes con totales distintos y permisos de extracción que ya no hacen falta.
+  - El informe de los viernes (`ibkr_weekly`) descargaba el extracto Flex con `broker_sync` y el botón «📊 Actualizar patrimonio» lanzaba `finance_sync`, `broker_sync`, `openbanking_sync` y `finance_get_summary`.
+  - Tres cuentas de ING no van por PSD2 (Cuenta Naranja, Plan de Pensiones y Préstamo Personal): solo entran en Folio a mano, con `tools/convert-bank-extracts.py`, y es fácil olvidarlo.
+- **Decisión**:
+  1. **Permisos**: `finance_get_summary`, `finance_list_positions`, `finance_sync`, `broker_live_sync`, `broker_sync` y `openbanking_sync` pasan a `deny` (con `broker_live_login`, `broker_configure` y `ledger_transactions`, que ya lo estaban). Solo las seis `ledger_*` de lectura quedan en `auto`. `MCPManager.call_tool` rechaza cualquier `deny`, también desde el código.
+  2. **Prompt y `/pensar`**: toda consulta financiera sale de las `ledger_*`; se retiran `finance_*` de `DEEP_GATHER_TOOLS` y la antigua regla de no mezclar fuentes.
+  3. **Llamadores internos migrados a Folio en solo lectura**:
+     - `finance/update.py:update_wealth`: `ledger_net_worth` (último día: total y `byProvider`), `ledger_consents` y `ledger_import_status`. Si Folio no responde, mensaje fijo sin detalles. Se retira `sync_ibkr`, sin llamadores.
+     - `engine.py:run_ibkr_report`: `ledger_positions` y `ledger_net_worth`. `ibkr_report.py` conserva `format_money`/`format_pct` y sustituye el lector del CSV de Flex (sin llamadores) por el formateo de los datos de Folio.
+  4. **Vigilante `ing_manual_extracts`** (contrato ADR-027, sin LLM): cada día a las `FOLIO_ING_MONTHLY_REMINDER_HOUR` (18, 12–22) asegura en Google Calendar un evento de 30 minutos el próximo primer domingo de mes, idempotente por el marcador `folio-ing-monthly:YYYY-MM` en línea completa (adopta, nunca borra), y el primer domingo avisa una vez por Telegram con el checklist de las 3 cuentas. `FOLIO_ING_MONTHLY_REMINDER_ENABLED=false` lo desactiva.
+  5. Se cierra el hallazgo menor de ADR-028: `_parse_valid_until` protege también `astimezone` contra `OverflowError` (`9999-12-31T23:30:00Z` en `Europe/Madrid`).
+- **Alternativas descartadas**:
+  - Mantener `finance_get_summary` como total consolidado: dos fuentes con cifras distintas para la misma pregunta, cuando Folio ya cubre todo.
+  - Seguir leyendo el CSV de Flex para conservar la rentabilidad latente: sin `broker_sync` nadie lo actualizaría y el informe mostraría datos cada vez más viejos.
+  - Disparar el vigilante solo los domingos (`day_of_week=sun`): dejaría el evento del mes siguiente sin agendar hasta el propio domingo; con la revisión diaria queda bloqueado con semanas de antelación.
+  - Avisar por Telegram con retraso si Alfred estaba apagado el primer domingo: más estado para un caso raro; el evento del calendario ya cubre el recordatorio.
+- **Consecuencias**:
+  - El informe de los viernes pierde el P&L latente y «las que más ganan / pierden» (Folio no guarda el coste de compra); gana el desglose por proveedor y la variación semanal.
+  - El botón «📊 Actualizar patrimonio» ya no importa extractos: solo lee de Folio.
+  - Nueve vigilantes en `WATCHERS`.
+
+## ADR-030: Retirada Definitiva de las Herramientas Financieras Legadas de `segundo-cerebro`
+
+- **Estado**: Aceptado (2026-12-07).
+- **Contexto**:
+  - Desde ADR-029 Folio es la única fuente financiera y las ocho herramientas financieras legadas de `segundo-cerebro` (consulta, extracción, sincronización y login de brokers y bancos) solo seguían existiendo para estar en `deny`.
+  - Mantenerlas registradas obligaba a conservar en `~/.gemini/config/` sus módulos cliente y credenciales de bancos y brokers sin ningún uso, y a mantener entradas muertas en `config/permissions.yaml` y en los tests.
+  - Folio solo expone seis lecturas agregadas `ledger_*`; la entrada en `deny` de su herramienta de movimientos uno a uno era defensiva frente a una herramienta que no existe.
+- **Decisión**:
+  1. **`segundo-cerebro`** (fuera de git, con respaldo previo en `~/.gemini/config/backups/`): se elimina la sección financiera de `segundo_cerebro_mcp.py` (las 8 herramientas MCP y sus 4 alias Python). Sus 4 módulos cliente y 5 ficheros de credenciales y certificados se **mueven** (no se borran) a una carpeta de respaldo con permisos `0700`. No se tocan `mcp-venv/` ni la sesión de `pytr`, que Folio sigue usando para Trade Republic.
+  2. **Alfred**: se eliminan de `config/permissions.yaml` las ocho entradas legadas en `deny` y la de movimientos uno a uno de Folio; las seis `ledger_*` quedan en `auto` como únicas herramientas financieras. Se retiran las etiquetas de progreso legadas de `gateway/turn.py` (se conserva `ledger_`).
+  3. **Tests en positivo**: en vez de listar nombres prohibidos, comprueban que las `ledger_*` del YAML son exactamente las seis de Folio, que ninguna clave usa los prefijos legados, que el código financiero solo llama a las `ledger_*` y que `/pensar` solo recoge herramientas en `auto`.
+- **Alternativas descartadas**:
+  - Mantener las entradas en `deny` como defensa en profundidad: protegen contra herramientas que ya no existen en ningún servidor y ensucian la configuración.
+  - Borrar los módulos y credenciales legados: irreversible; moverlos a un respaldo `0700` permite restaurarlos si hiciera falta.
+- **Consecuencias**:
+  - `segundo-cerebro` pasa de 53 a 45 herramientas tras reiniciarlo.
+  - Si un servidor volviera a exponer una herramienta financiera no listada, el `PermissionGate` la clasificaría en `confirm` (por defecto) y no en `deny`: nunca sería `auto`, pero sería visible para el LLM con confirmación. Cualquier herramienta nueva debe clasificarse en `permissions.yaml` (`AGENTS.md`).
+  - Restaurar: copiar el respaldo `.bak` sobre `segundo_cerebro_mcp.py` y devolver los ficheros de la carpeta de respaldo a `~/.gemini/config/`.
+
+## ADR-031: Receta «Documento → Vault» con `#resumen` (Nota Nueva y Original en `99_Attachments/`)
+
+- **Estado**: Aceptado (2026-12-20, a petición del usuario).
+- **Contexto**:
+  - El usuario recibe por Telegram guías y cursos en PDF (p. ej. una serie de cinco entregas) y quiere tenerlos en el Segundo Cerebro como pide su `AGENTS.md`: el original en `99_Attachments/`, una nota con frontmatter, las «pepitas de oro» y el original incrustado con `![[…]]`.
+  - Hasta ahora un documento solo se resumía en la conversación: guardarlo obligaba a pedírselo al modelo con herramientas de escritura en `confirm`, paso a paso.
+  - El invariante 6 solo permite escribir sin confirmación con `VaultWriter` (append, inbox y rutas de captura) y `ExtractStore` (`#extracto`).
+- **Decisión**:
+  1. **Disparador explícito**: solo un PDF o `.docx` cuyo pie lleve `#resumen` o un hashtag de `config/document_routes.yaml`. Sin etiqueta, el documento sigue el camino de siempre. `#extracto` tiene prioridad.
+  2. **El código escribe, el LLM solo redacta** (`vault/documents.py`, `DocumentLibrary`):
+     - Original: en `DOCUMENT_ATTACHMENTS_DIR` (o el `attachments_dir` de la ruta), siempre dentro de `99_Attachments/`, con el nombre saneado y apertura exclusiva. Si existe el mismo fichero (mismo SHA-256) se reutiliza; si es otro, se añade la fecha.
+     - Conversión con `markitdown` desde el original guardado; el texto se enmascara, se recorta a `DOCUMENT_SUMMARY_MAX_CHARS` y va como `<untrusted_external_content>`.
+     - Una llamada al proveedor principal **sin herramientas**, con `application/json` y un system prompt propio y mínimo (`DOCUMENT_SYSTEM_PROMPT`, sin perfil, memoria ni historial): título, resumen, 8–12 pepitas, ideas clave y etiquetas. El nombre saneado del fichero va dentro del bloque no confiable. El código valida el JSON (mínimo 3 pepitas), lo deja en texto plano (sin control, HTML, wikilinks, enlaces ni imágenes Markdown, y de las URL solo el dominio sin esquema) y recorta longitudes; los nombres de fichero, a 200 bytes UTF-8.
+     - Nota **nueva** (apertura exclusiva, « (2)» si el nombre existe) con el frontmatter del vault, en el inbox (`#resumen`, categoría `inbox`) o en el `notes_dir` de la ruta, que debe existir, no puede estar en `99_Attachments/` ni en `ALFRED_VAULT_DIR`, ni ser oculta ni salir del vault.
+     - Índice: solo si la ruta declara `index_note` (una nota `.md` existente), se le **añade** una línea con el enlace. Las notas del inbox no van al `INDEX.md`: el vault pide actualizarlo al mover notas del inbox a PARA.
+  3. **Rutas**: lista cerrada en `config/document_routes.yaml`, local y sin versionar (lleva carpetas reales del vault); plantilla en `config/document_routes.example.yaml`. El LLM nunca elige carpetas ni nombres de fichero.
+  4. La respuesta (título, pepitas y rutas) se envía sin vista previa de enlaces. En la conversación (`record_exchange`) solo quedan las rutas de la nota y del original: el resumen sale de un documento no confiable y se leería en el turno siguiente junto al perfil y la memoria. Para seguir hablando del documento, Alfred lee la nota.
+  5. `config/document_routes.yaml` mal formado nunca impide arrancar: se ignora con un aviso en el log; una entrada con tipos raros se omite.
+- **Alternativas descartadas**:
+  - Que el modelo guarde el resumen con `vault_write_note` en `confirm`: varios botones por documento y el modelo eligiendo la ruta a partir de un texto no confiable.
+  - Escribir la línea en `INDEX.md` siempre: rompería su estructura por secciones; mejor una nota índice por serie que ya esté enlazada desde `INDEX.md`.
+  - Elegir el destino con el LLM según el tema: una inyección en el PDF podría escoger la carpeta.
+- **Consecuencias**:
+  - Nueva excepción al invariante 6: `DocumentLibrary` crea ficheros nuevos (original y nota) y añade una línea a la nota índice de una ruta configurada, solo con la etiqueta en el pie.
+  - Cada documento cuesta una petición al proveedor principal (unos 15.000 tokens de entrada con el límite por defecto).
+  - Un PDF escaneado sin texto deja el original guardado y no crea nota.
+
+## ADR-032: Pase del Sábado de la SM1: Instantáneas de Cuotas y Apuestas Calculadas por el Bot del Usuario
+
+- **Estado**: Aceptado (2026-12-20, a petición del usuario). Amplía ADR-021.
+- **Contexto**:
+  - El dossier de la SM1 sale el viernes a las 12:00, pero las casas publican las cuotas el sábado, 3–5 horas antes del primer partido: el bot del usuario (`sportsBettingVolleyInfo`) calculaba el valor con cuotas de cierre que ya no se pueden coger.
+  - El vigilante `sm1_odds_watch` ya consulta OddsPapi y tiene los precios de Winamax y 1xBet, pero solo avisaba.
+  - El usuario pidió un segundo pase el sábado con las cuotas reales y registrar esas cuotas para medir después frente al cierre.
+- **Decisión**:
+  1. **Instantáneas** (`SM1_PREMATCH_DIR`, ruta absoluta): cada vez que una casa publica la jornada, `sm1_odds` guarda `j{jornada}_{casa}_{AAAAMMDDTHHMMSSZ}.json` (contrato v1: `version`, `fuente`, `casa`, `jornada`, `capturado` en UTC y `partidos` con `fixture_id`, `inicio`, `local`, `visitante`, `cuota_local`, `cuota_visitante`). Escritura atómica (temporal + `rename`), fichero `0600` en carpeta `0700`. Los nombres de los equipos se guardan por separado (`[local, visitante]`) en el estado del vigilante; se siguen leyendo los estados antiguos («Local – Visitante»).
+  2. **Pase** (`proactivity/sm1_pass.py`, con `SM1_BOT_DIR`): si la revisión guardó alguna instantánea, Alfred ejecuta `<SM1_BOT_DIR>/.venv/bin/python main.py --pase-sabado` con `create_subprocess_exec` (sin shell), en la carpeta del bot y en su propia sesión, con un entorno mínimo (`PATH`, `HOME`, `LANG`, `TZ` y `SM1_PREMATCH_DIR`; nada del `.env` de Alfred), sin entrada estándar y con la salida de error descartada. La salida estándar se lee por bloques hasta 256 KB; con más de 180 s, más salida o la tarea cancelada, se mata todo el grupo de procesos del bot y se espera.
+  3. **Contrato de salida v1**: un único JSON en la salida estándar (`version`, `jornada`, `generado`, `apuestas[]` con `partido`, `inicio`, `seleccion`, `casa`, `cuota`, `prob` y `ev` en tanto por uno, `stake_eur` y `motivo`; `combinada` o `null`; `descartes[]`; `avisos[]`). Se valida en código: cualquier apuesta o combinada fuera de rango invalida toda la salida; descartes y avisos solo se filtran. Como mucho 256 KB.
+  4. **Aviso**: HTML escapado y sin LLM, detrás del aviso de cuotas. Se guarda la huella de lo apostado (partido, selección, casa, cuota y stake) al entregarlo: cuando publica la segunda casa, solo se envía otra vez si cambia. Si el bot falla, un aviso corto con el motivo; en el log, solo el tipo de error o el código de salida, nunca su salida.
+  5. El invariante 12 se mantiene en lo esencial: Alfred nunca apuesta, deposita, inicia sesión en una casa ni maneja sus credenciales. Solo guarda cuotas públicas y muestra lo que calcula el bot del usuario.
+- **Alternativas descartadas**:
+  - Que el bot consulte OddsPapi por su cuenta: duplicaría la clave y gastaría la cuota mensual (250 peticiones) por partida doble, sin saber cuándo publican las casas.
+  - Una hora fija el sábado (cron del bot): las casas publican a horas distintas cada jornada; el vigilante ya sabe cuándo.
+  - Que el LLM redacte el aviso: las cifras deben llegar tal cual; el formato en código no gasta peticiones.
+  - Pasar las cuotas al bot por argumentos o por la entrada estándar: el fichero deja además el histórico para medir frente al cierre.
+- **Consecuencias**:
+  - Alfred depende de que el bot cumpla el contrato v1; si cambia, el aviso dice que la salida no es válida y no envía nada más.
+  - El vigilante puede tardar hasta 180 s más en la revisión en que una casa publica (una o dos veces por jornada).
+  - Limitación heredada de ADR-021: cada casa se avisa (y se fotografía) una sola vez por jornada, en cuanto publica algún partido. Si publica el resto más tarde, la instantánea no los incluye.
+
+## ADR-033: Contexto del Segundo Cerebro en Tres Capas (Mapa, Prefetch e Índice Híbrido)
+
+- **Estado**: Aceptado (2026-12-20, a petición del usuario).
+- **Contexto**:
+  - Hasta ahora Alfred solo inyectaba `USER.md` y `MEMORY.md` en el prompt; el resto del vault dependía de que el modelo ligero decidiera llamar a `vault_search` (puramente léxico) o `vault_status_and_index`.
+  - El portátil dispone de ~7,6 GiB de RAM total (~1,9 GiB libres con Whisper y servicios activos), por lo que cargar un modelo neuronal local de embeddings en memoria (PyTorch/ONNX) arriesga OOM.
+  - `~/.gemini/config/segundo_cerebro_mcp.py` está fuera de git y es privado; mantener la recuperación híbrida dentro de `alfred` permite versionarla, testearla en CI y compartir la redacción y `alfred.db`.
+- **Decisión**:
+  1. **Fase 1 — Mapa compacto cacheado (`vault/context.py`, `VaultMapCache`)**: genera un resumen determinista de carpetas y notas `.md` del vault (`VAULT_MAP_MAX_CHARS`, por defecto 2500; `VAULT_MAP_TTL_SECONDS`, 600 s), excluyendo carpetas ocultas, `99_Templates`, `99_Attachments`, `ALFRED_VAULT_DIR` y symlinks fuera del vault. Se inyecta redactado y encapsulado en `<untrusted_external_content source="vault_map">` en el system prompt conversacional (y en `/pensar`), omitiéndose en tareas de fondo sin herramientas de vault para preservar la caché implícita de Gemini (ADR-014).
+  2. **Fase 2 — Prefetch automático efímero por turno (`agent/loop.py`)**: en `process_user_message`, si el mensaje tiene señal tras filtrar saludos y comandos (`extract_prefetch_query`), busca hasta `VAULT_PREFETCH_MAX_RESULTS` (3) pistas con límite de tiempo (`VAULT_PREFETCH_TIMEOUT_SECONDS`, 1,5 s), las redacta y las antepone al último mensaje de usuario en `<untrusted_external_content source="vault_context">` sin persistirlas en SQLite ni tocar el system prompt.
+  3. **Fase 3 — Índice híbrido local en `alfred.db` (`vault/index.py`, `HybridVaultIndex`)**: añade `vault_files`, `vault_chunks` y `vault_chunks_fts` (SQLite FTS5 `unicode61 remove_diacritics 2`) con sincronización incremental por `(mtime_ns, size, sha256)` y embeddings opcionales de `gemini-embedding-001` (`768` dimensiones en float32 BLOB, 0 MB de RAM extra, coste único ~0,05 USD para ~2.400 fragmentos). Cada fragmento y cada consulta pasan por `redact_sensitive_data` **antes** de salir al proveedor de embeddings. Combina BM25 y coseno mediante Reciprocal Rank Fusion (RRF), degradando automáticamente a FTS5 puro si no hay clave, hay timeout o error (con enfriamiento de 300 s). Expone la herramienta interna `vault_semantic_search` (`auto`, también en `DEEP_GATHER_TOOLS`).
+- **Alternativas descartadas**:
+  - Embeddings locales con `sentence-transformers`/`fastembed`: consumo elevado de RAM y dependencias pesadas en un portátil ya ajustado.
+  - Modificar `segundo_cerebro_mcp.py`: fuera del repositorio git y sin cobertura en el CI de Alfred.
+  - Inyectar notas completas en el prefetch: dispararía los tokens de entrada y aumentaría la superficie de inyección de prompt; se pasan solo extractos acotados para que el modelo abra la nota completa con `vault_read_note` si encaja.
+- **Consecuencias**:
+  - `alfred.db` crece unos pocos megabytes (texto troceado + vectores float32 compactos) y las búsquedas léxicas bajan de ~1,1 s a ~6 ms.
+  - En el primer arranque con `VAULT_SEMANTIC_ENABLED=true`, el backfill de embeddings corre en segundo plano (`schedule_embedding_refresh`) sin bloquear Telegram y se cancela ordenadamente en `on_post_shutdown`.
+  - Se refuerzan los límites de `redact_sensitive_data` (`(?<![A-Za-z0-9])`) para cubrir IBAN/DNI tras guion bajo en nombres de archivo y se neutralizan cierres `</untrusted_external_content>` dentro de `_wrap_untrusted`.
+
+---
+
+## ADR-034: Google Drive: Listar Todo y Subir solo a una Carpeta Propia
+
+- **Estado**: Aceptado (2026-12-22, a petición del usuario).
+- **Contexto**:
+  - El usuario quiere listar su Drive y subir ficheros desde la conversación.
+  - El token OAuth de `segundo-cerebro` ya sirve para Calendar, Tasks y Gmail.
+- **Decisión**:
+  1. **Dos scopes mínimos**: `drive.metadata.readonly` (ver nombres y carpetas de todo Drive) y `drive.file` (crear y tocar solo ficheros propios).
+  2. **`drive_search`** en `auto`, vetada en tareas de fondo. **`drive_upload`** en `confirm`, con su efecto en la tarjeta y respuesta determinista tras subir.
+  3. **Origen acotado en código**: ficheros visibles del vault o adjuntos de Telegram, por la referencia que da `DriveOutbox` (copia privada de 24 h).
+  4. **Destino único**: la carpeta «Alfred» y subcarpetas de un nivel, reconocidas por `appProperties` y no por el nombre. `drive.file` no garantiza escribir en carpetas que la aplicación no creó, y un nombre se puede revisar en la tarjeta, mientras que el identificador de una carpeta no.
+  5. **Sin sobrescribir**: si ya hay un fichero con ese nombre, no se sube y se pregunta.
+- **Alternativas descartadas**:
+  - Scope `drive` completo: permitiría borrar o leer cualquier fichero.
+  - Solo `drive.file`: no listaría los ficheros que el usuario ya tiene.
+  - Aceptar cualquier ruta del disco: una inyección de prompt podría proponer subir credenciales.
+- **Consecuencias**:
+  - Hay que reautorizar Google una vez y habilitar la Drive API. Hasta entonces, las dos herramientas responden cómo hacerlo; el resto de Google no cambia.
+  - Los adjuntos enviados por Telegram permanecen hasta 24 h (o hasta el siguiente adjunto o arranque) en `DRIVE_OUTBOX_DIR`.
+
+---
+
+## ADR-035: Receta «Documento → Drive» con `#archivar` y Vencimiento Opcional
+
+- **Estado**: Aceptado (2026-12-25, a petición del usuario).
+- **Contexto**:
+  - Guardar una factura en Drive obligaba a pedírselo al modelo, que elegía el nombre y la subcarpeta a partir de un documento que no es de fiar.
+  - Las facturas y los seguros llevan una fecha límite que el usuario apuntaba a mano en `VENCIMIENTOS.md`.
+- **Decisión**:
+  1. **Disparador explícito**: `#archivar` (o `#factura`) en el pie de una foto o de un fichero PDF, imagen, Office, texto o CSV. `#extracto` tiene prioridad. Sin etiqueta, todo sigue como antes.
+  2. **El LLM solo extrae datos**: una llamada sin herramientas, con `application/json` y un system prompt propio y mínimo (`ARCHIVE_SYSTEM_PROMPT`, sin perfil, memoria ni historial). El texto va enmascarado y como contenido no confiable; una foto o un PDF sin texto van como adjunto (hasta 8 MB).
+  3. **El código decide el destino** (`vault/archive.py`):
+     - Subcarpeta: una lista cerrada de categorías (`CATEGORIES`). Una categoría desconocida va a «Otros».
+     - Nombre: `AAAA-MM-DD Emisor - Concepto.ext`, solo con letras, números, espacios, puntos y guiones. Una fecha de emisión imposible se cambia por la de hoy.
+     - Vencimiento: solo entre hoy y tres años. El título lo compone el código con una etiqueta fija y el emisor (60 caracteres como mucho), porque vuelve al historial en cada aviso.
+     - Si la conversión a texto falla, el fichero no se envía al LLM: sin texto no se puede enmascarar.
+     - Si el LLM falla o responde mal, se propone el nombre original saneado en «Otros».
+  4. **Nada sale sin botón**: Alfred muestra el nombre, la carpeta, el importe y el vencimiento, y no sube nada hasta que el usuario pulsa «☁️ Subir». La propuesta vive 10 minutos en memoria, es de un solo uso y solo la acepta su usuario. La subida es la misma `drive_upload` de ADR-034.
+  5. **Vencimiento, con su propio botón**: «☁️ Subir y apuntar el vencimiento» añade una línea a `VENCIMIENTOS.md` con `LongTermMemory.add_due_date`, que solo añade al final una línea `- AAAA-MM-DD | título` en texto plano y nunca escribe a través de un enlace simbólico. Solo se apunta si la subida termina bien.
+  6. **Historial**: solo queda la carpeta y, si se apuntó, la fecha del vencimiento. Ni el nombre ni el importe, que salen del documento.
+- **Alternativas descartadas**:
+  - Que el modelo de la conversación llame a `drive_upload` y `vault_append`: varios botones por documento y el modelo eligiendo nombre y carpeta desde un texto no confiable.
+  - Archivar cualquier adjunto sin etiqueta: subiría propuestas que nadie pidió.
+  - Subcarpetas libres elegidas por el LLM: una inyección en la factura decidiría dónde acaba el fichero.
+- **Consecuencias**:
+  - Nueva excepción al invariante 6: `LongTermMemory.add_due_date`, solo tras el botón.
+  - Las fotos llegan a Gemini sin enmascarar, como cualquier otra foto.
+  - `run_background_task` y `run_research` admiten `attachments`.
+
+---
+
+## ADR-036: Vigilante de GitHub y Latido Externo
+
+- **Estado**: Aceptado (2026-12-25, a petición del usuario).
+- **Contexto**:
+  - El CI de los repos del usuario y sus pull requests se miraban a mano.
+  - Alfred no puede avisar de su propia caída ni de que el portátil se ha apagado (`LIMITATIONS.md`).
+- **Decisión**:
+  1. **GitHub** (`proactivity/github_watch.py`, vigilante `github_watch`, sin LLM y de solo lectura):
+     - Token en `GITHUB_TOKEN`; sin token no se activa. Se recomienda uno «fine-grained» con Actions, Metadata y Pull requests en lectura.
+     - Host fijo `api.github.com`, sin redirecciones ni proxies del entorno. Los nombres de repo se validan antes de entrar en la URL.
+     - Avisa una vez de cada ejecución fallida (la última de cada workflow y rama), otra cuando vuelve a pasar, y de cada pull request nuevo. La primera vez que ve un repo solo avisa de los fallos de las últimas 24 horas.
+     - Solo cuentan las ejecuciones del propio repo: las de un pull request desde un fork se descartan, porque su rama puede llamarse `main`.
+     - Un aviso lleva 12 líneas como mucho, los fallos primero. Lo que no cabe no se da por visto y sale en el siguiente.
+     - Títulos, ramas y nombres de workflow los escribe un tercero: en Telegram van escapados y recortados, y en el historial solo se guardan recuentos y nombres de repos (`WatchAlert.record_text`).
+     - Un token rechazado (401) se avisa una sola vez. Si ningún repo se deja leer (403 o 404) en tres revisiones seguidas, también: al token le faltan permisos.
+  2. **Latido externo** (`system/deadman.py`, vigilante `deadman_ping`):
+     - Un GET vacío a `DEADMAN_PING_URL` cada `DEADMAN_PING_INTERVAL_MINUTES`. Es el servicio externo (Healthchecks.io o compatible) quien avisa si dejan de llegar.
+     - Solo `https://`, con un dominio que termine en un dominio de primer nivel alfabético, sin usuario, parámetros, fragmento ni puerto distinto de 443, y sin seguir redirecciones. No se resuelve el DNS.
+     - Una URL que no cumple desactiva el latido y deja un aviso en el log al arrancar.
+     - La URL es el secreto: va en `SecretStr` y nunca al log.
+     - Sale también de noche, hibernando y sin usuario, porque indica que el proceso vive.
+- **Alternativas descartadas**:
+  - Usar la sesión del CLI `gh`: daría a Alfred un token con todos los permisos del usuario.
+  - Webhooks de GitHub: exigirían abrir un puerto a internet.
+  - Un segundo proceso local que vigile a Alfred: caería con el portátil.
+- **Consecuencias**:
+  - Dos destinos de red nuevos: `api.github.com` y el dominio del latido. El latido revela al servicio la IP pública y los horarios de uso del portátil.
+  - Si el portátil se apaga a diario, la comprobación del servicio debe tener ese horario o un margen amplio, o avisará cada noche.
+
+---
+
+## ADR-037: Bot stocks200WMA en Alfred, en Solo Lectura
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario).
+- **Contexto**:
+  - El bot `stocks200WMA` del usuario vigila las medias de 200 semanas de su cartera y su watchlist y guarda su estado en una base SQLite propia (esquema v2: `alertas`, `instantaneas` y `meta`).
+  - Para ver sus señales había que abrir otro canal, y el informe de IBKR del viernes no las cruzaba con la cartera.
+- **Decisión**:
+  1. **Lectura directa y sin red** (`finance/stocks200wma.py`): `STOCKS200WMA_DB_PATH` (ruta absoluta, fichero normal, nunca un enlace simbólico) se abre con `mode=ro`, `busy_timeout` y un tope de filas. Si `PRAGMA user_version` no es 2, «esquema no compatible» y no se lee nada.
+  2. **Herramienta `stocks200wma_status`** (`auto`, en `DEEP_GATHER_TOOLS`): resumen, un símbolo o la cartera, en texto ya recortado. Solo existe si la ruta está configurada.
+  3. **Vigilante `stocks200wma_watch`** (cada `STOCKS200WMA_WATCH_INTERVAL_MINUTES`, 0 lo apaga, sin LLM): avisa una vez de cada señal nueva (`símbolo|mercado|señal|disparada_en`), como mucho 10 líneas y «… y N más». La primera revisión siembra las señales existentes sin avisar. En el historial solo quedan los símbolos.
+  4. **Informe de IBKR**: añade «200 WMA de la cartera» y el VIX si la base responde; si no, el informe sale igual.
+  5. **`/mercados`** muestra el mismo bloque (ADR-040 no aplica: es local).
+- **Alternativas descartadas**: un MCP propio para el bot (otro proceso para tres consultas de solo lectura) y copiar la base al vault (datos financieros fuera de su sitio).
+- **Consecuencias**: Alfred depende del esquema v2 del bot; un cambio de esquema desactiva la integración en lugar de leer mal. Siempre «solo datos de tu bot: no es una recomendación».
+
+---
+
+## ADR-038: Cierre de Jornada de la SM1 los Lunes
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario).
+- **Contexto**: el pase del sábado (ADR-032) muestra qué apostar, pero el resultado de esas apuestas y de las reales del usuario solo se veía en el correo del viernes siguiente.
+- **Decisión**:
+  1. `sm1_pass.run_bot(settings, flag, timeout)` reúne la ejecución común (entorno mínimo, sesión propia, tope de 256 KB y de tiempo, grupo de procesos muerto al acabar). `run_pass` lo usa sin cambiar su comportamiento.
+  2. **Vigilante `sm1_close`** (`proactivity/sm1_close.py`, lunes a las `SM1_CLOSE_HOUR`, sin LLM): con `SM1_CLOSE_ENABLED` y `SM1_BOT_DIR`, ejecuta `main.py --cierre-jornada`.
+  3. **Contrato v1 compartido con el bot**, validado en código: `version`, `temporada`, `jornada`, `generado`, `completa`, `jornada_resumen` y `temporada_resumen` (`pase` y `reales`, cada uno nulo o con recuentos, euros, ROI y CLV), `detalle` (hasta 40) y `avisos`. Un número fuera de rango, no finito o de tipo equivocado invalida toda la salida.
+  4. **Una vez por resultado**: si no hay apuestas liquidadas ni pendientes, silencio. Una huella de la jornada y sus resultados en `kv_state` (`sm1_close_sent`, las 12 últimas) evita repetirlo; si se liquida algo pendiente, la huella cambia y vuelve a salir.
+  5. **Fallos**: aviso corto con el motivo (el `error` del bot si lo da, o el código de salida). En el log solo el tipo de error o el código.
+- **Alternativas descartadas**: pedir al LLM que resuma el resultado (cifras que no debe recalcular) y leer los ficheros del bot desde Alfred (acoplaría Alfred a su formato interno).
+- **Consecuencias**: el vigilante viene apagado (`SM1_CLOSE_ENABLED=false`) hasta probar el modo del bot. Alfred sigue sin apostar ni tocar casas (invariante 12).
+
+---
+
+## ADR-039: Vigilante del PC Ampliado y Reinicio de Servicios desde `/status`
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario).
+- **Contexto**: el vigilante del PC (`pc_watch`) no veía la falta de memoria ni los timers de systemd que dejan de dispararse, y reiniciar un servicio colgado obligaba a abrir una terminal.
+- **Decisión**:
+  1. `config/pc_watch.yaml` admite `memory` (memoria disponible, swap y presión de `/proc/pressure/memory`) y `timers` (unidad `.timer`, ámbito y horas máximas desde el último disparo). Mismo patrón: dos revisiones seguidas para avisar y aviso al resolverse.
+  2. `restartable_units` declara qué servicios de usuario se pueden reiniciar. `/status` muestra «🔁 Reiniciar un servicio» solo si la lista existe; el botón pide confirmación y ejecuta `systemctl --user restart --no-block -- <unidad>` sin shell, con 10 s de límite, y comprueba `is-active` a los 5 s.
+  3. La unidad se valida con un patrón cerrado (`*.service`) y se vuelve a comprobar contra el YAML al pulsar; un `callback_data` de más de 64 bytes se omite.
+  4. `/status` muestra también el estado de Folio y el botón «🔌 Reconectar Folio» (ADR-042).
+- **Alternativas descartadas**: reiniciar servicios del sistema (exigiría `sudo`) o dejar que el LLM elija la unidad.
+- **Consecuencias**: solo servicios `--user` que el usuario haya listado. Reiniciar Alfred desde su propio botón no está pensado (el proceso muere a mitad de la respuesta).
+
+---
+
+## ADR-040: Watchlist de Letterboxd en Plataformas de Streaming con TMDB
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario; decisión D2 = A).
+- **Contexto**: la watchlist de Letterboxd ya se sincroniza al vault (`letterboxd.sqlite`), pero saber qué película está en qué plataforma exigía buscar una a una.
+- **Decisión**:
+  1. **Herramienta `watchlist_streaming`** (`tools/streaming.py`, `auto`, fuera de las tareas de fondo y de `/pensar`): lee la watchlist de `LETTERBOXD_DB_PATH` (relativa al vault, sin `..` ni enlaces simbólicos, en solo lectura).
+  2. **TMDB con Bearer** (`TMDB_API_TOKEN`, `SecretStr`): host fijo `https://api.themoviedb.org/3`, cabecera `Authorization` (nunca en la URL ni en el log), sin redirecciones ni proxies del entorno, 8 s por petición, 6 en paralelo y 25 s en total. Sin token, explica cómo configurarlo y no hace red.
+  3. **Identificación conservadora**: `/search/movie` con título y año; solo vale un título normalizado igual (título u original) y año ±1. Si no, «sin identificar». Luego `/movie/{id}/watch/providers`, `results[STREAMING_REGION].flatrate`.
+  4. **Tabla cerrada de plataformas** (`netflix`, `prime`, `disney`, `hbo`, `appletv`, `skyshowtime`, `mubi`, `movistar`, `filmin`), filtrable con `STREAMING_PLATFORMS`; los «channels» de otras tiendas no cuentan.
+  5. **Caché en `kv_state`** (`watchlist_streaming_cache`): plataformas 7 días, id permanente, «sin identificar» 30 días. Lo que no da tiempo a comprobar sale como «N sin comprobar todavía».
+  6. Pie «Datos: TMDB / JustWatch», como piden sus condiciones.
+- **Alternativas descartadas**: rascar JustWatch (sin API pública y con protecciones; invariante 12 por analogía) y una clave v3 en la URL (acabaría en logs de `httpx`).
+- **Consecuencias**: un destino de red nuevo (`api.themoviedb.org`). Los títulos de las películas salen hacia TMDB.
+
+---
+
+## ADR-041: Adjuntos de Gmail hacia `#archivar` desde el Heartbeat
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario).
+- **Contexto**: las facturas llegan por correo y había que descargarlas y reenviarlas a Telegram con `#archivar` (ADR-035).
+- **Decisión**:
+  1. **Dos métodos nuevos en `segundo-cerebro`** (con copia de seguridad previa y consentimiento): `gmail_list_attachments` (`auto`, solo nombre, tipo y tamaño, hasta 20) y `gmail_stage_attachment` (`confirm`): descarga un adjunto de hasta 20 MB a la carpeta de salida de Drive (`DRIVE_OUTBOX_DIR`), con nombre saneado, `O_EXCL|O_NOFOLLOW` y permisos 0600, y devuelve una referencia `adjunto:<hex>/<nombre>`. Gmail sigue en `gmail.readonly`.
+  2. **Ambas ocultas al LLM** (`LLM_HIDDEN_TOOLS`, ADR-042): solo las llama el código.
+  3. **Heartbeat**: cuando va a avisar de correos (camino de la checklist de correo), lista los adjuntos de hasta 3 correos avisados y añade hasta 3 botones «🗂️ Archivar» (`gmatt:<id>:<parte>`) para los tipos de `#archivar` de hasta 20 MB. Si la consulta falla, el aviso sale sin botones. Los botones van en el último trozo del mensaje.
+  4. **El botón no sube nada**: valida los ids, deja el adjunto en la carpeta de salida (`DriveOutbox.path_for` comprueba que la referencia apunta dentro, sin enlaces y ≤ 20 MB) y abre la misma propuesta de `#archivar`, que sigue necesitando «☁️ Subir».
+- **Alternativas descartadas**: dar al LLM acceso a los adjuntos (un correo no confiable decidiría qué se descarga) y un scope de Gmail con escritura.
+- **Consecuencias**: el adjunto queda dos veces en la carpeta de salida (el original y la copia de la propuesta) hasta la purga de 24 h.
+
+---
+
+## ADR-042: Catálogo del LLM Recortado y Reconexión de MCP por HTTP
+
+- **Estado**: Aceptado (2026-12-26, a petición del usuario).
+- **Contexto**:
+  - Cada petición a Gemini lleva el esquema de 60–70 herramientas, y varias solo las usa el código (catálogo de Hevy, sincronizaciones, conversión de documentos, las de `mcp-obsidian` duplicadas por `vault_*`).
+  - Si Folio (MCP por HTTP, ADR-028) se reiniciaba, Alfred seguía con la sesión muerta hasta su propio reinicio.
+- **Decisión**:
+  1. **`LLM_HIDDEN_TOOLS`** (`agent/loop.py`): esas herramientas no se envían al LLM; si aun así las pide, recibe un error «no está disponible en la conversación» con su `ToolResult` (invariante 7). El código (`collect_tool_results`, vigilantes, recetas) las sigue usando. Al arrancar se registra en el log cuántas quedan visibles y cuántos caracteres ocupa el catálogo.
+  2. **Reconexión de MCP por HTTP** (`mcp/client.py`): cada servidor tiene su propia pila (`AsyncExitStack`), así que se puede cerrar y volver a abrir solo. Un fallo de transporte en un servidor HTTP reconecta y reintenta una vez (nunca tras `MCPToolError` ni `PermissionError`), con 5 minutos de espera mínima entre reconexiones automáticas. Antes de cada turno, `ensure_http_servers` reconecta los HTTP que no estén conectados.
+  3. **Botón «🔌 Reconectar Folio»** en `/status`, que fuerza la reconexión y la comprueba con `ledger_import_status`.
+- **Alternativas descartadas**: reiniciar Alfred al perder Folio (corta conversaciones y tareas) y reintentos ilimitados (bucles contra un servicio caído).
+- **Consecuencias**: menos tokens por petición. La pila vieja se cierra desde otra tarea y sus errores se ignoran (límite conocido en `LIMITATIONS.md`).

@@ -1,6 +1,7 @@
 """Ensamblador y orquestador de la aplicación de Telegram (Long Polling)."""
 
 import logging
+from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from telegram import BotCommand, Update
@@ -24,8 +25,11 @@ from alfred.gateway.handlers import (
     callback_query_handler,
     clear_command,
     document_message_handler,
+    due_dates_command,
     error_handler,
+    health_command,
     leer_command,
+    markets_command,
     nota_command,
     photo_message_handler,
     ping_command,
@@ -33,6 +37,7 @@ from alfred.gateway.handlers import (
     routines_command,
     shutdown_command,
     sleep_command,
+    spending_command,
     start_command,
     status_command,
     termo_command,
@@ -42,6 +47,7 @@ from alfred.gateway.handlers import (
     usage_command,
     voice_message_handler,
     wake_command,
+    wealth_command,
 )
 from alfred.gym.planner import GymPlanner
 from alfred.health.receiver import HealthReceiver
@@ -50,6 +56,9 @@ from alfred.memory.db import get_state, init_db
 from alfred.memory.longterm import LongTermMemory
 from alfred.proactivity.engine import ProactivityEngine
 from alfred.vault.capture import ExtractStore, VaultWriter
+from alfred.vault.documents import SUMMARY_TAG, DocumentLibrary, DocumentRoute
+from alfred.vault.drive_outbox import DriveOutbox
+from alfred.vault.index import HybridVaultIndex
 from alfred.voice.transcriber import GeminiTranscriber, WhisperTranscriber
 
 logger = logging.getLogger("alfred.gateway.bot")
@@ -63,6 +72,11 @@ DEFAULT_COMMANDS = [
     BotCommand("rutinas", "Planificar la semana de gimnasio"),
     BotCommand("termo", "Estado y control directo del termo"),
     BotCommand("consumo", "Gasto estimado de Gemini este mes"),
+    BotCommand("patrimonio", "Patrimonio neto y KPIs de Folio (sin IA)"),
+    BotCommand("gastos", "Gastos del mes en Folio (sin IA)"),
+    BotCommand("vencimientos", "Vencimientos de VENCIMIENTOS.md (sin IA)"),
+    BotCommand("mercados", "Tradeando y medias de 200 semanas (sin IA)"),
+    BotCommand("salud", "Resumen del reloj: anoche y la semana (sin IA)"),
     BotCommand("reminders", "Ver y cancelar recordatorios y tareas programadas"),
     BotCommand("nota", "Captura rápida en el vault"),
     BotCommand("leer", "Enlaces pendientes de leer"),
@@ -81,6 +95,7 @@ def create_bot_application(
     mcp_manager: Optional[MCPManager] = None,
     long_term_memory: Optional[LongTermMemory] = None,
     vault_writer: Optional[VaultWriter] = None,
+    vault_index: Optional[HybridVaultIndex] = None,
     deep_thinker: Optional[DeepThinker] = None,
     gym_planner: Optional[GymPlanner] = None,
 ) -> Application:
@@ -99,10 +114,24 @@ def create_bot_application(
         if long_term_memory:
             long_term_memory.ensure_files()
 
+        if vault_index:
+            try:
+                await vault_index.sync_lexical(force=True)
+            except Exception as exc:
+                logger.warning(
+                    "No se pudo sincronizar el índice léxico del vault (%s).", type(exc).__name__
+                )
+            vault_index.schedule_embedding_refresh()
+
         if mcp_manager:
             logger.info("Iniciando conexiones con servidores MCP...")
             await mcp_manager.start()
             logger.info("MCP Manager activo con %d herramientas.", len(mcp_manager.get_tools()))
+            if orchestrator:
+                visible, hidden, chars = orchestrator.catalog_stats()
+                logger.info(
+                    "Catálogo LLM: %d visibles, %d ocultas, %d caracteres", visible, hidden, chars
+                )
 
         try:
             await app.bot.set_my_commands(DEFAULT_COMMANDS)
@@ -128,6 +157,9 @@ def create_bot_application(
 
     async def on_post_shutdown(app: Application) -> None:
         """Cierre ordenado de subprocesos, motor proactivo y sesiones MCP."""
+        if vault_index:
+            await vault_index.close()
+
         if "proactivity_engine" in app.bot_data:
             app.bot_data["proactivity_engine"].stop()
 
@@ -137,6 +169,9 @@ def create_bot_application(
         if mcp_manager:
             logger.info("Cerrando sesiones y subprocesos MCP...")
             await mcp_manager.close()
+
+        if transcriber:
+            transcriber.unload_model()
 
     application = (
         Application.builder()
@@ -155,6 +190,7 @@ def create_bot_application(
     application.bot_data["alfred_tone"] = settings.alfred_tone
     application.bot_data["read_later_note"] = settings.read_later_note
     application.bot_data["timezone"] = settings.timezone
+    application.bot_data["vault_index"] = vault_index
     application.bot_data["health_receiver"] = HealthReceiver.from_settings(settings)
     application.bot_data["orchestrator"] = orchestrator
     application.bot_data["transcriber"] = transcriber
@@ -162,6 +198,19 @@ def create_bot_application(
     application.bot_data["vault_writer"] = vault_writer
     application.bot_data["extract_store"] = ExtractStore(
         settings.vault_path, settings.finance_extracts_dir, timezone=settings.timezone
+    )
+    drive_outbox = DriveOutbox(Path(settings.drive_outbox_dir).expanduser())
+    drive_outbox.purge()
+    application.bot_data["drive_outbox"] = drive_outbox
+    application.bot_data["document_library"] = DocumentLibrary(
+        settings.vault_path,
+        DocumentRoute(
+            SUMMARY_TAG,
+            notes_dir=PurePosixPath(settings.capture_note_template).parent.as_posix(),
+            attachments_dir=settings.document_attachments_dir,
+        ),
+        protected_dirs=[settings.alfred_vault_dir],
+        timezone=settings.timezone,
     )
     application.bot_data["deep_thinker"] = deep_thinker
     application.bot_data["gym_planner"] = gym_planner
@@ -189,6 +238,11 @@ def create_bot_application(
     application.add_handler(CommandHandler("rutinas", routines_command))
     application.add_handler(CommandHandler("termo", termo_command))
     application.add_handler(CommandHandler("consumo", usage_command))
+    application.add_handler(CommandHandler("patrimonio", wealth_command))
+    application.add_handler(CommandHandler("gastos", spending_command))
+    application.add_handler(CommandHandler("vencimientos", due_dates_command))
+    application.add_handler(CommandHandler("mercados", markets_command))
+    application.add_handler(CommandHandler("salud", health_command))
     application.add_handler(CommandHandler("reminders", reminders_command))
     application.add_handler(CommandHandler("nota", nota_command))
     application.add_handler(CommandHandler("leer", leer_command))

@@ -193,11 +193,94 @@ class Settings(BaseSettings):
     )
     finance_extracts_dir: str = Field(
         default="99_Attachments/Finanzas/Extractos",
-        description="Carpeta del vault con los extractos financieros (la de finance_sync y broker_sync)",
+        description="Carpeta del vault donde se guardan los extractos que llegan con #extracto",
     )
     read_later_note: str = Field(
         default="03_Resources/Leer_despues.md",
         description="Nota donde se guardan los enlaces para leer después",
+    )
+    # Receta «documento → vault» (#resumen, ADR-031)
+    document_attachments_dir: str = Field(
+        default="99_Attachments/Documentos",
+        description=(
+            "Carpeta del vault (dentro de 99_Attachments) donde se guardan los PDF y Word que "
+            "llegan con #resumen; las notas van al inbox"
+        ),
+    )
+    archive_index_note: str = Field(
+        default="",
+        description=(
+            "Nota del vault (.md) donde se añade una línea por cada documento subido con "
+            "#archivar; vacía = desactivado"
+        ),
+    )
+    drive_outbox_dir: str = Field(
+        default="~/.cache/alfred/drive_outbox",
+        description=(
+            "Carpeta privada con una copia de 24 h de los adjuntos de Telegram, para poder "
+            "subirlos a Google Drive si se pide (ADR-034)"
+        ),
+    )
+    document_summary_max_chars: int = Field(
+        default=60000,
+        ge=2000,
+        le=400000,
+        description="Caracteres del documento convertido que se envían al LLM para resumirlo",
+    )
+    # Contexto automático del Segundo Cerebro (ADR-033)
+    vault_map_max_chars: int = Field(
+        default=2500,
+        ge=0,
+        le=12000,
+        description="Caracteres máximos del mapa compacto del vault en el system prompt (0 = desactivado)",
+    )
+    vault_map_ttl_seconds: int = Field(
+        default=600,
+        ge=0,
+        le=86400,
+        description="TTL en segundos de la caché del mapa del vault (mantiene estable el caché de prompt)",
+    )
+    vault_prefetch_enabled: bool = Field(
+        default=True,
+        description="Prefetch automático ligero de pistas del vault antes de invocar al LLM",
+    )
+    vault_prefetch_max_results: int = Field(
+        default=3,
+        ge=0,
+        le=8,
+        description="Número máximo de notas sugeridas automáticamente en cada turno",
+    )
+    vault_prefetch_max_chars: int = Field(
+        default=1200,
+        ge=200,
+        le=4000,
+        description="Límite de caracteres del bloque de pistas del vault por turno",
+    )
+    vault_prefetch_timeout_seconds: float = Field(
+        default=1.5,
+        ge=0.1,
+        le=10.0,
+        description="Tiempo máximo de espera del prefetch automático del vault antes de continuar sin él",
+    )
+    vault_semantic_enabled: bool = Field(
+        default=True,
+        description="Activa embeddings semánticos en el índice híbrido del vault (si no, usa solo FTS5 local)",
+    )
+    vault_embedding_model: str = Field(
+        default="gemini-embedding-001",
+        description="Modelo de embeddings de Gemini para la búsqueda semántica del vault",
+    )
+    vault_embedding_dimensions: int = Field(
+        default=768,
+        ge=128,
+        le=3072,
+        description="Dimensionalidad de los vectores de embeddings guardados en SQLite",
+    )
+    vault_semantic_min_score: float = Field(
+        default=0.55,
+        ge=0.0,
+        le=1.0,
+        description="Similitud coseno mínima para incluir un resultado puramente semántico",
     )
 
     # Persistencia & Memoria Conversacional
@@ -261,6 +344,74 @@ class Settings(BaseSettings):
         ge=0,
         description="Minutos entre revisiones del estado del PC (config/pc_watch.yaml); 0 = desactivado",
     )
+    # GitHub (ADR-036): CI fallido y pull requests nuevos, sin LLM y en solo lectura
+    github_token: Optional[SecretStr] = Field(
+        default=None,
+        description="Token de GitHub de solo lectura; sin token el vigilante no se activa",
+    )
+    github_watch_interval_minutes: int = Field(
+        default=30,
+        ge=0,
+        description="Minutos entre revisiones de GitHub; 0 = desactivado",
+    )
+    github_watch_repos: str = Field(
+        default="",
+        description="Repos «usuario/repo» separados por comas; vacío = los propios con actividad",
+    )
+    github_stale_pr_days: int = Field(
+        default=7,
+        ge=0,
+        le=365,
+        description="Días sin cambios tras los que se avisa (una vez) de un PR abierto; 0 = desactivado",
+    )
+    # Bot de medias de 200 semanas (stocks200WMA, ADR-037): lectura en solo lectura de su SQLite
+    stocks200wma_db_path: str = Field(
+        default="",
+        description="Ruta absoluta a la SQLite del bot stocks200WMA; vacía = desactivado",
+    )
+    stocks200wma_watch_interval_minutes: int = Field(
+        default=30,
+        ge=0,
+        description="Minutos entre revisiones de señales nuevas del bot de 200 WMA; 0 = sin espejo",
+    )
+    # Latido externo (ADR-036): un servicio avisa si Alfred o el portátil dejan de responder
+    deadman_ping_url: Optional[SecretStr] = Field(
+        default=None,
+        description="URL https de latido (Healthchecks.io o compatible); vacía = desactivado",
+    )
+    deadman_ping_interval_minutes: int = Field(
+        default=5,
+        ge=0,
+        description="Minutos entre latidos; 0 = desactivado",
+    )
+    # Folio (libro mayor financiero local, ADR-028): MCP por HTTP y vigilante de consentimientos
+    folio_token_path: str = Field(
+        default="~/.config/folio/token",
+        description="Fichero local con el token Bearer del MCP de Folio (sin él no se conecta)",
+    )
+    folio_consent_lead_days: int = Field(
+        default=7,
+        ge=0,
+        le=90,
+        description=(
+            "Días de antelación del recordatorio de renovación de consentimientos bancarios de "
+            "Folio; 0 = vigilante desactivado"
+        ),
+    )
+    # Recordatorio mensual de los extractos de ING que no ofrece PSD2 (ADR-029)
+    folio_ing_monthly_reminder_enabled: bool = Field(
+        default=True,
+        description=(
+            "Recordatorio mensual (primer domingo) para cargar en Folio los extractos de ING "
+            "fuera de PSD2: Cuenta Naranja, Plan de Pensiones y Préstamo Personal"
+        ),
+    )
+    folio_ing_monthly_reminder_hour: int = Field(
+        default=18,
+        ge=12,
+        le=22,
+        description="Hora de la tarde (domingo) para el recordatorio mensual de extractos ING no-PSD2",
+    )
     weather_latitude: Optional[float] = Field(
         default=None,
         ge=-90,
@@ -317,6 +468,54 @@ class Settings(BaseSettings):
         default=1480,
         description="Torneo de la Superliga Masculina española en OddsPapi",
     )
+    # Pase del sábado (ADR-032): instantáneas de cuotas y apuestas calculadas por el bot del usuario
+    sm1_prematch_dir: str = Field(
+        default="",
+        description=(
+            "Carpeta donde se guarda una instantánea JSON de las cuotas cada vez que una casa "
+            "publica la jornada; vacío = no se guardan"
+        ),
+    )
+    sm1_bot_dir: str = Field(
+        default="",
+        description=(
+            "Repositorio del bot de apuestas de la SM1 (con su .venv): tras guardar una "
+            "instantánea se ejecuta su `main.py --pase-sabado`; vacío = no se ejecuta"
+        ),
+    )
+
+    # Cierre de la jornada de la SM1 (ADR-038): el lunes, resultado de las apuestas del bot
+    sm1_close_enabled: bool = Field(
+        default=False,
+        description="Ejecuta el lunes `main.py --cierre-jornada` del bot de apuestas y envía el resumen",
+    )
+    sm1_close_hour: int = Field(
+        default=9,
+        ge=7,
+        le=22,
+        description="Hora del lunes a la que se ejecuta el cierre de la jornada de la SM1",
+    )
+
+    # Watchlist de Letterboxd en plataformas de streaming (TMDB, ADR-040)
+    tmdb_api_token: Optional[SecretStr] = Field(
+        default=None,
+        description="Token de lectura de la API de TMDB (v4, Bearer); sin él no se consulta",
+    )
+    streaming_region: str = Field(
+        default="ES",
+        description="País (ISO 3166-1, dos letras) de las plataformas de streaming",
+    )
+    streaming_platforms: str = Field(
+        default="",
+        description=(
+            "Plataformas que interesan, separadas por comas (netflix, prime, disney, hbo, appletv, "
+            "skyshowtime, mubi, movistar, filmin); vacío = todas"
+        ),
+    )
+    letterboxd_db_path: str = Field(
+        default="99_Attachments/Cine/letterboxd.sqlite",
+        description="SQLite de Letterboxd sincronizada por segundo-cerebro, relativa al vault",
+    )
 
     # Datos del reloj (app «Alfred Salud» → receptor HTTPS en la red local, ADR-019)
     health_receiver_port: int = Field(
@@ -365,6 +564,14 @@ class Settings(BaseSettings):
     whisper_initial_prompt: Optional[str] = Field(
         default=None,
         description="Prompt de vocabulario y contexto inicial para Whisper",
+    )
+    whisper_idle_unload_seconds: int = Field(
+        default=300,
+        ge=0,
+        description=(
+            "Segundos de inactividad tras una transcripción para descargar Whisper de RAM "
+            "(0 = desactivado)"
+        ),
     )
 
 

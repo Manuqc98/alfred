@@ -7,6 +7,7 @@
       ],
       "env": {
         "VAULT_PATH": "${VAULT_PATH}",
+        "DRIVE_OUTBOX_DIR": "${DRIVE_OUTBOX_DIR}",
         "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}",
         "OBSIDIAN_HOST": "${OBSIDIAN_HOST}",
         "OBSIDIAN_PORT": "${OBSIDIAN_PORT}",
@@ -28,7 +29,27 @@
       "args": [
         "markitdown-mcp"
       ],
-      "env": {}
+      "env": {},
+      "lazy": true,
+      "idle_timeout_seconds": 300,
+      "tools": [
+        {
+          "name": "convert_to_markdown",
+          "description": "Convert a resource described by an http:, https:, file: or data: URI to markdown",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "title": "Uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "uri"
+            ]
+          }
+        }
+      ]
     },
     "wiz-termo-pvpc": {
       "command": "${HOME}/reposPersonales/wiz-termo-pvpc/.venv/bin/wiz-termo-pvpc-mcp",
@@ -43,6 +64,12 @@
         "${HOME}/reposPersonales/tradeando-bot/scripts/mcp_server.py"
       ],
       "env": {}
+    },
+    "folio": {
+      "url": "http://127.0.0.1:8791/mcp",
+      "headers": {
+        "Authorization": "Bearer ${FOLIO_TOKEN}"
+      }
     }
   }
 }

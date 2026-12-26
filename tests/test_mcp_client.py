@@ -1,14 +1,19 @@
 """Tests para el gestor de clientes MCP."""
 
+import asyncio
 import json
+import logging
 import os
+import socket
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import uvicorn
+from mcp.server.mcpserver import MCPServer
 
 from alfred.config import Settings
-from alfred.mcp.client import MCPManager, _expand_env_vars
+from alfred.mcp.client import MCPManager, _expand_env_vars, read_token_file
 
 
 def test_expand_env_vars():
@@ -264,3 +269,434 @@ def test_mcp_env_map_exposes_wiz_termo_api_url_from_settings(monkeypatch):
     manager = MCPManager(settings=settings, config_path=Path("tests/fixtures/nonexistent.yaml"))
 
     assert manager._env_map()["WIZ_TERMO_API_URL"] == "http://127.0.0.1:8765"
+
+
+# ----------------------------------------------------------------------
+# Transporte Streamable HTTP (Folio, ADR-028)
+# ----------------------------------------------------------------------
+
+FAKE_TOKEN = "token-de-prueba"
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _http_config(tmp_path: Path, port: int) -> Path:
+    config = tmp_path / "mcp_servers.json"
+    config.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "folio": {
+                        "url": f"http://127.0.0.1:{port}/mcp",
+                        "headers": {"Authorization": "Bearer ${FOLIO_TOKEN}"},
+                    }
+                }
+            }
+        )
+    )
+    return config
+
+
+def _write_token(path: Path, text: str, mode: int = 0o600) -> Path:
+    path.write_text(text)
+    path.chmod(mode)
+    return path
+
+
+def _settings_with_token(token_path: Path) -> Settings:
+    return Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        folio_token_path=str(token_path),
+    )
+
+
+@pytest.fixture
+async def fake_folio_server():
+    """Servidor MCP Streamable HTTP real en un puerto libre que exige el token Bearer."""
+    server_mcp = MCPServer("folio-simulado")
+
+    @server_mcp.tool()
+    def ledger_consents() -> str:
+        return json.dumps({"consents": [{"provider": "ing", "status": "active"}]})
+
+    app = server_mcp.streamable_http_app(json_response=True, stateless_http=True)
+    seen_auth: list = []
+
+    async def guarded(scope, receive, send):
+        if scope["type"] == "http":
+            auth = dict(scope["headers"]).get(b"authorization")
+            seen_auth.append(auth)
+            if auth != f"Bearer {FAKE_TOKEN}".encode():
+                await send({"type": "http.response.start", "status": 401, "headers": []})
+                await send({"type": "http.response.body", "body": b""})
+                return
+        await app(scope, receive, send)
+
+    port = _free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(guarded, host="127.0.0.1", port=port, log_level="error", lifespan="on")
+    )
+    task = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.02)
+    try:
+        yield port, seen_auth
+    finally:
+        server.should_exit = True
+        await task
+
+
+def test_read_token_file_strips_and_tolerates_missing(tmp_path):
+    token = tmp_path / "token"
+    _write_token(token, f"  {FAKE_TOKEN}\n")
+    assert read_token_file(str(token)) == FAKE_TOKEN
+    assert read_token_file(str(tmp_path / "no-existe")) == ""
+    # Un directorio no es legible como fichero: tampoco lanza
+    assert read_token_file(str(tmp_path)) == ""
+
+
+@pytest.mark.asyncio
+async def test_http_server_connects_with_bearer_header_and_registers_tools(
+    tmp_path, fake_folio_server
+):
+    port, seen_auth = fake_folio_server
+    token = tmp_path / "token"
+    _write_token(token, FAKE_TOKEN + "\n")
+    manager = MCPManager(
+        settings=_settings_with_token(token),
+        config_path=_http_config(tmp_path, port),
+        init_timeout_seconds=5,
+    )
+    try:
+        await manager.start()
+        assert manager.has_tool("ledger_consents")
+        assert seen_auth and all(a == f"Bearer {FAKE_TOKEN}".encode() for a in seen_auth)
+        data = await manager.call_json("ledger_consents")
+        assert data["consents"][0]["provider"] == "ing"
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_http_server_rejecting_token_does_not_break_startup(tmp_path, fake_folio_server):
+    port, _ = fake_folio_server
+    token = tmp_path / "token"
+    _write_token(token, "token-incorrecto")
+    manager = MCPManager(
+        settings=_settings_with_token(token),
+        config_path=_http_config(tmp_path, port),
+        init_timeout_seconds=5,
+    )
+    await manager.start()
+    assert manager.get_tools() == []
+    await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_http_server_down_does_not_break_startup_or_later_reconnect(tmp_path, caplog):
+    token = tmp_path / "token"
+    _write_token(token, FAKE_TOKEN)
+    manager = MCPManager(
+        settings=_settings_with_token(token),
+        config_path=_http_config(tmp_path, _free_port()),
+        init_timeout_seconds=5,
+    )
+    with caplog.at_level(logging.ERROR, logger="alfred.mcp.client"):
+        await manager.start()
+        assert await manager.connect_server("folio") is False
+    assert manager.get_tools() == []
+    assert "ConnectError" in caplog.text
+    assert FAKE_TOKEN not in caplog.text
+    # La tarea sigue sana tras el fallo contenido del grupo de tareas de anyio
+    await asyncio.sleep(0)
+    await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_http_server_without_token_file_is_skipped_without_connecting(tmp_path, caplog):
+    manager = MCPManager(
+        settings=_settings_with_token(tmp_path / "no-existe"),
+        config_path=_http_config(tmp_path, _free_port()),
+    )
+    with caplog.at_level(logging.WARNING, logger="alfred.mcp.client"):
+        await manager.start()
+    assert manager.get_tools() == []
+    assert "falta FOLIO_TOKEN" in caplog.text
+    assert "Error al conectar" not in caplog.text
+    await manager.close()
+
+
+def test_read_token_file_rejects_multiline_spaces_and_control_chars(tmp_path, caplog):
+    token = tmp_path / "token"
+    with caplog.at_level(logging.WARNING, logger="alfred.mcp.client"):
+        for bad in ("tok1\ntok2\n", "tok 1", "tok\x00x", "tók"):
+            assert read_token_file(str(_write_token(token, bad))) == "", repr(bad)
+    assert "tok1" not in caplog.text and "tok2" not in caplog.text
+    assert str(tmp_path) not in caplog.text
+
+
+def test_read_token_file_rejects_oversized_file(tmp_path):
+    assert read_token_file(str(_write_token(tmp_path / "token", "a" * 5000))) == ""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permisos POSIX")
+def test_read_token_file_rejects_group_or_other_permissions(tmp_path, caplog):
+    token = _write_token(tmp_path / "token", FAKE_TOKEN, mode=0o644)
+    with caplog.at_level(logging.WARNING, logger="alfred.mcp.client"):
+        assert read_token_file(str(token)) == ""
+    assert "permisos inseguros" in caplog.text
+    assert FAKE_TOKEN not in caplog.text and str(token) not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_http_server_with_multiline_token_is_skipped_without_leaking(
+    tmp_path, fake_folio_server, caplog
+):
+    port, seen_auth = fake_folio_server
+    token = _write_token(tmp_path / "token", "tok1\ntok2\n")
+    manager = MCPManager(
+        settings=_settings_with_token(token),
+        config_path=_http_config(tmp_path, port),
+        init_timeout_seconds=5,
+    )
+    with caplog.at_level(logging.DEBUG, logger="alfred.mcp.client"):
+        await manager.start()
+    assert manager.get_tools() == []
+    assert seen_auth == []
+    assert "falta FOLIO_TOKEN" in caplog.text
+    assert "tok1" not in caplog.text and "tok2" not in caplog.text
+    await manager.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permisos POSIX")
+@pytest.mark.asyncio
+async def test_http_server_with_world_readable_token_is_skipped(tmp_path, fake_folio_server):
+    port, seen_auth = fake_folio_server
+    token = _write_token(tmp_path / "token", FAKE_TOKEN, mode=0o644)
+    manager = MCPManager(
+        settings=_settings_with_token(token),
+        config_path=_http_config(tmp_path, port),
+        init_timeout_seconds=5,
+    )
+    await manager.start()
+    assert manager.get_tools() == []
+    assert seen_auth == []
+    await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_http_client_ignores_proxy_environment(tmp_path, fake_folio_server, monkeypatch):
+    """`trust_env=False`: un proxy del entorno (aquí un puerto muerto) no intercepta el token."""
+    port, seen_auth = fake_folio_server
+    dead_proxy = f"http://127.0.0.1:{_free_port()}"
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"):
+        monkeypatch.setenv(var, dead_proxy)
+    for var in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    token = _write_token(tmp_path / "token", FAKE_TOKEN)
+    manager = MCPManager(
+        settings=_settings_with_token(token),
+        config_path=_http_config(tmp_path, port),
+        init_timeout_seconds=5,
+    )
+    try:
+        await manager.start()
+        assert manager.has_tool("ledger_consents")
+        assert seen_auth
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_http_authorization_over_plain_http_outside_loopback_is_rejected(
+    tmp_path, monkeypatch, caplog
+):
+    import alfred.mcp.client as client_module
+
+    opened = MagicMock(side_effect=AssertionError("no debe abrir el cliente HTTP"))
+    monkeypatch.setattr(client_module.httpx2, "AsyncClient", opened)
+    config = tmp_path / "mcp_servers.json"
+    config.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "folio": {
+                        "url": "http://example.invalid/mcp",
+                        "headers": {"authorization": "Bearer ${FOLIO_TOKEN}"},
+                    }
+                }
+            }
+        )
+    )
+    token = _write_token(tmp_path / "token", FAKE_TOKEN)
+    manager = MCPManager(settings=_settings_with_token(token), config_path=config)
+    with caplog.at_level(logging.WARNING, logger="alfred.mcp.client"):
+        await manager.start()
+    assert manager.get_tools() == []
+    opened.assert_not_called()
+    assert "fuera de loopback" in caplog.text
+    assert FAKE_TOKEN not in caplog.text
+    await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_http_connection_error_logs_only_exception_type(tmp_path, monkeypatch, caplog):
+    """Un error del transporte HTTP con la cabecera en su mensaje no la vuelca al log."""
+    import alfred.mcp.client as client_module
+
+    def leaky_client(*args, **kwargs):
+        raise ValueError(f"Illegal header value b'Bearer {FAKE_TOKEN}'")
+
+    monkeypatch.setattr(client_module.httpx2, "AsyncClient", leaky_client)
+    token = _write_token(tmp_path / "token", FAKE_TOKEN)
+    manager = MCPManager(
+        settings=_settings_with_token(token), config_path=_http_config(tmp_path, _free_port())
+    )
+    with caplog.at_level(logging.ERROR, logger="alfred.mcp.client"):
+        await manager.start()
+    assert "ValueError" in caplog.text
+    assert FAKE_TOKEN not in caplog.text
+    await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_stdio_entries_keep_their_command_args_and_env(tmp_path, monkeypatch):
+    """La rama stdio no cambia: el comando, los argumentos y el entorno se resuelven igual."""
+    config = tmp_path / "mcp_servers.json"
+    config.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "local": {
+                        "command": "${HOME}/bin/servidor",
+                        "args": ["--vault", "${VAULT_PATH}"],
+                        "env": {"OBSIDIAN_PORT": "${OBSIDIAN_PORT}"},
+                    }
+                }
+            }
+        )
+    )
+    settings = Settings(
+        telegram_bot_token="fake:token",
+        telegram_allowed_user_id=123,
+        vault_path=tmp_path,
+        obsidian_port=27124,
+    )
+    manager = MCPManager(settings=settings, config_path=config)
+    captured = {}
+
+    def fake_stdio_client(params):
+        captured["params"] = params
+        raise OSError("sin subproceso en el test")
+
+    monkeypatch.setattr("alfred.mcp.client.stdio_client", fake_stdio_client)
+    await manager.start()
+
+    params = captured["params"]
+    assert params.command == f"{Path.home()}/bin/servidor"
+    assert params.args == ["--vault", str(tmp_path)]
+    assert params.env["OBSIDIAN_PORT"] == "27124"
+    assert manager.get_tools() == []
+
+
+@pytest.mark.asyncio
+async def test_lazy_server_starts_on_demand_and_closes_after_idle(tmp_path, fake_folio_server):
+    """Un servidor lazy expone sus herramientas sin arrancar, conecta al usarlo y cierra al quedar inactivo."""
+    port, seen_auth = fake_folio_server
+    token = _write_token(tmp_path / "token", FAKE_TOKEN)
+    config = tmp_path / "mcp_servers.json"
+    config.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "folio": {
+                        "url": f"http://127.0.0.1:{port}/mcp",
+                        "headers": {"Authorization": "Bearer ${FOLIO_TOKEN}"},
+                        "lazy": True,
+                        "idle_timeout_seconds": 0.1,
+                        "tools": [
+                            {
+                                "name": "ledger_consents",
+                                "description": "Consulta consentimientos",
+                                "parameters": {"type": "object", "properties": {}},
+                            }
+                        ],
+                    }
+                }
+            }
+        )
+    )
+    manager = MCPManager(
+        settings=_settings_with_token(token),
+        config_path=config,
+        init_timeout_seconds=5,
+    )
+    try:
+        await manager.start()
+        # No se ha abierto conexión todavía, pero la herramienta ya es visible para el modelo
+        assert manager.has_tool("ledger_consents")
+        assert "folio" not in manager._sessions
+        assert seen_auth == []
+
+        # Primera llamada: conecta bajo demanda y devuelve datos reales
+        data = await manager.call_json("ledger_consents")
+        assert data["consents"][0]["provider"] == "ing"
+        assert "folio" in manager._sessions
+        calls_after_first = len(seen_auth)
+        assert calls_after_first > 0
+
+        # Tras superar idle_timeout_seconds, la sesión se cierra pero la herramienta sigue registrada
+        for _ in range(30):
+            if "folio" not in manager._sessions:
+                break
+            await asyncio.sleep(0.05)
+        assert "folio" not in manager._sessions
+        assert manager.has_tool("ledger_consents")
+
+        # Segunda llamada tras cierre por inactividad: reconecta sin intervención
+        data2 = await manager.call_json("ledger_consents")
+        assert data2["consents"][0]["provider"] == "ing"
+        assert "folio" in manager._sessions
+        assert len(seen_auth) > calls_after_first
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_eager_servers_connect_in_parallel(tmp_path, monkeypatch):
+    """Los servidores activos arrancan en paralelo en lugar de bloquearse secuencialmente."""
+    config = tmp_path / "mcp_servers.json"
+    config.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "srv_a": {"command": "echo", "args": ["a"]},
+                    "srv_b": {"command": "echo", "args": ["b"]},
+                    "srv_c": {"command": "echo", "args": ["c"]},
+                }
+            }
+        )
+    )
+    settings = Settings(telegram_bot_token="fake:token", telegram_allowed_user_id=123)
+    manager = MCPManager(settings=settings, config_path=config)
+
+    in_flight = 0
+    max_in_flight = 0
+
+    async def fake_connect(s_name, _s_conf):
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        await asyncio.sleep(0.05)
+        in_flight -= 1
+        return True
+
+    monkeypatch.setattr(manager, "_connect", fake_connect)
+    await manager.start()
+
+    assert max_in_flight == 3

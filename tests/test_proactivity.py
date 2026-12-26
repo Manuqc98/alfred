@@ -1604,3 +1604,93 @@ async def test_failed_delivery_retries_and_is_not_recorded_in_history(mock_app, 
     assert await engine._run_job(job.id, attempt=1) == "Resumen del día"
     orchestrator.record_proactive_message.assert_awaited_once()
     engine.stop()
+
+
+# --- Puente Gmail → #archivar desde el heartbeat (ADR-041) ---
+
+GMAIL_HEX_ID = "18c0ffee00aa11bb"
+
+
+def _attachment_mcp(listing=None, error=None):
+    mcp = MagicMock()
+    mcp.has_tool = MagicMock(side_effect=lambda name: name == "gmail_list_attachments")
+    mcp.call_json = AsyncMock(side_effect=error, return_value=listing)
+    return mcp
+
+
+def _heartbeat_with_attachment(mock_app):
+    msg = {
+        "id": GMAIL_HEX_ID,
+        "thread_id": "t1",
+        "from": "Compañía de ejemplo <facturas@empresa.example>",
+        "subject": "Tu factura",
+        "date": "2026-12-20",
+        "snippet": "Adjuntamos la factura",
+    }
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.collect_tool_results = AsyncMock(return_value=[_gmail_unread_result(msg)])
+    orchestrator.run_background_task = AsyncMock(
+        return_value=json.dumps({"notificar": [{"id": GMAIL_HEX_ID, "motivo": "Factura nueva"}]})
+    )
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_offers_archive_buttons_for_attachments(mock_app, settings):
+    _heartbeat_with_attachment(mock_app)
+    mcp = _attachment_mcp(
+        {
+            "attachments": [
+                {"part_id": "1", "filename": "factura.pdf", "size": 2048},
+                {"part_id": "2", "filename": "logo.gif", "size": 100},
+                {"part_id": "3", "filename": "enorme.pdf", "size": 30 * 1024 * 1024},
+            ]
+        }
+    )
+    mock_app.bot_data["mcp_manager"] = mcp
+    engine = ProactivityEngine(mock_app, settings)
+
+    sent = await engine.run_watcher(HEARTBEAT_WATCHER)
+    assert len(sent) == 1
+    mcp.call_json.assert_awaited_once_with("gmail_list_attachments", {"message_id": GMAIL_HEX_ID})
+    markup = mock_app.bot.send_message.call_args.kwargs["reply_markup"]
+    buttons = [button for row in markup.inline_keyboard for button in row]
+    assert [b.callback_data for b in buttons] == [f"gmatt:{GMAIL_HEX_ID}:1"]
+    assert "factura.pdf" in buttons[0].text
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_alert_goes_out_without_buttons_if_listing_fails(mock_app, settings):
+    _heartbeat_with_attachment(mock_app)
+    mock_app.bot_data["mcp_manager"] = _attachment_mcp(error=RuntimeError("sin Gmail"))
+    engine = ProactivityEngine(mock_app, settings)
+
+    sent = await engine.run_watcher(HEARTBEAT_WATCHER)
+    assert len(sent) == 1
+    assert mock_app.bot.send_message.call_args.kwargs.get("reply_markup") is None
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_does_not_list_attachments_when_nothing_is_notified(mock_app, settings):
+    _heartbeat_with_attachment(mock_app)
+    orchestrator = mock_app.bot_data["orchestrator"]
+    orchestrator.run_background_task = AsyncMock(return_value=json.dumps({"notificar": []}))
+    mcp = _attachment_mcp({"attachments": []})
+    mock_app.bot_data["mcp_manager"] = mcp
+    engine = ProactivityEngine(mock_app, settings)
+
+    assert await engine.run_watcher(HEARTBEAT_WATCHER) == []
+    mcp.call_json.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_proactive_markdown_puts_buttons_on_the_last_chunk(mock_app, settings):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+    engine = ProactivityEngine(mock_app, settings)
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("Uno", callback_data="x")]])
+    text = ("línea larga de prueba " * 20 + "\n") * 40
+    assert await engine._send_proactive_message(123, text, reply_markup=markup)
+    calls = mock_app.bot.send_message.call_args_list
+    assert len(calls) > 1
+    assert all(c.kwargs["reply_markup"] is None for c in calls[:-1])
+    assert calls[-1].kwargs["reply_markup"] is markup

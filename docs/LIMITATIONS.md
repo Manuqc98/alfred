@@ -42,22 +42,29 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - **Longitud máxima por mensaje**: Telegram impone un límite estricto de 4096 caracteres por mensaje. Alfred divide los mensajes extensos en bloques de 3500 caracteres respetando párrafos, pero respuestas extremadamente masivas pueden generar varios mensajes consecutivos.
 - **Long Polling**: Alfred utiliza Long Polling en lugar de Webhooks. Esto simplifica el despliegue al no requerir IP pública, puertos abiertos ni certificados SSL, pero introduce una latencia intrínseca de entre 200ms y 500ms en la recepción de mensajes.
 
-### D. Finanzas: datos solo tan recientes como la última importación
-- Las herramientas `finance_get_summary` y `finance_list_positions` **leen `finance.sqlite`**: no sincronizan nada. Sin una sincronización previa, devuelven lo último importado.
-- **Plataformas sin API oficial.**
-  - `broker_live_sync` usa una librería no oficial de cliente web en `segundo-cerebro`.
-  - Su sesión web caduca, y volver a entrar exige confirmar en el móvil o un código 2FA (`broker_live_login`, en `deny` para Alfred).
-  - Puede romperse con cualquier cambio del proveedor.
-  - La vía fiable es manual: el CSV de transacciones o los PDF de extractos que importa `finance_sync`.
-- **Interactive Brokers** (`broker_sync`, Flex Web Service oficial) y **los bancos** (`openbanking_sync`, PSD2) sí se pueden sincronizar sin intervención. En PSD2 hay que renovar el consentimiento en el banco cada 90–180 días.
-- Por todo esto se retiró el resumen financiero semanal automático. Para consultar las finanzas, primero hay que sincronizar.
-- **IBKR se sincroniza cada viernes a las 15:00** (`ibkr_weekly`), antes de que abra Wall Street, así que el informe refleja el cierre del día hábil anterior.
-  - La rentabilidad por activo va en la divisa de cada valor: no incluye el efecto del tipo de cambio en las acciones en USD.
-  - El token de Flex caduca (lo fijas al crearlo, hasta un año). Cuando caduque, el informe avisará del error.
-- **Patrimonio completo, una vez al trimestre:** el primer domingo de enero, abril, julio y octubre a las 17:00 tienes un evento en Google Calendar. Ese día:
-  1. Descargas los PDF de tus entidades financieras.
-  2. Se los reenvías a Alfred con `#extracto`.
-  3. Pulsas «📊 Actualizar patrimonio».
+### D. Finanzas: solo Folio, datos tan recientes como su última importación
+- **Alfred no sincroniza ni importa nada financiero** (ADR-029/030): las herramientas financieras legadas se eliminaron de `segundo-cerebro` y de `config/permissions.yaml`. Folio extrae y sincroniza; Alfred solo lee sus vistas (`ledger_*`). Si Folio no responde, no hay otra fuente.
+- **Informe de los viernes (`ibkr_weekly`)**: muestra el valor de mercado y el peso de cada posición al último precio que conoce Folio, y por proveedor (IBKR, Trade Republic) posiciones, efectivo o margen, neto y variación semanal.
+  - Folio no guarda el coste de compra: **ya no hay rentabilidad latente** (P&L) por activo ni «las que más ganan / pierden».
+  - `ledger_positions` no indica el proveedor de cada posición: la lista es de toda la cartera.
+- **Cuentas de ING fuera de PSD2** (Cuenta Naranja, Plan de Pensiones, Préstamo Personal): solo entran en Folio a mano. El vigilante `ing_manual_extracts` lo recuerda el primer domingo de cada mes a las 18:00; hasta que las cargues, su saldo en Folio es el del último extracto.
+- El botón «📊 Actualizar patrimonio» ya no importa los extractos guardados con `#extracto`: solo lee de Folio. Importarlos sigue siendo un paso en Folio.
+
+- **Google Drive (ADR-034):**
+  - `drive_search` no lee el contenido de los ficheros ni busca dentro de ellos, solo por nombre.
+  - `drive_upload` solo escribe en la carpeta «Alfred», no en cualquier carpeta de tu Drive. Puedes moverla o renombrarla: Alfred la reconoce por una marca propia.
+  - Máximo 20 MB por fichero. Los adjuntos con `#extracto` o `#resumen` se suben desde su ruta del vault.
+  - Si la ruta de un fichero del vault contiene un DNI o un IBAN, el modelo la ve enmascarada y la subida falla con «no existe»: envía el fichero por Telegram.
+  - Una subida que pase de 5 minutos se da por no confirmada, aunque puede acabar completándose.
+- **Folio (`ledger_*`, ADR-028):**
+  - Cubre IBKR, ING (5 cuentas), Kutxabank, N26 y Trade Republic: es la única fuente del patrimonio consolidado (ADR-029).
+  - Sus datos son tan recientes como la última sincronización de Folio (`ledger_import_status` lo dice). Folio reintenta solo a los proveedores que fallan (por defecto a los 15, 60 y 180 minutos); si uno lleva 2 días o más sin sincronizar, el vigilante `folio_consents` avisa, pero no sabe la causa: `ledger_consents` no la trae.
+  - Alfred no renueva consentimientos: solo indica cómo. La URL del banco se pide a Folio y hay que abrirla en el portátil, porque la redirección vuelve a `localhost`.
+  - Si Folio no estaba en marcha cuando arrancó Alfred, cada turno intenta conectarlo (`ensure_http_servers`) y `/status` ofrece «🔌 Reconectar Folio» (ADR-042). Las reconexiones automáticas de un mismo servidor esperan 5 minutos entre sí.
+  - Al reconectar, la sesión vieja se cierra desde otra tarea: anyio puede dejar un error de cierre, que se ignora (solo queda su tipo en el log).
+  - Si falta `~/.config/folio/token`, Folio se omite al arrancar (aviso en el log).
+  - El vigilante de consentimientos no borra eventos: si renuevas antes de tiempo, el evento se mueve a la nueva fecha; si caduca y Folio lo marca `expired`, solo avisa por Telegram y el evento antiguo queda en el calendario. Un evento movido o duplicado a mano no se detecta salvo por su marcador.
+  - Una conexión HTTP abierta en caliente desde el vigilante se cierra al apagar Alfred desde otra tarea; anyio puede dejar un aviso en el log (`debug`) al cerrar, sin efecto en los datos.
 
 ### E. Vencimientos, vigilante del PC y «Casa y día»
 - El vigilante del PC y los vencimientos solo funcionan con Alfred y el portátil en marcha: no pueden avisar de su propia caída ni de lo que pase con el portátil apagado. Al volver, los vencimientos avisan solo del umbral más cercano que se haya cruzado.
@@ -66,6 +73,8 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - Cambiar el título o la fecha de un vencimiento lo convierte en otro: sus avisos empiezan de cero.
 - El tiempo no aparece en el briefing hasta definir `WEATHER_LATITUDE` y `WEATHER_LONGITUDE`.
 - El aviso de sesión de Tradeando del briefing no conoce los festivos de EE. UU.
+- `timers` del vigilante del PC: un timer que nunca se ha disparado no se puede evaluar. La presión de memoria solo existe con PSI en el kernel (`/proc/pressure/memory`); sin ella, esa comprobación se omite.
+- «🔁 Reiniciar un servicio» solo cubre servicios `--user` listados; una unidad cuyo `callback_data` supere los 64 bytes de Telegram no aparece en el menú.
 - Duchas del termo tras un entreno (ADR-020): solo cuentan los eventos con hora que lleven una de las palabras de `TERMO_SKIP_SHOWER_KEYWORDS` en el título. Un entreno añadido después de las 11:45 no quita la ducha ese día, y uno cancelado después de las 07:45 no la devuelve: hay que pedírselo a Alfred.
 
 ### F. Datos del reloj (app «Alfred Salud», ADR-019)
@@ -91,6 +100,8 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 - Solo revisa con Alfred y el portátil en marcha y fuera del horario de silencio.
 - La ventana depende del calendario de la RFEVB, que se relee cada 3 horas: un cambio de horario tarda hasta 3 horas en notarse. Los partidos que se juegan fuera de la fecha de su jornada no cuentan para la ventana.
 - El grupo de la SM1 en la RFEVB cambia cada temporada (`SM1_RFEVB_GROUP_ID`).
+- Pase del sábado (ADR-032): cada casa se fotografía una sola vez por jornada, cuando se detecta que publica algún partido. Si publica el resto más tarde, la instantánea no los incluye y el bot no los ve hasta que publique la otra casa. Los movimientos de cuota posteriores tampoco quedan registrados.
+- Si el bot cambia su salida sin respetar el contrato v1, Alfred solo avisa de que no es válida.
 
 ### H. Planificador de gimnasio (ADR-022)
 - La cuenta gratuita de Hevy admite 4 rutinas (`HEVY_MAX_ROUTINES`). Si las rutinas fuera de la semana que se planifica ya las ocupan, el planificador avisa y no crea nada. Pidiendo la semana siguiente a mitad de semana, las rutinas de la actual siguen ocupando sitio hasta el viernes.
@@ -110,3 +121,30 @@ Este documento recopila las restricciones conocidas, dependencias del entorno y 
 ### B. Consumo en Hibernación
 - Al ejecutar `/sleep`, el proceso libera el modelo Whisper de memoria, reduciendo el consumo de RAM en varios cientos de megabytes y manteniendo el uso de CPU en ~0.0%.
 - El proceso principal de Python sigue vivo en segundo plano escuchando el canal de Long Polling de Telegram para permitir el despertar inmediato con cualquier mensaje. Si se desea un apagado con consumo cero absoluto de RAM, debe usarse `/shutdown`.
+
+- **Archivar en Drive (`#archivar`, ADR-035):**
+  - El nombre y la carpeta los propone Alfred y no se pueden editar en la propuesta: si no convencen, se cancela y se sube a mano.
+  - Los datos salen de un LLM: el emisor, la fecha o el importe pueden estar mal. Por eso se muestran antes de subir.
+  - Un PDF escaneado o una imagen de más de 8 MB no se lee: se propone el nombre original en «Otros». Lo mismo si falla la conversión a texto.
+  - Tras subirlo, Alfred no recuerda el nombre del fichero en la conversación: solo la carpeta.
+  - La propuesta se pierde si Alfred se reinicia o pasan 10 minutos; el adjunto sigue 24 horas en la bandeja de Drive.
+  - Solo se detecta un vencimiento por documento, y no se marca como anual.
+- **GitHub (ADR-036):**
+  - Solo mira las 40 ejecuciones más recientes y los 30 pull requests abiertos más recientes de cada repo, y hasta 30 repos.
+  - Un fallo que se arregla entre dos revisiones no se avisa.
+  - No avisa de comentarios, revisiones ni cambios en un pull request ya visto.
+  - No avisa del CI de los pull requests que vienen de un fork.
+  - Un dominio de latido con caracteres no ASCII o con un dominio de primer nivel internacional no se acepta.
+  - Los avisos de la noche llegan al terminar el horario de silencio.
+- **Latido externo (ADR-036):**
+  - Depende de un servicio de terceros y de que el usuario configure allí cómo quiere que le avise.
+  - No distingue entre Alfred caído, portátil apagado y falta de red.
+  - Si el portátil se apaga cada noche, la comprobación necesita un horario o un margen que lo tenga en cuenta.
+- **Extractos hacia Folio:** el tipo de cuenta de un PDF de ING lo detecta Folio. Si no lo reconoce, lo rechaza y hay que convertirlo a mano con su herramienta.
+
+### I. Integraciones de 2026-12-26 (ADR-037 a ADR-042)
+- **stocks200WMA:** solo el esquema v2 del bot. Si el bot cambia su base, Alfred deja de leerla («esquema no compatible») hasta adaptar el código. Los datos son tan recientes como el último ciclo del bot.
+- **Cierre de la SM1:** depende del modo `--cierre-jornada` del bot y de su contrato v1; viene apagado hasta probarlo. Si el bot no conoce resultados o cuotas de cierre, lo indica en sus avisos.
+- **Watchlist en streaming:** TMDB identifica por título y año exactos (±1 año); los títulos traducidos de forma distinta salen «sin identificar» durante 30 días. Las plataformas se casan por nombre con una tabla cerrada: una plataforma nueva o renombrada no aparece hasta añadirla. Con muchas películas sin caché, la primera consulta deja algunas «sin comprobar todavía» (25 s de plazo).
+- **Adjuntos de Gmail:** solo en el camino de la checklist de correo del heartbeat, hasta 3 botones. El adjunto queda dos veces en `DRIVE_OUTBOX_DIR` (la copia de Gmail y la de la propuesta) hasta la purga de 24 h.
+- **Pull requests parados:** se mide por `updated_at`, que cambia con cualquier comentario o etiqueta.

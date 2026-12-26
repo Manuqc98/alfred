@@ -5,6 +5,7 @@ revisa el motor proactivo.
 """
 
 import logging
+import re
 from pathlib import Path
 from typing import Dict
 
@@ -45,6 +46,16 @@ _TEMPLATES: Dict[str, str] = {
         "Las líneas marcadas con [x] se ignoran. -->\n\n"
     ),
 }
+
+
+# Vencimiento añadido por código: fecha ISO y un título de letras, números, espacios, . y -
+_DUE_LINE = re.compile(r"- \d{4}-\d{2}-\d{2} \| [\w][\w .\-]{0,99}(?: \| anual)?")
+
+
+def _due_identity(line: str) -> str:
+    """«fecha | título» de una línea de vencimiento, sin opciones ni espacios sobrantes."""
+    fields = [field.strip() for field in line.strip().split("|")]
+    return " | ".join(fields[:2]).lower()
 
 
 class LongTermMemory:
@@ -88,6 +99,27 @@ class LongTermMemory:
 
     def read_due_dates(self) -> str:
         return self._read_file(self.base_dir / DUE_DATES_FILE)
+
+    def add_due_date(self, line: str) -> bool:
+        """Añade una línea de vencimiento a VENCIMIENTOS.md (ADR-035). False si ya estaba.
+
+        Solo añade al final y solo una línea con la forma `- AAAA-MM-DD | título` y un título en
+        texto plano: quien llama la compone en código tras la confirmación del usuario.
+        """
+        if not _DUE_LINE.fullmatch(line):
+            raise ValueError("Línea de vencimiento no válida.")
+        path = self.base_dir / DUE_DATES_FILE
+        if path.is_symlink() or not self.base_dir.is_dir():
+            raise ValueError("El fichero de vencimientos no está disponible.")
+        current = self._read_file(path)
+        # Mismo vencimiento = misma fecha y título, aunque cambien las opciones (`| anual`…)
+        wanted = _due_identity(line)
+        if any(_due_identity(existing) == wanted for existing in current.splitlines()):
+            return False
+        prefix = "" if not current or current.endswith("\n") else "\n"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{prefix}{line}\n")
+        return True
 
     def _write_checked(self, key: str, content: str) -> str:
         if len(content) > self.max_chars:

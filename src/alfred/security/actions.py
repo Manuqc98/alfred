@@ -78,6 +78,17 @@ def _unwrap_json(raw_output: str) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
+def _card_text(value: Any, limit: int = 160) -> str:
+    """Argumento del modelo apto para la línea «Efecto»: sin comillas que la cierren, saltos ni
+    caracteres invisibles o de dirección, y recortado por el centro."""
+    text = "".join(c for c in " ".join(str(value or "").split()) if c.isprintable())
+    text = text.replace("«", "'").replace("»", "'")
+    if len(text) <= limit:
+        return text
+    half = (limit - 1) // 2
+    return f"{text[:half]}…{text[-half:]}"
+
+
 def _format_iso(value: Any, tz: ZoneInfo) -> Optional[str]:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -141,6 +152,21 @@ def describe_supervised_action(call: ToolCall, tz: ZoneInfo) -> Optional[str]:
             return f"🚿 Recupera la ducha de las {hora} del {day}: el termo volverá a calentar."
         return None
 
+    if name == "drive_upload":
+        source = _card_text(args.get("source") or "?")
+        if source.startswith("adjunto:"):
+            origin = f"el adjunto «{source.partition('/')[2] or '?'}»"
+        else:
+            origin = f"el fichero del vault «{source}»"
+        folder = _card_text(args.get("folder"))
+        target = f"Alfred/{folder}" if folder else "Alfred"
+        copy = (
+            " Si ya hay uno con ese nombre, creará otra copia."
+            if args.get("allow_duplicate")
+            else ""
+        )
+        return f"☁️ Sube {origin} a la carpeta «{target}» de tu Google Drive.{copy}"
+
     if name in ("memory_add", "memory_replace"):
         file_key = str(args.get("file") or "memory")
         filename = MEMORY_FILES.get(file_key, f"{file_key}.md")
@@ -194,6 +220,16 @@ def format_approved_result(
     data = _unwrap_json(raw_output)
     if not data or "error" in data:
         return None
+
+    if call.name == "drive_upload":
+        uploaded = data.get("file")
+        if data.get("status") != "uploaded" or not isinstance(uploaded, dict):
+            return None  # «already_exists»: el modelo pregunta si quiere otra copia
+        link = str(uploaded.get("link") or "")
+        reply = (
+            f"✅ Subido a Drive: **{uploaded.get('name')}**, en la carpeta «{data.get('folder')}»."
+        )
+        return f"{reply}\n{link}" if link.startswith("https://") else reply
 
     if call.name == "termo_modo":
         modo = str(data.get("modo") or "").strip().lower()

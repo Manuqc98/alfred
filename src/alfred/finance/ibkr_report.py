@@ -1,120 +1,38 @@
-"""Informe de rentabilidad de Interactive Brokers a partir del extracto Flex (CSV).
+"""Informe semanal de la cartera de inversión a partir de Folio (solo lectura, sin LLM).
 
-`broker_sync` (segundo-cerebro) descarga el extracto Flex oficial en la carpeta de extractos
-del vault. La base de datos de finanzas no guarda el coste de compra, pero la sección de
-posiciones abiertas del extracto sí (`CostBasisMoney`, `FifoPnlUnrealized`), así que la
-rentabilidad se calcula aquí, sin LLM: las cifras salen exactas.
+Folio (ADR-028/029) es la única fuente financiera: `ledger_positions` da las posiciones valoradas
+al último precio conocido y `ledger_net_worth` el desglose diario por proveedor (posiciones,
+efectivo o margen y neto). Folio no guarda el coste de compra, así que el informe muestra valor,
+peso y variación semanal, no la rentabilidad latente.
 """
 
-import csv
-from dataclasses import dataclass, field
-from datetime import date, datetime
+import math
+from datetime import date, timedelta
 from html import escape
-from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from alfred.gateway.formatting import spanish_number
 
-FLEX_STATEMENT_FILE = "IBKR_FlexStatement_Live.csv"
-TOP_POSITIONS = 3
+FOLIO_PROVIDER_LABELS: Dict[str, str] = {
+    "ing": "ING",
+    "kutxabank": "Kutxabank",
+    "trade_republic": "Trade Republic",
+    "ibkr": "IBKR",
+    "n26": "N26",
+    "cash": "Efectivo",
+}
+# Proveedores con cartera de valores: su línea sale en el informe aunque esté a cero
+INVESTMENT_PROVIDERS = ("ibkr", "trade_republic")
+WEEK_DAYS = 7
 
 
-@dataclass
-class IbkrPosition:
-    symbol: str
-    description: str
-    currency: str
-    value_base: float
-    cost_base: float
-    pnl_base: float
-    return_pct: Optional[float]  # En la divisa del activo: no incluye el efecto del tipo de cambio
-
-
-@dataclass
-class IbkrReport:
-    report_date: Optional[date]
-    base_currency: str
-    positions: List[IbkrPosition] = field(default_factory=list)
-
-    @property
-    def total_value(self) -> float:
-        return sum(p.value_base for p in self.positions)
-
-    @property
-    def total_cost(self) -> float:
-        return sum(p.cost_base for p in self.positions)
-
-    @property
-    def total_pnl(self) -> float:
-        return sum(p.pnl_base for p in self.positions)
-
-
-def _float(value: str) -> float:
-    try:
-        return float(value) if value not in ("", None) else 0.0
-    except ValueError:
-        return 0.0
-
-
-def _sections(path: Path) -> List[List[Dict[str, str]]]:
-    """El CSV de Flex encadena secciones, cada una con su propia fila de cabecera."""
-    sections: List[List[Dict[str, str]]] = []
-    header: Optional[List[str]] = None
-    with path.open(encoding="utf-8-sig", newline="") as handle:
-        for row in csv.reader(handle):
-            if not row:
-                continue
-            if row[0] == "ClientAccountID":
-                header = row
-                sections.append([])
-            elif header:
-                sections[-1].append(dict(zip(header, row)))
-    return sections
-
-
-def parse_flex_positions(path: Path) -> IbkrReport:
-    """Lee las posiciones abiertas (nivel resumen) del extracto Flex en CSV."""
-    rows = next(
-        (s for s in _sections(path) if s and {"CostBasisMoney", "FifoPnlUnrealized"} <= set(s[0])),
-        None,
-    )
-    if rows is None:
-        raise ValueError(
-            "El extracto Flex no trae la sección de posiciones abiertas con coste y P&L "
-            "(CostBasisMoney, FifoPnlUnrealized)."
-        )
-
-    positions: List[IbkrPosition] = []
-    base_currency = "EUR"
-    report_date: Optional[date] = None
-    for row in rows:
-        if row.get("LevelOfDetail", "SUMMARY").upper() != "SUMMARY" or not _float(
-            row.get("Quantity", "")
-        ):
-            continue
-        fx = _float(row.get("FXRateToBase", "")) or 1.0
-        if fx == 1.0:
-            base_currency = row.get("CurrencyPrimary") or base_currency
-        cost = _float(row.get("CostBasisMoney", ""))
-        pnl = _float(row.get("FifoPnlUnrealized", ""))
-        positions.append(
-            IbkrPosition(
-                symbol=row.get("Symbol", "?"),
-                description=row.get("Description", ""),
-                currency=row.get("CurrencyPrimary", ""),
-                value_base=_float(row.get("PositionValue", "")) * fx,
-                cost_base=cost * fx,
-                pnl_base=pnl * fx,
-                return_pct=pnl / cost * 100 if cost else None,
-            )
-        )
-        if row.get("ReportDate"):
-            report_date = datetime.strptime(row["ReportDate"], "%Y%m%d").date()
-    return IbkrReport(report_date=report_date, base_currency=base_currency, positions=positions)
+def folio_provider_label(provider: str) -> str:
+    """Nombre legible del proveedor de Folio (`trade_republic` → «Trade Republic»)."""
+    return FOLIO_PROVIDER_LABELS.get(provider, provider.replace("_", " ").title())
 
 
 def format_money(value: float, currency: str, signed: bool = False) -> str:
-    symbol = "€" if currency == "EUR" else currency
+    symbol = "€" if currency == "EUR" else escape(currency)
     sign = "+" if signed and value > 0 else ("−" if value < 0 else "")
     return f"{sign}{spanish_number(abs(value), 2)} {symbol}"
 
@@ -126,52 +44,149 @@ def format_pct(value: Optional[float]) -> str:
     return f"{sign}{spanish_number(abs(value), 1)} %"
 
 
-def format_ibkr_report(report: IbkrReport, sync_error: Optional[str] = None) -> str:
-    """Informe HTML para Telegram: totales, más ganan, más pierden y rentabilidad por activo."""
-    cur = report.base_currency
-    when = f"{report.report_date:%d/%m/%Y}" if report.report_date else "fecha desconocida"
-    lines = ["📈 <b>Interactive Brokers · informe semanal</b>"]
-    if sync_error:
-        lines.append(
-            f"⚠️ No se pudo sincronizar con IBKR ({escape(sync_error[:200])}). "
-            f"Datos del último extracto, del {when}."
+def as_float(value: Any) -> float:
+    """Número finito de un campo JSON de Folio; 0.0 si falta, no es numérico o es NaN/infinito."""
+    try:
+        number = float(value) if value is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
+def parse_day(raw: Any) -> Optional[date]:
+    """`YYYY-MM-DD` → `date`; None si falta o no es una fecha válida."""
+    try:
+        return date.fromisoformat(str(raw))
+    except ValueError:
+        return None
+
+
+def format_day(raw: Any) -> str:
+    """`YYYY-MM-DD` → `DD/MM/YYYY`; «fecha desconocida» si no es una fecha."""
+    try:
+        return f"{date.fromisoformat(str(raw)):%d/%m/%Y}"
+    except ValueError:
+        return "fecha desconocida"
+
+
+def net_worth_days(report: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    """Días de `ledger_net_worth` con fecha válida, del más reciente al más antiguo."""
+    days = [d for d in report.get("days") or [] if isinstance(d, Mapping)]
+    valid = []
+    for day in days:
+        try:
+            date.fromisoformat(str(day.get("date")))
+        except ValueError:
+            continue
+        valid.append(day)
+    return sorted(valid, key=lambda d: str(d.get("date")), reverse=True)
+
+
+def provider_rows(day: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
+    """`byProvider` de un día indexado por proveedor."""
+    return {
+        str(row.get("provider")): row
+        for row in day.get("byProvider") or []
+        if isinstance(row, Mapping) and row.get("provider")
+    }
+
+
+def _week_before(days: Sequence[Mapping[str, Any]]) -> Optional[Mapping[str, Any]]:
+    """El día más reciente con al menos una semana de antigüedad respecto al último."""
+    latest = date.fromisoformat(str(days[0]["date"]))
+    try:
+        limit = latest - timedelta(days=WEEK_DAYS)
+    except OverflowError:  # Fecha anterior a 0001-01-08: no puede haber semana previa
+        return None
+    return next((d for d in days if date.fromisoformat(str(d["date"])) <= limit), None)
+
+
+def _provider_lines(net_worth: Mapping[str, Any], currency: str) -> List[str]:
+    days = net_worth_days(net_worth)
+    if not days:
+        return []
+    latest = provider_rows(days[0])
+    previous_day = _week_before(days)
+    previous = provider_rows(previous_day) if previous_day else {}
+    lines = [f"\n🏦 <b>Por proveedor</b> (al {format_day(days[0].get('date'))})"]
+    for provider in INVESTMENT_PROVIDERS:
+        row = latest.get(provider, {})
+        cash = as_float(row.get("cashEur"))
+        cash_label = "margen" if cash < 0 else "efectivo"
+        line = (
+            f"• {escape(folio_provider_label(provider))}: posiciones "
+            f"{format_money(as_float(row.get('positionsEur')), currency)} · {cash_label} "
+            f"{format_money(cash, currency)} · neto "
+            f"<b>{format_money(as_float(row.get('netWorthEur')), currency)}</b>"
         )
-    lines.append(
-        f"<i>Posiciones al cierre del {when}. Rentabilidad en la divisa de cada activo.</i>"
-    )
-    if not report.positions:
+        if provider in previous:
+            delta = as_float(row.get("netWorthEur")) - as_float(
+                previous[provider].get("netWorthEur")
+            )
+            line += f" ({format_money(delta, currency, signed=True)} en la semana)"
+        lines.append(line)
+    return lines
+
+
+def _portfolio_day(
+    positions: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    net_worth: Optional[Mapping[str, Any]],
+) -> Optional[date]:
+    """Fecha real de la cartera: `asOf` de Folio, si no el `priceDate` más reciente de las
+    posiciones abiertas y, si tampoco, el último día de `ledger_net_worth`."""
+    as_of = parse_day(positions.get("asOf"))
+    if as_of:
+        return as_of
+    price_days = [d for d in (parse_day(p.get("priceDate")) for p in rows) if d]
+    if price_days:
+        return max(price_days)
+    days = net_worth_days(net_worth) if net_worth else []
+    return parse_day(days[0].get("date")) if days else None
+
+
+def format_ibkr_report(
+    positions: Mapping[str, Any], net_worth: Optional[Mapping[str, Any]] = None
+) -> str:
+    """Informe HTML para Telegram con la cartera de Folio: valor, peso por activo y proveedores."""
+    currency = str(positions.get("baseCurrency") or "EUR")
+    rows = [
+        p
+        for p in positions.get("positions") or []
+        if isinstance(p, Mapping) and as_float(p.get("quantity"))
+    ]
+    day = _portfolio_day(positions, rows, net_worth)
+    when = f" al {day:%d/%m/%Y}" if day else ""
+    lines = [
+        "📈 <b>Cartera de inversión · informe semanal</b>",
+        f"<i>Datos de Folio (solo lectura){when}, valorados al último precio conocido.</i>",
+    ]
+    if not rows:
         lines.append("\nNo hay posiciones abiertas.")
-        return "\n".join(lines)
-
-    total_pct = report.total_pnl / report.total_cost * 100 if report.total_cost else None
-    lines.append(
-        f"\n💼 Valor: <b>{format_money(report.total_value, cur)}</b> · Coste: {format_money(report.total_cost, cur)}"
-        f"\nLatente: <b>{format_money(report.total_pnl, cur, signed=True)} ({format_pct(total_pct)})</b>"
-    )
-
-    ranked = sorted(
-        (p for p in report.positions if p.return_pct is not None),
-        key=lambda p: p.return_pct or 0.0,
-        reverse=True,
-    )
-    winners = [p for p in ranked if p.pnl_base > 0][:TOP_POSITIONS]
-    losers = [p for p in reversed(ranked) if p.pnl_base < 0][:TOP_POSITIONS]
-
-    lines.append("\n🟢 <b>Las que más ganan</b>")
-    lines += [
-        f"{i}. <b>{escape(p.symbol)}</b> · {format_pct(p.return_pct)} ({format_money(p.pnl_base, cur, signed=True)})"
-        for i, p in enumerate(winners, 1)
-    ] or ["Ninguna posición en positivo."]
-    lines.append("\n🔴 <b>Las que más pierden</b>")
-    lines += [
-        f"{i}. <b>{escape(p.symbol)}</b> · {format_pct(p.return_pct)} ({format_money(p.pnl_base, cur, signed=True)})"
-        for i, p in enumerate(losers, 1)
-    ] or ["Ninguna posición en pérdidas. 🎉"]
-
-    lines.append("\n📊 <b>Rentabilidad por activo</b>")
-    for p in sorted(report.positions, key=lambda p: p.return_pct or 0.0, reverse=True):
-        name = f" ({escape(p.description[:28])})" if p.description else ""
-        lines.append(
-            f"• <b>{escape(p.symbol)}</b>{name} · {format_money(p.value_base, cur)} · {format_pct(p.return_pct)}"
+    else:
+        total = as_float(positions.get("totalMarketValueBase")) or sum(
+            as_float(p.get("marketValueBase")) for p in rows
         )
+        lines.append(
+            f"\n💼 Valor de mercado: <b>{format_money(total, currency)}</b> · "
+            f"{len(rows)} posiciones"
+        )
+        lines.append("\n📊 <b>Posiciones</b>")
+        for p in sorted(rows, key=lambda r: as_float(r.get("marketValueBase")), reverse=True):
+            name = str(p.get("name") or "")
+            label = f" ({escape(name[:28])})" if name else ""
+            symbol = escape(str(p.get("symbol") or "?"))
+            if p.get("marketValueBase") is None:
+                lines.append(f"• <b>{symbol}</b>{label} · sin precio conocido")
+                continue
+            value = as_float(p.get("marketValueBase"))
+            weight = value / total * 100 if total else None
+            lines.append(
+                f"• <b>{symbol}</b>{label} · {format_money(value, currency)} · "
+                f"{format_pct(weight).lstrip('+')} del total"
+            )
+    if net_worth:
+        lines += _provider_lines(net_worth, currency)
+    if positions.get("truncated"):
+        lines.append("\n<i>Folio recortó la lista de posiciones por tamaño.</i>")
     return "\n".join(lines)

@@ -643,8 +643,12 @@ def assemble_weekly_review(
     tasks_section: str,
     inbox_section: str,
     focuses_text: Optional[str],
+    spending_section: Optional[str] = None,
 ) -> str:
-    """Ensambla la Revisión Semanal híbrida: hechos en código + 3 focos de IA."""
+    """Ensambla la Revisión Semanal híbrida: hechos en código + 3 focos de IA.
+
+    `spending_section` (gastos del mes de Folio) ya viene formateado y no pasa por el LLM.
+    """
     if past_events_section.strip() == next_events_section.strip() and "⚠️" in past_events_section:
         agenda_section = f"📅 **Agenda**\n{past_events_section.strip()}"
     else:
@@ -659,6 +663,8 @@ def assemble_weekly_review(
         f"✅ **Tareas**\n{tasks_section}",
         f"📥 **Inbox de la semana**\n{inbox_section}",
     ]
+    if spending_section:
+        sections.append(spending_section)
     if focuses_text and focuses_text.strip():
         clean_focuses = _strip_leading_heading(focuses_text)
         sections.append(f"🎯 **Focos para la próxima semana**\n{clean_focuses}")

@@ -1080,3 +1080,178 @@ async def test_think_command_includes_replied_message_even_without_args():
     # Se lanzó la tarea en segundo plano pese a no llevar argumentos extra
     context.application.create_task.assert_called_once()
     assert "Pensando a fondo" in update.message.reply_text.await_args.args[0]
+
+
+# --- Comandos sin LLM (0 tokens): /patrimonio, /gastos, /vencimientos, /mercados, /salud ---
+
+
+def _quick_update():
+    update = MagicMock()
+    update.effective_message.reply_text = AsyncMock()
+    return update
+
+
+def _quick_context(**bot_data):
+    context = MagicMock()
+    orchestrator = MagicMock()
+    context.bot_data = {"timezone": "Europe/Madrid", "orchestrator": orchestrator, **bot_data}
+    return context, orchestrator
+
+
+def test_quick_commands_are_registered():
+    from alfred.gateway.bot import DEFAULT_COMMANDS
+
+    names = {cmd.command for cmd in DEFAULT_COMMANDS}
+    assert {"patrimonio", "gastos", "vencimientos", "mercados", "salud"} <= names
+
+
+async def test_start_lists_the_quick_commands():
+    update = MagicMock()
+    update.message.reply_text = AsyncMock()
+    await start_command(update, MagicMock())
+    text = update.message.reply_text.call_args.args[0]
+    for command in ("/patrimonio", "/gastos", "/vencimientos", "/mercados", "/salud"):
+        assert command in text
+
+
+async def test_wealth_command_reuses_update_wealth_and_its_keyboard(monkeypatch):
+    from alfred.gateway import quick
+    from alfred.gateway.media import FIN_SYNC_CALLBACK, FIN_UPDATE_CALLBACK
+
+    monkeypatch.setattr(quick, "update_wealth", AsyncMock(return_value="💶 <b>Patrimonio</b>"))
+    update = _quick_update()
+    context, orchestrator = _quick_context(mcp_manager=MagicMock())
+    await quick.wealth_command(update, context)
+    kwargs = update.effective_message.reply_text.call_args.kwargs
+    data = [b.callback_data for row in kwargs["reply_markup"].inline_keyboard for b in row]
+    assert data == [FIN_SYNC_CALLBACK, FIN_UPDATE_CALLBACK]
+    assert orchestrator.mock_calls == []
+
+
+async def test_spending_command_without_folio(monkeypatch):
+    from alfred.gateway import quick
+
+    monkeypatch.setattr(quick, "monthly_spending_section", AsyncMock(return_value=None))
+    update = _quick_update()
+    context, orchestrator = _quick_context(mcp_manager=MagicMock())
+    await quick.spending_command(update, context)
+    assert "No he podido consultar Folio" in update.effective_message.reply_text.call_args.args[0]
+    assert orchestrator.mock_calls == []
+
+
+def test_due_list_is_sorted_and_counts_unparsed_lines():
+    from alfred.gateway.quick import format_due_list
+
+    text = "- 2027-03-10 | Seguro <coche>\n- 2027-01-20 | ITV\n- mañana | algo\n"
+    out = format_due_list(text, date(2027, 1, 10))
+    assert out.index("ITV") < out.index("Seguro")
+    assert "&lt;coche&gt;" in out and "en 10 días" in out
+    assert "1 línea(s)" in out
+
+
+async def test_due_dates_command_reads_the_vault_file():
+    from alfred.gateway.quick import due_dates_command
+
+    engine = MagicMock()
+    engine.long_term_memory.read_due_dates = MagicMock(return_value="- 2099-01-01 | Renovar DNI\n")
+    update = _quick_update()
+    context, orchestrator = _quick_context(proactivity_engine=engine)
+    await due_dates_command(update, context)
+    assert "Renovar DNI" in update.effective_message.reply_text.call_args.args[0]
+    assert orchestrator.mock_calls == []
+
+
+def test_tradeando_block_formats_status_and_session():
+    from alfred.gateway.quick import format_tradeando_block
+
+    status = {
+        "health": {"ok": True, "alert": False},
+        "symbols": {"TSLA": {"position": {"qty": 1}}, "NVDA": {"position": None}},
+    }
+    out = format_tradeando_block(status, {"events": [{}, {}], "pnl_cash_net": -12.5})
+    assert "Funciona con normalidad" in out
+    assert "<b>TSLA</b>: posición abierta" in out and "<b>NVDA</b>: sin posición" in out
+    assert "2 aviso(s)" in out and "−12,50 $" in out
+    alert = format_tradeando_block({"health": {"alert": True, "problem": "Sin <datos>"}}, None)
+    assert "Sin &lt;datos&gt;" in alert
+    assert "No he podido" in format_tradeando_block(None, None)
+
+
+async def test_markets_command_without_bots():
+    from alfred.gateway.quick import markets_command
+
+    mcp = MagicMock()
+    mcp.has_tool = MagicMock(return_value=False)
+    engine = MagicMock()
+    engine.settings.stocks200wma_db_path = ""
+    update = _quick_update()
+    context, orchestrator = _quick_context(mcp_manager=mcp, proactivity_engine=engine)
+    await markets_command(update, context)
+    assert "No hay ningún bot" in update.effective_message.reply_text.call_args.args[0]
+
+
+async def test_markets_command_shows_tradeando_and_disclaimer():
+    from alfred.gateway.quick import markets_command
+
+    mcp = MagicMock()
+    mcp.has_tool = MagicMock(return_value=True)
+    mcp.call_json = AsyncMock(
+        side_effect=[{"health": {"ok": True}, "symbols": {}}, {"events": [], "pnl_cash_net": 0}]
+    )
+    engine = MagicMock()
+    engine.settings.stocks200wma_db_path = ""
+    update = _quick_update()
+    context, orchestrator = _quick_context(mcp_manager=mcp, proactivity_engine=engine)
+    await markets_command(update, context)
+    text = update.effective_message.reply_text.call_args.args[0]
+    assert "Tradeando" in text and "no es una recomendación" in text
+    assert orchestrator.mock_calls == []
+
+
+async def test_health_command_does_not_touch_the_history(tmp_path):
+    from alfred.gateway.quick import health_command
+    from alfred.memory.db import init_db
+
+    db_path = tmp_path / "t.db"
+    await init_db(db_path)
+    update = _quick_update()
+    context, orchestrator = _quick_context(db_path=db_path)
+    await health_command(update, context)
+    assert "Aún no hay datos" in update.effective_message.reply_text.call_args.args[0]
+    import sqlite3
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+    assert orchestrator.mock_calls == []
+
+
+async def test_spending_command_with_data_and_markets_with_stocks_do_not_call_llm(
+    tmp_path, monkeypatch
+):
+    from alfred.finance import stocks200wma
+    from alfred.gateway import quick
+
+    monkeypatch.setattr(
+        quick, "monthly_spending_section", AsyncMock(return_value="💳 **Gastos**\n- Comida: 100 €")
+    )
+    update = _quick_update()
+    context, orchestrator = _quick_context(mcp_manager=MagicMock())
+    await quick.spending_command(update, context)
+    assert "Gastos" in update.effective_message.reply_text.call_args.args[0]
+    assert orchestrator.mock_calls == []
+
+    monkeypatch.setattr(
+        stocks200wma,
+        "load_status",
+        lambda _s: stocks200wma.StocksStatus(vix=18.5),
+    )
+    mcp = MagicMock()
+    mcp.has_tool = MagicMock(return_value=False)
+    engine = MagicMock()
+    engine.settings.stocks200wma_db_path = str(tmp_path / "estado.sqlite3")
+    update2 = _quick_update()
+    context2, orchestrator2 = _quick_context(mcp_manager=mcp, proactivity_engine=engine)
+    await quick.markets_command(update2, context2)
+    text = update2.effective_message.reply_text.call_args.args[0]
+    assert "200 WMA" in text and "no es una recomendación" in text
+    assert orchestrator2.mock_calls == []

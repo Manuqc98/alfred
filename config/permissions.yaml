@@ -50,9 +50,22 @@ tools:
   gmail_search: auto
   gmail_list_unread: auto
   gmail_read_thread: auto
+  # Adjuntos de un correo (ADR-041): solo los usa el código del heartbeat y del botón «Archivar»
+  # (ocultas al LLM con LLM_HIDDEN_TOOLS). Copiar uno a la bandeja de Drive pide confirmación
+  gmail_list_attachments: auto
 
-  finance_get_summary: auto
-  finance_list_positions: auto
+  # Google Drive: solo metadatos (scope drive.metadata.readonly), vetada en segundo plano (ADR-034)
+  drive_search: auto
+
+  # Folio (libro mayor local, ADR-028/029/030): ÚNICA fuente financiera, MCP HTTP de solo lectura
+  # que expone solo estas 7 herramientas de lectura agregada (sin movimientos uno a uno)
+  ledger_import_status: auto
+  ledger_balances: auto
+  ledger_positions: auto
+  ledger_net_worth: auto
+  ledger_consents: auto
+  ledger_spending: auto
+  ledger_kpis: auto
 
   books_search: auto
   books_get_summary: auto
@@ -75,8 +88,16 @@ tools:
   tradeando_today: auto
   tradeando_why_no_entry: auto
 
+  # Bot de medias de 200 semanas (stocks200WMA, ADR-037): lee su SQLite en solo lectura
+  stocks200wma_status: auto
+
+  # Watchlist de Letterboxd en streaming (TMDB, ADR-040): consulta pública, fuera de /pensar y de
+  # las tareas de fondo
+  watchlist_streaming: auto
+
   # Herramientas internas de Alfred (lectura)
   conversation_search: auto
+  vault_semantic_search: auto
   schedule_list: auto
   # Datos del reloj ya resumidos en código, sin texto libre (ADR-019)
   health_summary: auto
@@ -109,10 +130,6 @@ tools:
   hevy_create_routine: auto
   hevy_update_routine: auto
 
-  finance_sync: auto
-  broker_live_sync: auto
-  broker_sync: auto
-  openbanking_sync: auto
   books_sync: auto
   letterboxd_sync: auto
 
@@ -135,6 +152,10 @@ tools:
 
   convert_to_markdown: confirm
 
+  # Saca un fichero del portátil: siempre con confirmación (ADR-034)
+  drive_upload: confirm
+  gmail_stage_attachment: confirm
+
   # Cambiar el modo del termo (on/off/boost) o sus duchas actúa sobre un aparato de la casa.
   # Las duchas tras un vóley o gimnasio del calendario las quita el código (ADR-020)
   termo_modo: confirm
@@ -151,5 +172,3 @@ tools:
   obsidian_delete_file: deny
   obsidian_execute_command: deny
   hevy_delete_account: deny
-  broker_live_login: deny
-  broker_configure: deny

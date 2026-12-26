@@ -36,6 +36,8 @@ Puedes hablarle a Alfred en lenguaje natural en cualquier momento:
 - *"Acuérdate de que los viernes trabajo en remoto"* → memoria a largo plazo (`memory_add`, pie "📌 Anotado" + botón inline `[↩️ Deshacer cambio en memoria]` durante 30 min). Si la frase intenta anotar un automatismo periódico en `MEMORY.md`, Alfred pide confirmación explícita avisando de que solo guarda texto.
 - *"¿Qué te dije la semana pasada sobre el pasaporte?"* → `conversation_search`.
 - *"¿Tengo algún correo del banco esta semana?"* → `gmail_search` (Gmail en solo lectura: no envía ni modifica correo).
+- *"¿Qué hay en la carpeta Viajes de mi Drive?"* → `drive_search`.
+- Un documento o una foto con *"súbelo a Drive, en Facturas"* → `drive_upload` con confirmación; queda en «Alfred/Facturas» y Alfred responde con el enlace.
 - **Responder a un mensaje del chat (Reply / cita parcial):** si usas «Responder» en Telegram sobre cualquier mensaje anterior (de Alfred, tuyo, un aviso antiguo o una foto), Alfred recupera el texto citado (y el fragmento resaltado o la imagen adjunta, si aplica) y lo antepone al contexto del turno (también con `/pensar`).
 
 Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…" y muestra un mensaje de estado que se va editando con las herramientas en curso ("🔎 Consultando el vault…", "📅 Consultando el calendario…", "🌐 Leyendo la página web…"); se borra al llegar la respuesta.
@@ -52,9 +54,31 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 ### 2.4. Fotos y Documentos
 - **Fotos:** se envían a Gemini como imagen junto al pie de foto. Sin pie, Alfred la describe y propone la acción útil (ticket → registrar gasto con `#gasto`, cartel/captura con fecha → evento, pizarra → nota), preguntando antes de guardar.
 - **Documentos** (PDF, Office, etc., ≤20 MB): se convierten a Markdown con `markitdown` (los de texto plano se leen directamente), se enmascaran y se pasan al LLM como contenido no confiable junto al pie del mensaje (por defecto: resumir y preguntar qué hacer).
-- **Extractos financieros** (`#extracto` en el pie; PDF, CSV o Excel): no pasan por el LLM. Se guardan tal cual en `FINANCE_EXTRACTS_DIR` del vault, sin sobrescribir; si el nombre existe, se añade la fecha. La respuesta trae el botón `[📊 Actualizar patrimonio]`:
-  - Importa los extractos (`finance_sync`) y sincroniza IBKR (`broker_sync`) y los bancos (`openbanking_sync`).
-  - Responde con el estado de cada fuente y el patrimonio neto por plataforma.
+- **Documento → vault** (`#resumen` en el pie de un PDF o `.docx`, ADR-031): Alfred guarda el original en `DOCUMENT_ATTACHMENTS_DIR`, lo resume con IA y crea una nota nueva en el inbox con el frontmatter del vault, las pepitas de oro, las ideas clave y el original incrustado. Responde con el título, las pepitas y las rutas de la nota y del original, sin vista previa de enlaces; en el historial solo quedan las rutas (para seguir hablando del documento, Alfred lee la nota).
+  - Otros hashtags con su propio destino (carpeta de notas, de adjuntos y nota índice a la que se añade el enlace) en `config/document_routes.yaml`, p. ej. una serie de un curso.
+  - Si no puede extraer texto o el resumen no sale bien, deja el original guardado y lo dice.
+- **Archivar en Drive** (`#archivar` o `#factura` en el pie de una foto o de un PDF, imagen, Office, texto o CSV; ADR-035): Alfred responde con una propuesta y no sube nada hasta que se pulsa un botón.
+  ```text
+  🗂️ Archivar en Google Drive
+  Nombre: 2026-12-18 Energía Boreal - Luz diciembre.pdf
+  Carpeta: Alfred/Facturas
+  Importe: 84,20 €
+  📅 Vence el 08/01/2027: «Factura Energía Boreal»
+  [ ☁️ Subir ]
+  [ ☁️ Subir y apuntar el vencimiento ]
+  [ ❌ Cancelar ]
+  ```
+  - El segundo botón solo aparece si el documento trae una fecha límite; añade la línea a `VENCIMIENTOS.md` cuando la subida termina bien.
+  - Si ya hay un fichero con ese nombre, no sube nada y ofrece «☁️ Subir otra copia».
+  - Si no puede leer los datos, propone el nombre original en `Alfred/Otros`.
+  - La propuesta caduca a los 10 minutos y es de un solo uso (`callback_data`: `arch:<acción>:<id>`).
+  - «🗂️ Cambiar carpeta» muestra las diez carpetas de la lista cerrada y «↩️ Volver»; si hay vencimiento, «🔁 Anual: sí/no» decide si la línea de `VENCIMIENTOS.md` lleva `| anual` (por defecto en Seguros e Impuestos, ADR-035). Editar la propuesta no la consume.
+  - Con `ARCHIVE_INDEX_NOTE`, tras subir se añade una línea con la fecha, la carpeta, el nombre y el enlace de Drive a esa nota del vault.
+  - **Desde Gmail** (ADR-041): un aviso del heartbeat puede traer botones «🗂️ Archivar <fichero>» (`gmatt:<id>:<parte>`, hasta 3). Al pulsar, Alfred deja el adjunto en la carpeta de salida y abre esta misma propuesta; no sube nada sin «☁️ Subir».
+- **Extractos financieros** (`#extracto` en el pie; PDF, CSV o Excel): no pasan por el LLM. Se guardan tal cual en `FINANCE_EXTRACTS_DIR` del vault, sin sobrescribir; si el nombre existe, se añade la fecha.
+  - Alfred pide a Folio que lo importe y muestra su respuesta: líneas nuevas, repetidas e ignoradas y los avisos de Folio, o por qué lo ha rechazado. Quien convierte, valida e inserta es Folio; Alfred solo le pasa el nombre del fichero.
+  - Si Folio no responde, el fichero queda guardado y Folio lo recoge al arrancar.
+  - La respuesta trae los botones `[📊 Ver patrimonio y KPIs]` y `[🔄 Sincronizar todo]`.
 - El historial guarda el texto del turno, no la imagen.
 
 ### 2.5. Notas de Voz (Voice-First)
@@ -72,11 +96,16 @@ Mientras trabaja, Alfred reacciona con 👀 al mensaje, mantiene "escribiendo…
 | `/rutinas [actual] [indicaciones]` | Planifica la semana de gimnasio (ADR-022), por defecto la siguiente: Gemini 4 Argon la diseña con el historial de Hevy, las notas del vault y el calendario, y el código la valida y crea la carpeta «Semana …», las rutinas, los eventos de gimnasio y la nota del vault. Responde al momento y el plan llega en 1–2 min con el botón `[🔁 Rehacer]`, que sustituye esa semana. Las indicaciones (p. ej. «sin pierna pesada») se le pasan al modelo. También se lanza al pedirlo con palabras (`gym_plan_week`). |
 | `/termo [estado\|auto\|boost [min\|Xh]\|off <hoy\|Xh\|Xd\|ISO>]` | Control directo del termo sin pasar por el LLM (0 tokens, ADR-025). Sin argumentos muestra modo, enchufe, próxima ventana, duchas de hoy y botones rápidos (`🔄 Auto`, `🔥 Boost 1h/2h`, `⛔ Off hoy/24h`, `↻ Actualizar`). `off` exige siempre fecha de fin y confirmación explícita de 1 toque. |
 | `/consumo` | Gasto estimado de Gemini en el mes: total frente al presupuesto, previsión a fin de mes, tokens (y % servido desde caché) y desglose por tarea. |
+| `/patrimonio` | Patrimonio neto, KPIs y estado de los datos de Folio (`update_wealth`), con `[🔄 Sincronizar todo]` y `[📊 Actualizar]`. Sin LLM. |
+| `/gastos` | Gastos del mes en curso frente al mismo tramo del anterior y las 5 categorías principales (Folio, `ledger_spending`). Sin LLM. |
+| `/vencimientos` | Fechas de `VENCIMIENTOS.md` ordenadas, con los días que faltan y cuántas líneas no se entienden. Sin LLM. |
+| `/mercados` | Estado y sesión de hoy del bot de Tradeando y bloque «200 WMA» del bot stocks200WMA (señales, los más cercanos a su SMA200 y VIX). Solo datos de los bots, sin LLM. |
+| `/salud` | Resumen del reloj de anoche y de los 7 últimos días frente a los 7 anteriores, calculado en código. Sin LLM. |
 | `/reminders` | Lista recordatorios y tareas programadas con botón 🗑 para cancelarlas. |
 | `/nota <texto>` | Captura rápida en el vault (equivale a `+texto`). |
 | `/leer` | Enlaces pendientes de la nota de lectura. |
 | `/tone [nombre]` | Consulta o cambia el tono (`jarvis`, `cercano`, `ejecutivo`, `mentor`); persiste tras reiniciar. |
-| `/status` | Uptime, modelo, herramientas MCP e internas, RAM/CPU, Obsidian (con botón para arrancarlo y conectar su MCP), incidencias del vigilante del PC, antigüedad de los datos del reloj (si el receptor de salud está activo) y próxima tarea. |
+| `/status` | Uptime, modelo, herramientas MCP e internas, RAM/CPU, Obsidian (con botón para arrancarlo y conectar su MCP), Folio (🟢/🔴, con `[🔌 Reconectar Folio]`), incidencias del vigilante del PC, antigüedad de los datos del reloj (si el receptor de salud está activo) y próxima tarea. Si `config/pc_watch.yaml` declara `restartable_units`, `[🔁 Reiniciar un servicio]` lista esos servicios de usuario y pide confirmación antes de `systemctl --user restart` (ADR-039). |
 | `/ping` | Latencia. |
 | `/clear` | Guarda en memoria lo importante de la conversación y la archiva. |
 | `/sleep` · `/wake` | Hibernación (pausa rutinas automáticas; tus recordatorios siguen activos) y despertar. Cualquier mensaje también despierta. |
@@ -134,6 +163,12 @@ Detalle completo en [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md). Resumen:
 8. **Vencimientos** (sin LLM): avisos con antelación de las fechas de `VENCIMIENTOS.md`, con botón `[✅ Hecho]` para no volver a avisar de esa fecha.
 9. **Vigilante del PC** (sin LLM): «🖥️ PC» con los servicios fallidos, los crons o copias de seguridad que no se renuevan, los discos llenos o el portátil sin cargador, y «✅ Resuelto» cuando se arreglan.
 10. **Cuotas de la SM1** (sin LLM): «🏐 SM1: Winamax ya tiene cuotas (jornada N)» en cuanto una casa publica la cuota de ganador de algún partido de la jornada, con la hora y las cuotas de cada partido y el enlace a la casa. Un aviso por casa y jornada.
+
+11. **GitHub** (sin LLM): CI fallido (con el job y el paso), CI recuperado, pull requests nuevos y pull requests parados más de `GITHUB_STALE_PR_DAYS` días.
+12. **Señales de 200 WMA** (sin LLM): «📐 200 WMA · señales nuevas» con las señales nuevas del bot stocks200WMA.
+13. **Cierre de jornada de la SM1** (lunes, sin LLM): resultado de las apuestas del pase del sábado y de las reales, con ROI y CLV.
+
+Los cinco comandos de consulta (`/patrimonio`, `/gastos`, `/vencimientos`, `/mercados` y `/salud`) no se guardan en la conversación: sus cifras no llegan a Gemini.
 
 Todos estos mensajes se añaden a la conversación, así que puedes responderlos directamente.
 
@@ -195,6 +230,11 @@ pensar - Pensarlo a fondo con Gemini 4 Argon
 rutinas - Planificar la semana de gimnasio
 termo - Estado y control directo del termo
 consumo - Gasto estimado de Gemini este mes
+patrimonio - Patrimonio neto y KPIs de Folio (sin IA)
+gastos - Gastos del mes en Folio (sin IA)
+vencimientos - Vencimientos de VENCIMIENTOS.md (sin IA)
+mercados - Tradeando y medias de 200 semanas (sin IA)
+salud - Resumen del reloj: anoche y la semana (sin IA)
 reminders - Ver y cancelar recordatorios y tareas programadas
 nota - Captura rápida en el vault
 leer - Enlaces pendientes de leer

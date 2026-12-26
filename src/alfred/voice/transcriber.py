@@ -25,13 +25,17 @@ class WhisperTranscriber:
         device: str = "auto",
         compute_type: str = "int8",
         initial_prompt: Optional[str] = DEFAULT_INITIAL_PROMPT,
+        idle_unload_seconds: float = 300.0,
     ) -> None:
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
         self.initial_prompt = initial_prompt
+        self.idle_unload_seconds = max(0.0, float(idle_unload_seconds))
         self._model = None
         self._lock = asyncio.Lock()
+        self._idle_task: Optional[asyncio.Task[None]] = None
+        self._generation: int = 0
 
     def _init_model(self, force_cpu: bool = False):
         """Carga el modelo en memoria con fallback inteligente de GPU a CPU."""
@@ -79,10 +83,45 @@ class WhisperTranscriber:
         logger.info("Faster-Whisper cargado exitosamente en CPU.")
         return self._model
 
+    def _cancel_idle_unload(self) -> None:
+        """Cancela el temporizador de descarga automática si hay uno pendiente."""
+        task = self._idle_task
+        self._idle_task = None
+        if task is None or task.done():
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is not current:
+            task.cancel()
+
+    def _schedule_idle_unload(self, generation: int) -> None:
+        """Programa la descarga del modelo tras un periodo sin transcripciones."""
+        if self.idle_unload_seconds <= 0 or self._model is None:
+            return
+        self._cancel_idle_unload()
+
+        async def _wait_and_unload() -> None:
+            try:
+                await asyncio.sleep(self.idle_unload_seconds)
+            except asyncio.CancelledError:
+                return
+            async with self._lock:
+                if self._generation == generation and self._model is not None:
+                    logger.info(
+                        "Whisper inactivo tras %.0fs; descargando modelo para liberar RAM.",
+                        self.idle_unload_seconds,
+                    )
+                    self.unload_model()
+
+        self._idle_task = asyncio.create_task(_wait_and_unload(), name="whisper-idle-unload")
+
     def unload_model(self) -> None:
         """Libera el modelo de Faster-Whisper de la memoria RAM y VRAM."""
         import gc
 
+        self._cancel_idle_unload()
         if self._model is not None:
             del self._model
             self._model = None
@@ -145,7 +184,13 @@ class WhisperTranscriber:
         """Transcribe un archivo de audio de forma asíncrona sin bloquear el event loop."""
         path_str = str(audio_path)
         async with self._lock:
-            return await asyncio.to_thread(self._sync_transcribe, path_str, language)
+            self._cancel_idle_unload()
+            self._generation += 1
+            generation = self._generation
+            try:
+                return await asyncio.to_thread(self._sync_transcribe, path_str, language)
+            finally:
+                self._schedule_idle_unload(generation)
 
 
 class GeminiTranscriber:
@@ -233,9 +278,11 @@ def create_transcriber(
         settings.whisper_device,
     )
     initial_prompt = getattr(settings, "whisper_initial_prompt", None) or DEFAULT_INITIAL_PROMPT
+    idle_unload = getattr(settings, "whisper_idle_unload_seconds", 300)
     return WhisperTranscriber(
         model_name=settings.whisper_model,
         device=settings.whisper_device,
         compute_type=settings.whisper_compute_type,
         initial_prompt=initial_prompt,
+        idle_unload_seconds=idle_unload,
     )

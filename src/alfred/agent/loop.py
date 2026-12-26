@@ -1,6 +1,7 @@
 """Orquestador conversacional principal de Alfred con integración MCP y Permission Gate."""
 
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
@@ -30,6 +31,13 @@ from alfred.security.approval import ActionRegistry, MemoryUndoRegistry, Pending
 from alfred.security.permissions import PermissionGate, PermissionLevel
 from alfred.security.redaction import parse_allowlist, redact_sensitive_data
 from alfred.tools.registry import LocalToolRegistry
+from alfred.vault.context import (
+    VaultMapCache,
+    VaultRetriever,
+    extract_prefetch_query,
+    format_vault_hints,
+    sanitize_vault_text,
+)
 
 logger = logging.getLogger("alfred.agent.loop")
 
@@ -38,6 +46,9 @@ SILENT_TOKEN = "[SILENT]"
 STEP_LIMIT_REPLY = "He completado las consultas pero alcancé el límite de pasos operativos."
 
 MEMORY_TOOLS: FrozenSet[str] = frozenset({"memory_add", "memory_replace", "memory_remove"})
+VAULT_CONTEXT_TOOLS: FrozenSet[str] = frozenset(
+    {"vault_read_note", "vault_search", "vault_status_and_index", "vault_semantic_search"}
+)
 # Borrados que el usuario permite sin confirmar en la conversación, pero no a una tarea de
 # fondo: el heartbeat lee correo no confiable y nadie revisaría lo que borra.
 AUTO_DELETE_TOOLS: FrozenSet[str] = frozenset(
@@ -54,6 +65,42 @@ BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = (
         # El planificador de gimnasio crea y borra rutinas y eventos: solo a petición del usuario
         # o desde la revisión del viernes, en código (ADR-022)
         "gym_plan_week",
+        # Drive solo se consulta cuando el usuario lo pide (drive_upload ya exige confirmación)
+        "drive_search",
+        # Hace hasta cientos de peticiones a TMDB: solo cuando el usuario lo pregunta (ADR-040)
+        "watchlist_streaming",
+    }
+)
+
+# Herramientas que siguen existiendo para el código (precargas, recetas, planificador) pero que no
+# se ofrecen al LLM en ningún catálogo: solo las usa el código o repiten lo que ya hacen las
+# `vault_*` (ADR-042). No cambia su nivel de permiso: `permissions.yaml` y `MCPManager` siguen igual
+LLM_HIDDEN_TOOLS: FrozenSet[str] = frozenset(
+    {
+        # Solo código
+        "hevy_exercise_catalog",
+        "hevy_regenerate_dashboards",
+        "hevy_check_new_workouts",
+        "hevy_sync_incremental",
+        "hevy_sync_csv",
+        "gcal_status",
+        "convert_to_markdown",
+        "vault_convert_to_markdown",
+        "gmail_list_attachments",
+        "gmail_stage_attachment",
+        # Redundantes con vault_* (que leen del disco aunque Obsidian esté cerrado)
+        "obsidian_get_file_contents",
+        "obsidian_batch_get_file_contents",
+        "obsidian_list_files_in_vault",
+        "obsidian_list_files_in_dir",
+        "obsidian_simple_search",
+        "obsidian_complex_search",
+        "obsidian_search_by_tag",
+        "obsidian_get_frontmatter",
+        "obsidian_get_recent_changes",
+        "obsidian_list_commands",
+        "obsidian_put_content",
+        "obsidian_append_content",
     }
 )
 
@@ -174,7 +221,8 @@ def _prune_proactive_noise(
 
 
 def _wrap_untrusted(source: str, body: str, extra_attrs: str = "") -> str:
-    return f'<untrusted_external_content source="{source}"{extra_attrs}>\n{body}\n</untrusted_external_content>'
+    safe_body = sanitize_vault_text(body)
+    return f'<untrusted_external_content source="{source}"{extra_attrs}>\n{safe_body}\n</untrusted_external_content>'
 
 
 def _shorten_result(result: ToolResult, max_chars: int) -> ToolResult:
@@ -259,6 +307,8 @@ class AgentOrchestrator:
         max_tool_iterations: Optional[int] = None,
         local_tools: Optional[LocalToolRegistry] = None,
         long_term_memory: Optional[LongTermMemory] = None,
+        vault_map: Optional[VaultMapCache] = None,
+        vault_retriever: Optional[VaultRetriever] = None,
         light_provider: Optional[LLMProvider] = None,
         budget: Optional[BudgetMonitor] = None,
     ) -> None:
@@ -272,6 +322,8 @@ class AgentOrchestrator:
         self.memory_undo_registry = MemoryUndoRegistry()
         self.local_tools = local_tools or LocalToolRegistry()
         self.long_term_memory = long_term_memory
+        self.vault_map = vault_map
+        self.vault_retriever = vault_retriever
         self.db_path = db_path or settings.database_path
         self.max_tool_iterations = max_tool_iterations or settings.max_tool_iterations
         self._redaction_allowlist = parse_allowlist(settings.redaction_allowlist)
@@ -295,16 +347,22 @@ class AgentOrchestrator:
     def _resolve_tone(self, tone: Optional[str]) -> str:
         return str(tone or self.settings.alfred_tone or "jarvis")
 
-    def _system_prompt(self, tone: str) -> str:
-        profile = memory = ""
+    def _system_prompt(self, tone: str, *, include_vault_map: bool = True) -> str:
+        profile = memory = vault_map_text = ""
         if self.long_term_memory:
             profile = self.redact(self.long_term_memory.read("user"))
             memory = self.redact(self.long_term_memory.read("memory"))
+        if include_vault_map and self.vault_map:
+            try:
+                vault_map_text = self.redact(self.vault_map.get())
+            except Exception as exc:
+                logger.warning("No se pudo generar el mapa del vault (%s).", type(exc).__name__)
         return build_system_prompt(
             timezone_str=self.settings.timezone,
             tone=tone,
             user_profile=profile,
             long_term_memory=memory,
+            vault_map=vault_map_text,
         )
 
     def _available_tools(
@@ -313,11 +371,15 @@ class AgentOrchestrator:
         include: Optional[FrozenSet[str]] = None,
         exclude: FrozenSet[str] = frozenset(),
     ) -> List[ToolSpec]:
-        """Herramientas internas + MCP, sin las DENY y opcionalmente solo las AUTO."""
+        """Herramientas internas + MCP, sin las DENY ni las ocultas y opcionalmente solo las AUTO."""
         specs: List[ToolSpec] = list(self.local_tools.get_tools())
         if self.mcp_manager:
             specs.extend(self.mcp_manager.get_tools())
-        specs = list(self.permission_gate.filter_tools_for_llm(specs))
+        specs = [
+            s
+            for s in self.permission_gate.filter_tools_for_llm(specs)
+            if s.name not in LLM_HIDDEN_TOOLS
+        ]
         if include is not None:
             specs = [s for s in specs if s.name in include]
         if only_auto:
@@ -374,6 +436,33 @@ class AgentOrchestrator:
             ),
             is_error=True,
         )
+
+    def _hidden_result(self, call: ToolCall) -> ToolResult:
+        """Resultado de error para una herramienta oculta al LLM (ADR-042): no se ejecuta."""
+        logger.warning("El LLM pidió una herramienta oculta: '%s'; no se ejecuta.", call.name)
+        return ToolResult(
+            call_id=call.id,
+            name=call.name,
+            content=_wrap_untrusted(
+                call.name,
+                f"Error: la herramienta '{call.name}' no está disponible en la conversación.",
+                ' security_block="true"',
+            ),
+            is_error=True,
+        )
+
+    def catalog_stats(self) -> Tuple[int, int, int]:
+        """(herramientas visibles, ocultas, caracteres del catálogo) de la conversación."""
+        visible = self._available_tools()
+        all_names = {t.name for t in self.local_tools.get_tools()}
+        if self.mcp_manager:
+            all_names |= {t.name for t in self.mcp_manager.get_tools()}
+        hidden = len(all_names & LLM_HIDDEN_TOOLS)
+        chars = sum(
+            len(t.name) + len(t.description or "") + len(json.dumps(t.parameters or {}))
+            for t in visible
+        )
+        return len(visible), hidden, chars
 
     async def _execute_call(
         self, call: ToolCall, authorized: bool = False, max_output_chars: Optional[int] = None
@@ -468,6 +557,41 @@ class AgentOrchestrator:
     # Turnos conversacionales
     # ------------------------------------------------------------------
 
+    async def _build_vault_context_note(self, text: str) -> str:
+        """Busca pistas breves en el vault para este turno, sin bloquear ni fallar si hay error."""
+        if (
+            not self.vault_retriever
+            or not self.settings.vault_prefetch_enabled
+            or self.settings.vault_prefetch_max_results <= 0
+        ):
+            return ""
+        query = extract_prefetch_query(text)
+        if not query:
+            return ""
+        # El retriever reparte el plazo: si los embeddings no llegan a tiempo devuelve lo léxico.
+        # El wait_for exterior solo es la red de seguridad por si aun así se pasa
+        timeout = self.settings.vault_prefetch_timeout_seconds
+        try:
+            hits = await asyncio.wait_for(
+                self.vault_retriever.search(
+                    query,
+                    limit=self.settings.vault_prefetch_max_results,
+                    budget_seconds=timeout,
+                ),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Prefetch del vault superó el tiempo límite; continuando sin pistas.")
+            return ""
+        except Exception as exc:
+            logger.warning("Prefetch del vault omitido (%s).", type(exc).__name__)
+            return ""
+
+        hints = format_vault_hints(hits, max_chars=self.settings.vault_prefetch_max_chars)
+        if not hints:
+            return ""
+        return _wrap_untrusted("vault_context", self.redact(hints))
+
     async def process_user_message(
         self,
         text: str,
@@ -481,14 +605,31 @@ class AgentOrchestrator:
             history = await self._load_history(session_id)
             await self._close_orphan_calls(history, session_id)
 
-            # Los adjuntos se envían al LLM en este turno pero solo el texto se persiste
+            # Los adjuntos y pistas del vault se envían al LLM en este turno pero solo el texto se persiste
             user_msg = Message.user(text, attachments=attachments)
             await save_message(self.db_path, user_msg, session_id=session_id)
 
+            vault_note = await self._build_vault_context_note(text)
+            if vault_note:
+                ephemeral_user_msg = replace(
+                    user_msg,
+                    content=f"{vault_note}\n\n{user_msg.content or ''}",
+                )
+            else:
+                ephemeral_user_msg = user_msg
+
             active_tone = self._resolve_tone(tone)
             messages_to_send = (
-                [Message.system(self._system_prompt(active_tone))] + history + [user_msg]
+                [Message.system(self._system_prompt(active_tone))] + history + [ephemeral_user_msg]
             )
+            if self.mcp_manager:
+                # Un servidor HTTP (Folio) que arrancó después o se cayó vuelve al catálogo
+                try:
+                    await self.mcp_manager.ensure_http_servers()
+                except Exception as exc:
+                    logger.warning(
+                        "No se pudo reconectar un servidor MCP HTTP (%s).", type(exc).__name__
+                    )
 
             return await self._run_tool_loop(
                 messages_to_send=messages_to_send,
@@ -637,6 +778,11 @@ class AgentOrchestrator:
                     level = PermissionLevel.CONFIRM
                 logger.info("Herramienta solicitada: '%s' (Nivel: %s)", call.name, level.value)
 
+                # Una herramienta oculta no se ejecuta ni se encola aunque el LLM la invente
+                if call.name in LLM_HIDDEN_TOOLS:
+                    tool_results.append(self._hidden_result(call))
+                    continue
+
                 # S1: Si es DENY (o no se ofreció en una tarea de fondo), bloquear la ejecución
                 if level == PermissionLevel.DENY or (not interactive and call.name not in offered):
                     tool_results.append(self._denied_result(call))
@@ -732,7 +878,9 @@ class AgentOrchestrator:
                 rem_level = self.permission_gate.get_level(rem_call.name)
                 if rem_level == PermissionLevel.AUTO and requires_memory_confirmation(rem_call):
                     rem_level = PermissionLevel.CONFIRM
-                if rem_level == PermissionLevel.DENY:
+                if rem_call.name in LLM_HIDDEN_TOOLS:
+                    all_results.append(self._hidden_result(rem_call))
+                elif rem_level == PermissionLevel.DENY:
                     all_results.append(self._denied_result(rem_call))
                 elif rem_level == PermissionLevel.AUTO:
                     all_results.append(await self._execute_call(rem_call))
@@ -832,12 +980,15 @@ class AgentOrchestrator:
         provider: Optional[LLMProvider] = None,
         temperature: Optional[float] = None,
         thinking_level: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        attachments: Optional[List[Attachment]] = None,
     ) -> Optional[str]:
         """Ejecuta un prompt autocontenido sin historial y solo con herramientas AUTO.
 
         Devuelve None si el modelo responde `[SILENT]` o no produce texto. Si se indica
         `deliver_session_id`, la respuesta se añade a esa conversación para que el usuario
-        pueda contestarla con contexto.
+        pueda contestarla con contexto. `system_prompt` sustituye al de Alfred (sin perfil ni
+        memoria): lo usan las tareas que procesan contenido no confiable (ADR-031).
         """
         result = await self.run_research(
             prompt,
@@ -849,6 +1000,8 @@ class AgentOrchestrator:
             provider=provider,
             temperature=temperature,
             thinking_level=thinking_level,
+            system_prompt=system_prompt,
+            attachments=attachments,
         )
         text = (result.text or "").strip()
         if not text or SILENT_TOKEN in text:
@@ -870,11 +1023,14 @@ class AgentOrchestrator:
         provider: Optional[LLMProvider] = None,
         temperature: Optional[float] = None,
         thinking_level: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        attachments: Optional[List[Attachment]] = None,
     ) -> ProcessResult:
         """Bucle de fondo (sin historial, solo AUTO) que devuelve también los resultados de herramientas.
 
         `/pensar` lo usa para pasar a otro modelo los datos consultados tal cual, sin depender
-        de que el modelo pequeño los resuma.
+        de que el modelo pequeño los resuma. Con `system_prompt` no se usa el de Alfred, así que
+        no van ni el perfil (`USER.md`) ni la memoria (`MEMORY.md`).
         """
         active_tone = self._resolve_tone(tone)
         tools = self._available_tools(
@@ -882,7 +1038,13 @@ class AgentOrchestrator:
             include=include_tools,
             exclude=BACKGROUND_EXCLUDED_TOOLS if include_tools is None else frozenset(),
         )
-        messages = [Message.system(self._system_prompt(active_tone)), Message.user(prompt)]
+        has_vault_tools = any(t.name in VAULT_CONTEXT_TOOLS for t in tools)
+        system = (
+            system_prompt
+            if system_prompt is not None
+            else self._system_prompt(active_tone, include_vault_map=has_vault_tools)
+        )
+        messages = [Message.system(system), Message.user(prompt, attachments=attachments)]
         llm = provider or (
             self.light_provider if (light and self.light_provider) else self.provider
         )

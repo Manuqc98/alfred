@@ -8,7 +8,7 @@ Este documento describe la arquitectura de Alfred tal y como está implementada:
 
 1. **Desacoplamiento Canales-Lógica:** El bot de Telegram es la interfaz de I/O. El orquestador (`AgentOrchestrator`) no depende de Telegram y opera sobre tipos neutros.
 2. **Capa LLM Agnóstica del Proveedor:** El núcleo trabaja con `Message`, `ToolSpec`, `ToolCall` y `LLMResponse`. Los modelos se conectan mediante adaptadores (`LLMProvider`); hoy solo existe `GeminiProvider`.
-3. **MCP-First + herramientas internas:** Las integraciones externas (Hevy, Google Calendar/Tasks, finanzas, vault, web) llegan por MCP vía `stdio`. Lo que depende del propio Alfred (recordatorios, memoria, búsqueda en conversaciones, captura en el vault) son **herramientas internas** registradas en `LocalToolRegistry` y expuestas al LLM igual que las MCP.
+3. **MCP-First + herramientas internas:** Las integraciones externas (Hevy, Google Calendar/Tasks, finanzas, vault, web) llegan por MCP vía `stdio` (Folio, por Streamable HTTP local con token Bearer, ADR-028). Lo que depende del propio Alfred (recordatorios, memoria, búsqueda en conversaciones, captura en el vault) son **herramientas internas** registradas en `LocalToolRegistry` y expuestas al LLM igual que las MCP.
 4. **Permission Gate en código:** Cada llamada a herramienta pasa por `PermissionGate` antes de ejecutarse; el LLM no decide si algo requiere confirmación.
 5. **Proactivo pero acotado:** Las tareas de fondo (briefings, heartbeat, recordatorios con prompt) se ejecutan sin historial y **solo con herramientas `auto`**; su resultado se añade a la conversación principal para poder responderlo.
 6. **Seguridad Zero-Trust y Long Polling:** Solo se atiende a `TELEGRAM_ALLOWED_USER_ID`, y Telegram va por long polling, sin puertos entrantes. La única excepción es el receptor de salud (ADR-019): HTTPS en la red local, con token y con el certificado fijado en la app del móvil.
@@ -84,7 +84,7 @@ graph TD
 - `auth_guard` (grupo `-100`) descarta usuarios no autorizados y mensajes de más de 10 minutos tras un reinicio. Los **callbacks de botones no** se filtran por antigüedad: su caducidad la gestiona `ActionRegistry` / `MemoryUndoRegistry`.
 - `_run_agent_turn` es el turno común de texto, voz, fotos, documentos y enlaces: recupera el mensaje citado de Telegram si el usuario respondió a uno (`_extract_reply_context`: texto, cita parcial y foto adjunta, enmascarados), reacciona con 👀, mantiene la acción "escribiendo", muestra un mensaje de estado editado con las herramientas en curso (`ProgressReporter`) y entrega la respuesta (con pie "📌 Anotado" y botón inline `↩️ Deshacer cambio en memoria` si se actualizó `USER.md`/`MEMORY.md` en automático; ADR-025). `/pensar` también incluye el mensaje citado.
 - Entradas directas sin LLM: `+texto` y `/nota` (captura en el vault), `#extracto` (extractos financieros) y `/termo` (`gateway/termo.py`, estado en vivo y control del termo con teclado inline y confirmación para `off`, ADR-025).
-- Otras entradas especiales: URL sola (resumen + guardado en "Leer después"), fotos (adjunto multimodal), documentos (conversión con `markitdown` o lectura directa de texto plano).
+- Otras entradas especiales: URL sola (resumen + guardado en "Leer después"), fotos (adjunto multimodal), documentos (conversión con `markitdown` o lectura directa de texto plano) y documentos con `#resumen` o un hashtag de `config/document_routes.yaml` (receta «documento → vault», ADR-031: original en `99_Attachments/`, JSON del LLM sin herramientas validado en código y nota nueva).
 - Formateo: `split_long_message` (antes de convertir) + `markdown_to_telegram_html` + `send_safe_reply` con fallback a texto plano.
 - Manejador de errores (`application.add_error_handler`): los fallos de red y el `409 Conflict` quedan como un aviso de una línea; cualquier otra excepción se registra con su tipo y su traza y, si el update venía del usuario autorizado, se le avisa de un error interno. Nunca se registra el contenido del update.
 
@@ -113,6 +113,7 @@ graph TD
 - `db.py` — `alfred.db` (modo WAL y espera de 15 s ante bloqueos, mediante `connect_db`, que usan también `schedules.py`, `usage.py` y `health/store.py`; las lecturas JSON de `kv_state` usan `get_json_state` con protección frente a valores corruptos o cambios de tipo):
   - `messages`: historial de todas las sesiones (`/clear` renombra la sesión a `archived_*`, no borra).
   - `messages_fts`: índice FTS5 sobre el contenido, alimentado por trigger; base de `conversation_search`.
+  - `vault_files`, `vault_chunks` y `vault_chunks_fts`: índice híbrido incremental del Segundo Cerebro (SQLite FTS5 + embeddings float32 opcionales, ADR-033).
   - `kv_state`: estado persistente (tono, avisos recientes e IDs de correo ya evaluados del heartbeat `heartbeat_seen_email_ids`, entrenos de Hevy ya notificados, umbral de presupuesto avisado, último aviso del termo, aviso diario de termo en `off`, caída del bot de Tradeando, vencimientos ya avisados, incidencias del PC, vigilante de cuotas de la SM1, última recepción de datos del reloj y lo que creó el planificador de gimnasio en cada semana).
   - `health_records`: datos del reloj enviados por la app «Alfred Salud» (ver §3.10).
   - `llm_usage` (`usage.py`): modelo, tarea, tokens y coste estimado de cada petición, sin contenido.
@@ -125,6 +126,7 @@ graph TD
 | `schedule_create` / `schedule_list` / `schedule_cancel` | `schedule.py` | Recordatorios y tareas programadas (ISO 8601 o crontab) |
 | `memory_add` / `memory_replace` / `memory_remove` | `memory.py` | Memoria a largo plazo en el vault |
 | `conversation_search` | `memory.py` | Búsqueda FTS5 en todas las conversaciones |
+| `vault_semantic_search` | `vault.py` | Búsqueda híbrida (FTS5 + embeddings con RRF) en el vault (ADR-033) |
 | `vault_append` | `capture.py` | Añadir al inbox o a notas de captura (append-only) |
 | `health_summary` | `health.py` | Datos del reloj ya resumidos en código, para recomendaciones |
 
@@ -136,25 +138,31 @@ graph TD
 - Ver [`SECURITY.md`](SECURITY.md).
 
 ### 3.7. Motor Proactivo (`src/alfred/proactivity/`)
-- `ProactivityEngine` (`engine.py`, sobre APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y recorre la tabla declarativa `WATCHERS` para programar los siete vigilantes. Centraliza en `_deliver` y `run_watcher` el prólogo, la carga segura de `kv_state`, el envío a Telegram y la regla «guardar estado y registrar en historial solo tras entregar» (ADR-027).
+- `ProactivityEngine` (`engine.py`, sobre APScheduler `AsyncIOScheduler`): al arrancar siembra las tareas de sistema en `scheduled_jobs` (una vez), registra las activas (entre ellas la revisión de Hevy y el informe de IBKR de los viernes) y recorre la tabla declarativa `WATCHERS` para programar los trece vigilantes. Los comandos de consulta sin LLM (`gateway/quick.py`) no escriben en el historial; las herramientas de `LLM_HIDDEN_TOOLS` no se envían al modelo y los MCP por HTTP se reconectan solos (ADR-042). Centraliza en `_deliver` y `run_watcher` el prólogo, la carga segura de `kv_state`, el envío a Telegram y la regla «guardar estado y registrar en historial solo tras entregar» (ADR-027).
 - `watch.py`: contrato común de vigilantes (`Watcher`, `WatchContext`, `WatchOutcome`, `WatchAlert`) y deserialización tolerante a corrupción en `kv_state`.
-- `watchers.py`: evaluadores puros (`evaluate_*` / `build_sm1_outcome`) y los siete adaptadores (`heartbeat`, `termo_watch`, `termo_showers`, `tradeando_watch`, `due_dates`, `pc_watch`, `sm1_odds_watch`).
+- `watchers.py`: evaluadores puros (`evaluate_*` / `build_sm1_outcome`) y los once adaptadores (`heartbeat`, `termo_watch`, `termo_showers`, `tradeando_watch`, `due_dates`, `pc_watch`, `sm1_odds_watch`, `folio_consents`, `ing_manual_extracts`, `github_watch`, `deadman_ping`).
+- `github_watch.py`: lectura de la API de GitHub y evaluación pura de CI y pull requests (ADR-036).
 - `briefing_data.py`: previsión de Open-Meteo y construcción determinista de los bloques factuales del Morning Briefing y la Revisión Semanal, más parseo/validación de correos y JSON (ADR-024).
 - `heartbeat.py`: deduplicación de correos por identificador en `kv_state` (`heartbeat_seen_email_ids`) y evaluación pura de alertas JSON del heartbeat (ADR-024).
 - `hevy_week.py`: carpetas/rutinas «Semana …», consultas SQL, y renderizado determinista de entrenos realizados y nuevos récords de 1RM (ADR-024).
 - `termo_showers.py`: duchas del termo que sobran tras un entreno del calendario (ADR-020), aviso de modo `off` y su línea del briefing.
 - `due_dates.py`: lectura de `VENCIMIENTOS.md` y cálculo del umbral de aviso de cada fecha.
-- `sm1_odds.py`: vigilante de cuotas de la SM1 (ADR-021). Calendario de la RFEVB, cuotas de OddsPapi, ventana de revisión y texto del aviso.
+- `sm1_odds.py`: vigilante de cuotas de la SM1 (ADR-021). Calendario de la RFEVB, cuotas de OddsPapi, ventana de revisión, texto del aviso e instantáneas JSON de cada publicación (ADR-032).
+- `sm1_pass.py`: pase del sábado (ADR-032). Ejecuta el bot de apuestas del usuario (`main.py --pase-sabado`, entorno mínimo y 180 s), valida su JSON v1 y lo formatea en HTML; `watchers.py` lo envía detrás del aviso de cuotas solo si cambia lo apostado.
 - Ver [`PROACTIVITY_ENGINE.md`](PROACTIVITY_ENGINE.md).
 
 ### 3.8. Vault, Obsidian y PC (`src/alfred/vault/`, `src/alfred/system/`)
 - `VaultWriter`: escritura append-only con rutas canonicalizadas, sin carpetas ocultas, limitada al inbox y a las notas de captura (`config/capture_routes.yaml` + nota de lectura).
+- `documents.py` (`DocumentLibrary`, ADR-031): receta `#resumen`. Guarda el original en `99_Attachments/` sin sobrescribir, valida el JSON del resumen y crea una nota nueva (inbox o carpeta de `config/document_routes.yaml`), con una línea opcional en la nota índice de la ruta.
+- `context.py` e `index.py` (ADR-033): `VaultMapCache` genera el mapa compacto cacheado para el system prompt; `HybridVaultIndex` mantiene el índice incremental FTS5 + embeddings redactados en `alfred.db`, alimenta el prefetch efímero por turno y respalda `vault_semantic_search`.
 - `start_obsidian` lanza Obsidian (Flatpak, `DISPLAY=:0`); tras arrancarlo desde `/status`, `MCPManager.connect_server("mcp-obsidian")` lo conecta en caliente.
 - `pc_watch.py`: comprobaciones del vigilante del PC (servicios de systemd fallidos, ficheros que deben renovarse, discos y batería), declaradas en `config/pc_watch.yaml`.
 
 ### 3.8b. Finanzas sin LLM (`src/alfred/finance/`)
-- `ibkr_report.py`: lee las posiciones abiertas del extracto Flex de IBKR (CSV), con coste y P&L latente, y genera el informe HTML de los viernes (`ibkr_weekly`).
-- `update.py`: llama directamente a las herramientas 🟢 de sincronización (`broker_sync`, `finance_sync`, `openbanking_sync`) y resume el patrimonio para el botón «📊 Actualizar patrimonio».
+- Folio es la única fuente financiera (ADR-029): este paquete solo lee sus herramientas `ledger_*` de solo lectura; nunca sincroniza ni importa.
+- `ibkr_report.py`: formatea el informe HTML de los viernes (`ibkr_weekly`) con `ledger_positions` (valor y peso por activo) y `ledger_net_worth` (IBKR y Trade Republic: posiciones, efectivo o margen, neto y variación semanal). Folio no guarda coste de compra, así que no hay P&L latente.
+- `update.py`: resume para el botón «📊 Actualizar patrimonio» el patrimonio neto de `ledger_net_worth` (último día, desglose por proveedor), los consentimientos (`ledger_consents`) y la última importación (`ledger_import_status`); reconecta Folio si arrancó después que Alfred.
+- `spending.py`: gastos del mes para la Revisión Semanal del domingo con `ledger_spending` (del día 1 a hoy frente al mismo tramo del mes anterior, 5 categorías principales), renderizados en código, fuera del prompt de los focos y fuera del historial (allí queda `SPENDING_HISTORY_NOTE`).
 - `vault/capture.py` → `ExtractStore`: guarda los documentos enviados con `#extracto` en la carpeta de extractos.
 
 ### 3.9. Integración MCP (`src/alfred/mcp/client.py`)

@@ -10,10 +10,17 @@ import uuid
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from alfred.llm.base import LLMProvider
-from alfred.llm.errors import QUOTA_RESET_TZ, is_daily_quota_error, next_quota_reset
+from alfred.llm.errors import (
+    QUOTA_RESET_TZ,
+    error_status_code,
+    is_billing_error,
+    is_daily_quota_error,
+    next_quota_reset,
+)
 from alfred.llm.types import (
     GenerateOptions,
     LLMResponse,
@@ -36,6 +43,40 @@ def clean_schema_for_gemini(schema: Dict[str, Any]) -> Dict[str, Any]:
     # Eliminar metacampos incompatibles de JSON Schema estándar
     for bad_key in ("$schema", "$id", "$defs", "definitions"):
         cleaned.pop(bad_key, None)
+
+    # JSON Schema permite `type: ["integer", "null"]`; google-genai espera un tipo único + nullable
+    raw_type = cleaned.get("type")
+    if isinstance(raw_type, list):
+        non_null = [t for t in raw_type if isinstance(t, str) and t.lower() != "null"]
+        if any(isinstance(t, str) and t.lower() == "null" for t in raw_type):
+            cleaned["nullable"] = True
+        if non_null:
+            cleaned["type"] = non_null[0]
+        else:
+            cleaned.pop("type", None)
+
+    # Pydantic/FastMCP también emiten `anyOf`/`oneOf` con `{"type": "null"}` para campos opcionales
+    for union_key in ("anyOf", "oneOf"):
+        variants = cleaned.get(union_key)
+        if isinstance(variants, list):
+            non_null_variants = [
+                v for v in variants if not (isinstance(v, dict) and v.get("type") == "null")
+            ]
+            has_null = len(non_null_variants) < len(variants)
+            if len(non_null_variants) == 1 and isinstance(non_null_variants[0], dict):
+                merged = clean_schema_for_gemini(non_null_variants[0])
+                cleaned.pop(union_key, None)
+                for key, val in merged.items():
+                    cleaned.setdefault(key, val)
+                if has_null:
+                    cleaned["nullable"] = True
+            else:
+                cleaned[union_key] = [
+                    clean_schema_for_gemini(v) if isinstance(v, dict) else v
+                    for v in non_null_variants
+                ]
+                if has_null:
+                    cleaned["nullable"] = True
 
     if "properties" in cleaned and "type" not in cleaned:
         cleaned["type"] = "object"
@@ -286,28 +327,53 @@ class GeminiProvider(LLMProvider):
                         QUOTA_RESET_TZ
                     ).timestamp()
 
-                is_transient = is_daily_quota or any(
-                    code in err_str
-                    for code in (
-                        "429",
-                        "503",
-                        "ResourceExhausted",
-                        "ServiceUnavailable",
-                        "rate limit",
-                        "overloaded",
-                        "UNAVAILABLE",
+                # El código sale del error, no de buscar «500» en el texto: un 400 cuyo mensaje
+                # cite una cifra o un estado no es transitorio
+                status = error_status_code(e)
+                is_other_client_error = (
+                    status is not None and 400 <= status < 500 and status not in (408, 429)
+                )
+                is_timeout = isinstance(e, TimeoutError) or (
+                    not is_other_client_error
+                    and (
+                        status in (408, 504)
+                        or any(mark in err_str for mark in ("DEADLINE_EXCEEDED", "timed out"))
                     )
                 )
-                next_model = candidates[min(attempt, len(candidates) - 1)]
-                can_retry = (
-                    is_transient
-                    and attempt < retries
-                    and not (is_daily_quota and next_model == model_to_use)
+                is_server_error = isinstance(e, genai_errors.ServerError) or (
+                    not is_other_client_error
+                    and (
+                        status in (500, 502, 503)
+                        or any(
+                            mark in err_str
+                            for mark in (
+                                "INTERNAL",
+                                "ServiceUnavailable",
+                                "overloaded",
+                                "UNAVAILABLE",
+                            )
+                        )
+                    )
                 )
+                is_rate_limited = status == 429 or (
+                    not is_other_client_error
+                    and any(mark in err_str for mark in ("ResourceExhausted", "rate limit"))
+                )
+                is_transient = not is_billing_error(err_str) and (
+                    is_daily_quota or is_timeout or is_server_error or is_rate_limited
+                )
+                next_model = candidates[min(attempt, len(candidates) - 1)]
+                stop_same_model = (is_daily_quota or is_timeout) and next_model == model_to_use
+                can_retry = is_transient and attempt < retries and not stop_same_model
                 if can_retry:
+                    code_hint = getattr(e, "code", None)
+                    err_label = (
+                        f"{type(e).__name__} ({code_hint})" if code_hint else type(e).__name__
+                    )
                     logger.warning(
-                        "Cuota/error transitorio en '%s' (intento %d/%d). Conmutando a '%s'...",
+                        "Error transitorio en '%s' (%s, intento %d/%d). Conmutando a '%s'...",
                         model_to_use,
+                        err_label,
                         attempt,
                         retries,
                         next_model,
@@ -316,9 +382,11 @@ class GeminiProvider(LLMProvider):
                         await asyncio.sleep(delay)
                         delay *= 2.0
                 else:
-                    logger.error(
-                        "Error al invocar API de Gemini (%s): %s", model_to_use, type(e).__name__
+                    code_hint = getattr(e, "code", None)
+                    err_label = (
+                        f"{type(e).__name__} ({code_hint})" if code_hint else type(e).__name__
                     )
+                    logger.error("Error al invocar API de Gemini (%s): %s", model_to_use, err_label)
                     raise
 
         if raw_response is None:

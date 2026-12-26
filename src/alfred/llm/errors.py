@@ -1,11 +1,27 @@
 """Clasificación de errores del proveedor LLM para mostrarlos sin volcar trazas al usuario."""
 
+import re
 from datetime import datetime, time, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
 # Las cuotas diarias de la API de Gemini se reinician a medianoche del Pacífico
 QUOTA_RESET_TZ = ZoneInfo("America/Los_Angeles")
+
+
+# El código HTTP va al principio del mensaje («503 UNAVAILABLE…») o en el cuerpo («'code': 503»)
+_STATUS_CODE_RE = re.compile(r"""^\s*([1-5]\d{2})\b|["']code["']:\s*([1-5]\d{2})\b""")
+
+
+def error_status_code(error: BaseException) -> Optional[int]:
+    """Código HTTP del error del proveedor, o None; nunca un número suelto del mensaje."""
+    code = getattr(error, "code", None)
+    if isinstance(code, int) and not isinstance(code, bool):
+        return code
+    match = _STATUS_CODE_RE.search(str(error))
+    if not match:
+        return None
+    return int(match.group(1) or match.group(2))
 
 
 def is_daily_quota_error(error_text: str) -> bool:
@@ -57,12 +73,21 @@ def describe_llm_error(
         return (
             "⏳ Gemini está limitando las peticiones por minuto. Inténtelo de nuevo en un minuto."
         )
-    if "UNAVAILABLE" in text or "overloaded" in text:
-        return "🌩️ Los servidores de Gemini están saturados. Inténtelo de nuevo en unos minutos."
+    status = error_status_code(error)
     if (
         isinstance(error, TimeoutError)
         or "timed out" in text.lower()
         or "timeout" in type(error).__name__.lower()
+        or "DEADLINE_EXCEEDED" in text
+        or status == 504
     ):
         return "⏱️ Gemini ha tardado demasiado en responder. Inténtelo de nuevo en un momento."
+    if (
+        "UNAVAILABLE" in text
+        or "overloaded" in text
+        or "INTERNAL" in text
+        or type(error).__name__ == "ServerError"
+        or status in (500, 502, 503)
+    ):
+        return "🌩️ Los servidores de Gemini están saturados o devolviendo un error temporal. Inténtelo de nuevo en unos minutos."
     return None

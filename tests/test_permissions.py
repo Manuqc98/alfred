@@ -13,7 +13,7 @@ tools:
   vault_read_note: auto
   vault_write_note: confirm
   obsidian_delete_file: confirm_destructive
-  broker_live_login: deny
+  hevy_delete_account: deny
 """
     )
 
@@ -22,7 +22,7 @@ tools:
     assert gate.get_level("vault_read_note") == PermissionLevel.AUTO
     assert gate.get_level("vault_write_note") == PermissionLevel.CONFIRM
     assert gate.get_level("obsidian_delete_file") == PermissionLevel.CONFIRM_DESTRUCTIVE
-    assert gate.get_level("broker_live_login") == PermissionLevel.DENY
+    assert gate.get_level("hevy_delete_account") == PermissionLevel.DENY
 
     # Herramienta no registrada en yaml -> fail-safe CONFIRM por defecto
     assert gate.get_level("herramienta_desconocida") == PermissionLevel.CONFIRM
@@ -35,7 +35,7 @@ def test_permission_gate_filter_deny(tmp_path):
         """
 tools:
   vault_search: auto
-  broker_live_login: deny
+  hevy_delete_account: deny
   obsidian_execute_command: deny
 """
     )
@@ -43,7 +43,7 @@ tools:
 
     tools = [
         ToolSpec(name="vault_search", description="Buscar", parameters={}),
-        ToolSpec(name="broker_live_login", description="2FA", parameters={}),
+        ToolSpec(name="hevy_delete_account", description="Borrar cuenta", parameters={}),
         ToolSpec(name="obsidian_execute_command", description="Exec", parameters={}),
     ]
 
@@ -90,10 +90,45 @@ def test_default_permissions_file():
             "gmail_read_thread",
         ):
             assert gate.get_level(name) == PermissionLevel.AUTO, name
+        # Drive: listar es libre; subir saca un fichero del portátil y pide confirmación
+        assert gate.get_level("drive_search") == PermissionLevel.AUTO
+        assert gate.get_level("drive_upload") == PermissionLevel.CONFIRM
         # Gmail es solo lectura: no hay herramientas de envío registradas como auto
         assert gate.get_level("gmail_send") == PermissionLevel.CONFIRM
-        assert gate.get_level("broker_live_login") == PermissionLevel.DENY
         assert gate.get_level("hevy_delete_account") == PermissionLevel.DENY
+
+
+FOLIO_LEDGER_TOOLS = (
+    "ledger_import_status",
+    "ledger_balances",
+    "ledger_positions",
+    "ledger_net_worth",
+    "ledger_consents",
+    "ledger_spending",
+    "ledger_kpis",
+)
+
+
+# Prefijos de las herramientas financieras de segundo-cerebro retiradas (ADR-030)
+RETIRED_FINANCE_PREFIXES = ("finance", "broker", "openbanking")
+
+
+def test_folio_ledger_tools_are_the_only_finance_tools():
+    """Folio (ADR-028/029/030): solo las 6 lecturas agregadas, en auto; nada legado en el YAML."""
+    from pathlib import Path
+
+    import yaml
+
+    config = Path("config/permissions.yaml")
+    raw = yaml.safe_load(config.read_text(encoding="utf-8"))["tools"]
+    gate = PermissionGate(config_path=config)
+    for name in FOLIO_LEDGER_TOOLS:
+        assert gate.get_level(name) == PermissionLevel.AUTO, name
+    # Las ledger_* del YAML son exactamente las 6 de Folio y todas en auto
+    ledger = {n: level for n, level in raw.items() if n.startswith("ledger_")}
+    assert ledger == dict.fromkeys(FOLIO_LEDGER_TOOLS, "auto")
+    # Ninguna clave de las finanzas legadas sigue registrada (ni siquiera en deny)
+    assert not [n for n in raw if n.split("_", 1)[0] in RETIRED_FINANCE_PREFIXES]
 
 
 def test_permission_gate_fail_closed_on_missing_file(tmp_path):

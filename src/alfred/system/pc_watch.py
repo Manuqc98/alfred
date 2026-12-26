@@ -1,4 +1,5 @@
-"""Vigilante del PC: comprobaciones locales sin LLM (systemd, ficheros recientes, discos, batería).
+"""Vigilante del PC: comprobaciones locales sin LLM (systemd, timers, ficheros recientes, discos,
+batería y memoria).
 
 Qué se vigila se declara en `config/pc_watch.yaml`, local y sin versionar (la plantilla es
 `config/pc_watch.example.yaml`). Cada comprobación devuelve sus incidencias, o
@@ -10,9 +11,10 @@ import contextlib
 import glob
 import logging
 import os
+import re
 import shutil
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -27,6 +29,9 @@ SYSTEMCTL_TIMEOUT_SECONDS = 10
 # Las sesiones y scopes de aplicaciones de escritorio fallan a menudo y no interesan
 UNIT_TYPES = ("service", "timer")
 _SCOPE_LABELS = {"user": "usuario", "system": "sistema"}
+TIMER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@_.-]{0,50}\.timer$")
+PRESSURE_PATH = Path("/proc/pressure/memory")
+_PRESSURE_AVG60 = re.compile(r"^some\b.*\bavg60=(\d+(?:\.\d+)?)", re.M)
 
 
 @dataclass(frozen=True)
@@ -190,6 +195,160 @@ def battery_problems(rule: Mapping[str, Any]) -> Optional[List[Problem]]:
     return problems
 
 
+def read_memory_pressure(path: Path = PRESSURE_PATH) -> Optional[float]:
+    """`avg60` de la línea `some` de PSI de memoria (porcentaje), o None si no se puede leer."""
+    try:
+        text = path.read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError):
+        return None
+    match = _PRESSURE_AVG60.search(text)
+    return float(match.group(1)) if match else None
+
+
+def memory_problems(
+    rule: Mapping[str, Any], pressure_path: Path = PRESSURE_PATH
+) -> Tuple[List[Problem], List[str]]:
+    """Regla `memory`: RAM disponible, uso de swap y presión de memoria (PSI)."""
+    problems: List[Problem] = []
+    unknown: List[str] = []
+    min_available = float(rule.get("min_available_percent") or 0)
+    max_swap = float(rule.get("max_swap_percent") or 0)
+    max_pressure = float(rule.get("max_pressure_avg60") or 0)
+    if min_available > 0:
+        mem = psutil.virtual_memory()
+        available = mem.available / mem.total * 100 if mem.total else 100.0
+        if available < min_available:
+            problems.append(
+                Problem(
+                    key="mem:available",
+                    title="Memoria RAM",
+                    text=f"Queda un {available:.0f} % de RAM disponible (mínimo: {min_available:.0f} %).",
+                )
+            )
+    if max_swap > 0:
+        swap = psutil.swap_memory()
+        if swap.total and swap.percent > max_swap:
+            problems.append(
+                Problem(
+                    key="mem:swap",
+                    title="Swap",
+                    text=f"La swap está al {swap.percent:.0f} % (máximo: {max_swap:.0f} %).",
+                )
+            )
+    if max_pressure > 0:
+        pressure = read_memory_pressure(pressure_path)
+        if pressure is None:
+            unknown.append("mem:pressure")
+        elif pressure > max_pressure:
+            problems.append(
+                Problem(
+                    key="mem:pressure",
+                    title="Presión de memoria",
+                    text=(
+                        f"Presión de memoria alta: {pressure:.1f} % del último minuto esperando "
+                        f"memoria (máximo: {max_pressure:.1f} %)."
+                    ),
+                )
+            )
+    return problems, unknown
+
+
+async def _show_timer(unit: str, scope: str) -> Optional[str]:
+    """`systemctl show` del timer con ActiveState y LastTriggerUSec en segundos Unix."""
+    command = ["systemctl", "show", "-p", "ActiveState", "-p", "LastTriggerUSec"]
+    command += ["--timestamp=unix", "--", unit]
+    if scope == "user":
+        command.insert(1, "--user")
+    # UTC y locale C: si systemd ignora --timestamp=unix (255), la fecha llega en formato fijo
+    env = {**os.environ, "TZ": "UTC", "LC_ALL": "C"}
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env
+        )
+    except OSError:
+        return None
+    try:
+        stdout, _ = await asyncio.wait_for(process.communicate(), SYSTEMCTL_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
+        return None
+    if process.returncode != 0:
+        return None
+    return stdout.decode("utf-8", errors="replace")
+
+
+def _parse_trigger_timestamp(value: str) -> Optional[float]:
+    """Segundos Unix de `LastTriggerUSec`: `@<unix>`, `<unix>` o fecha UTC de systemd 255.
+
+    None si el timer nunca se ha disparado (vacío, `n/a`, `0`, `null`) o el valor no se entiende.
+    """
+    raw = value.strip().lstrip("@")
+    try:
+        last = float(raw)
+    except ValueError:
+        try:
+            parsed = datetime.strptime(raw, "%a %Y-%m-%d %H:%M:%S UTC")
+        except ValueError:
+            return None
+        last = parsed.replace(tzinfo=timezone.utc).timestamp()
+    return last if last > 0 else None
+
+
+def evaluate_timer(
+    unit: str, scope: str, max_age_hours: float, output: Optional[str], now: datetime
+) -> Tuple[Optional[Problem], bool]:
+    """(incidencia o None, si se ha podido evaluar) a partir de la salida de `systemctl show`."""
+    if output is None:
+        return None, False
+    fields = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    label = _SCOPE_LABELS.get(scope, scope)
+    key = f"timer:{scope}:{unit}"
+    title = f"{unit} (timer de {label})"
+    state = fields.get("ActiveState", "").strip()
+    if state and state != "active":
+        return Problem(key=key, title=title, text=f"{title} no está activo ({state})."), True
+    last = _parse_trigger_timestamp(fields.get("LastTriggerUSec", ""))
+    if last is None:
+        return None, False  # Nunca se ha disparado: no se puede evaluar
+    age_hours = (now.timestamp() - last) / 3600
+    if age_hours <= max_age_hours:
+        return None, True
+    return (
+        Problem(
+            key=key,
+            title=title,
+            text=f"{title}: no se dispara desde hace {_age(age_hours)} (límite: {_age(max_age_hours)}).",
+        ),
+        True,
+    )
+
+
+async def timer_problems(
+    rules: Sequence[Mapping[str, Any]], now: datetime
+) -> Tuple[List[Problem], List[str]]:
+    """Regla `timers`: cada timer debe estar activo y haberse disparado hace poco."""
+    problems: List[Problem] = []
+    unknown: List[str] = []
+    for rule in rules:
+        if not isinstance(rule, Mapping):
+            continue
+        unit = str(rule.get("unit") or "").strip()
+        scope = str(rule.get("scope") or "user").strip()
+        max_age_hours = float(rule.get("max_age_hours") or 0)
+        if not TIMER_PATTERN.fullmatch(unit) or scope not in _SCOPE_LABELS or max_age_hours <= 0:
+            continue
+        problem, known = evaluate_timer(
+            unit, scope, max_age_hours, await _show_timer(unit, scope), now
+        )
+        if not known:
+            unknown.append(f"timer:{scope}:{unit}")
+        elif problem:
+            problems.append(problem)
+    return problems, unknown
+
+
 async def collect_problems(
     config: Mapping[str, Any], now: datetime
 ) -> Tuple[Dict[str, Problem], Tuple[str, ...]]:
@@ -216,6 +375,16 @@ async def collect_problems(
         problems += await asyncio.to_thread(stale_files, config["fresh_files"], now)
     if config.get("disks"):
         problems += await asyncio.to_thread(low_disks, config["disks"])
+
+    if config.get("timers"):
+        found, not_evaluated = await timer_problems(config["timers"], now)
+        problems += found
+        unknown += not_evaluated
+
+    if isinstance(config.get("memory"), Mapping):
+        found, not_evaluated = memory_problems(config["memory"])
+        problems += found
+        unknown += not_evaluated
 
     if config.get("battery"):
         battery = battery_problems(config["battery"])
