@@ -1008,35 +1008,51 @@ class ProactivityEngine:
                 type(err).__name__,
             )
         vault_notes = await self._regenerate_gym_notes(mcp_manager)
-        folders: Optional[List[Dict[str, Any]]] = None
-        planned: Optional[List[Dict[str, Any]]] = None
-        try:
-            raw_folders = json.loads(await mcp_manager.call_tool("hevy_get_folders", {}))
-            raw_routines = json.loads(await mcp_manager.call_tool("hevy_list_routines", {}))
-            folders = week_folders(raw_folders)
-            planned = week_routines(raw_folders, raw_routines)
-        except Exception as err:
-            logger.warning("Revisión de Hevy: rutinas no disponibles (%s).", type(err).__name__)
 
-        workouts_rows: Optional[List[Dict[str, Any]]] = None
-        exercises_rows: Optional[List[Dict[str, Any]]] = None
-        sets_rows: Optional[List[Dict[str, Any]]] = None
-        try:
-            sql_results = await orchestrator.collect_tool_results(
-                [
-                    ("hevy_query_sql", {"sql_query": workouts_sql(monday)}),
-                    ("hevy_query_sql", {"sql_query": exercises_sql(monday)}),
-                    ("hevy_query_sql", {"sql_query": sets_sql(monday)}),
-                ]
-            )
-            if len(sql_results) > 0 and not getattr(sql_results[0], "is_error", False):
-                workouts_rows = parse_sql_rows(str(sql_results[0].content))
-            if len(sql_results) > 1 and not getattr(sql_results[1], "is_error", False):
-                exercises_rows = parse_sql_rows(str(sql_results[1].content))
-            if len(sql_results) > 2 and not getattr(sql_results[2], "is_error", False):
-                sets_rows = parse_sql_rows(str(sql_results[2].content))
-        except Exception as err:
-            logger.warning("Revisión de Hevy: consultas SQL fallidas (%s).", type(err).__name__)
+        async def _load_plan() -> Tuple[
+            Optional[List[Dict[str, Any]]], Optional[List[Dict[str, Any]]]
+        ]:
+            try:
+                raw_folders_s, raw_routines_s = await asyncio.gather(
+                    mcp_manager.call_tool("hevy_get_folders", {}),
+                    mcp_manager.call_tool("hevy_list_routines", {}),
+                )
+                raw_folders = json.loads(raw_folders_s)
+                raw_routines = json.loads(raw_routines_s)
+                return week_folders(raw_folders), week_routines(raw_folders, raw_routines)
+            except Exception as err:
+                logger.warning("Revisión de Hevy: rutinas no disponibles (%s).", type(err).__name__)
+                return None, None
+
+        async def _load_sql() -> Tuple[
+            Optional[List[Dict[str, Any]]],
+            Optional[List[Dict[str, Any]]],
+            Optional[List[Dict[str, Any]]],
+        ]:
+            w_rows: Optional[List[Dict[str, Any]]] = None
+            e_rows: Optional[List[Dict[str, Any]]] = None
+            s_rows: Optional[List[Dict[str, Any]]] = None
+            try:
+                sql_results = await orchestrator.collect_tool_results(
+                    [
+                        ("hevy_query_sql", {"sql_query": workouts_sql(monday)}),
+                        ("hevy_query_sql", {"sql_query": exercises_sql(monday)}),
+                        ("hevy_query_sql", {"sql_query": sets_sql(monday)}),
+                    ]
+                )
+                if len(sql_results) > 0 and not getattr(sql_results[0], "is_error", False):
+                    w_rows = parse_sql_rows(str(sql_results[0].content))
+                if len(sql_results) > 1 and not getattr(sql_results[1], "is_error", False):
+                    e_rows = parse_sql_rows(str(sql_results[1].content))
+                if len(sql_results) > 2 and not getattr(sql_results[2], "is_error", False):
+                    s_rows = parse_sql_rows(str(sql_results[2].content))
+            except Exception as err:
+                logger.warning("Revisión de Hevy: consultas SQL fallidas (%s).", type(err).__name__)
+            return w_rows, e_rows, s_rows
+
+        (folders, planned), (workouts_rows, exercises_rows, sets_rows) = await asyncio.gather(
+            _load_plan(), _load_sql()
+        )
 
         workouts_md = format_week_workouts(workouts_rows)
         records_md = format_new_records(exercises_rows)
@@ -1123,23 +1139,27 @@ class ProactivityEngine:
         if not planned and not target_folders:
             return "🗂️ No había rutinas ni carpetas «Semana …» que borrar."
 
-        deleted: List[str] = []
-        failed: List[str] = []
-        failed_folder_ids: set[Any] = set()
-        for routine in planned:
+        async def _delete_one_routine(routine: Dict[str, Any]) -> bool:
             try:
                 data = await mcp_manager.call_json(
                     "hevy_delete_routine", {"routine_id": str(routine["id"])}
                 )
-                ok = str(data.get("status", "")).lower() in ("success", "ok")
+                return str(data.get("status", "")).lower() in ("success", "ok")
             except Exception:
-                ok = False
-            if ok:
-                deleted.append(str(routine.get("title")))
-            else:
-                failed.append(str(routine.get("title")))
-                if routine.get("folder_id") is not None:
-                    failed_folder_ids.add(routine.get("folder_id"))
+                return False
+
+        deleted: List[str] = []
+        failed: List[str] = []
+        failed_folder_ids: set[Any] = set()
+        if planned:
+            routine_outcomes = await asyncio.gather(*(_delete_one_routine(r) for r in planned))
+            for routine, ok in zip(planned, routine_outcomes):
+                if ok:
+                    deleted.append(str(routine.get("title")))
+                else:
+                    failed.append(str(routine.get("title")))
+                    if routine.get("folder_id") is not None:
+                        failed_folder_ids.add(routine.get("folder_id"))
 
         deleted_folders: List[str] = []
         failed_folders: List[str] = []

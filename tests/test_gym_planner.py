@@ -340,3 +340,48 @@ async def test_redo_keeps_ids_that_failed_to_delete_for_the_next_redo(setup):
     state = json.loads(await get_state(db, STATE_PREFIX + "2026-11-23") or "{}")
     # El evento antiguo sigue registrado para que el siguiente «Rehacer» lo borre
     assert "ev2" in state["events"].values()
+
+
+async def test_apply_and_remove_execute_independent_mcp_calls_in_parallel(setup):
+    """Crear rutinas/eventos y borrar los anteriores se ejecutan concurrentemente."""
+    import asyncio
+
+    build, _, _, _ = setup
+    mcp = FakeHevyAndCalendar()
+    original_call = mcp.call_tool
+
+    active_create = 0
+    max_active_create = 0
+    active_delete = 0
+    max_active_delete = 0
+
+    async def timed_call(name, arguments):
+        nonlocal active_create, max_active_create, active_delete, max_active_delete
+        if name in ("hevy_create_routine", "gcal_create_event"):
+            active_create += 1
+            max_active_create = max(max_active_create, active_create)
+            await asyncio.sleep(0.03)
+            res = await original_call(name, arguments)
+            active_create -= 1
+            return res
+        if name in ("hevy_delete_routine", "gcal_delete_event"):
+            active_delete += 1
+            max_active_delete = max(max_active_delete, active_delete)
+            await asyncio.sleep(0.03)
+            res = await original_call(name, arguments)
+            active_delete -= 1
+            return res
+        return await original_call(name, arguments)
+
+    mcp.call_tool = timed_call  # type: ignore[method-assign]
+    monday = datetime(2026, 11, 23).date()
+
+    res1 = await build(mcp, Scripted(_plan())).plan_week(monday)
+    assert res1.ok
+    # La sesión crea rutina + evento en paralelo (2 llamadas simultáneas)
+    assert max_active_create >= 2
+
+    res2 = await build(mcp, Scripted(_plan(weight=90))).plan_week(monday)
+    assert res2.ok
+    # Al rehacer, borra rutina previa + evento previo en paralelo
+    assert max_active_delete >= 2
