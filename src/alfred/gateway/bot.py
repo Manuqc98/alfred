@@ -155,6 +155,9 @@ def create_bot_application(
             logger.info("Cerrando sesiones y subprocesos MCP...")
             await mcp_manager.close()
 
+        if transcriber:
+            transcriber.unload_model()
+
     application = (
         Application.builder()
         .token(token)

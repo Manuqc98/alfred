@@ -509,6 +509,14 @@ class Settings(BaseSettings):
         default=None,
         description="Prompt de vocabulario y contexto inicial para Whisper",
     )
+    whisper_idle_unload_seconds: int = Field(
+        default=300,
+        ge=0,
+        description=(
+            "Segundos de inactividad tras una transcripción para descargar Whisper de RAM "
+            "(0 = desactivado)"
+        ),
+    )
 
 
 @lru_cache(maxsize=1)
