@@ -602,3 +602,101 @@ async def test_stdio_entries_keep_their_command_args_and_env(tmp_path, monkeypat
     assert params.args == ["--vault", str(tmp_path)]
     assert params.env["OBSIDIAN_PORT"] == "27124"
     assert manager.get_tools() == []
+
+
+@pytest.mark.asyncio
+async def test_lazy_server_starts_on_demand_and_closes_after_idle(tmp_path, fake_folio_server):
+    """Un servidor lazy expone sus herramientas sin arrancar, conecta al usarlo y cierra al quedar inactivo."""
+    port, seen_auth = fake_folio_server
+    token = _write_token(tmp_path / "token", FAKE_TOKEN)
+    config = tmp_path / "mcp_servers.json"
+    config.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "folio": {
+                        "url": f"http://127.0.0.1:{port}/mcp",
+                        "headers": {"Authorization": "Bearer ${FOLIO_TOKEN}"},
+                        "lazy": True,
+                        "idle_timeout_seconds": 0.1,
+                        "tools": [
+                            {
+                                "name": "ledger_consents",
+                                "description": "Consulta consentimientos",
+                                "parameters": {"type": "object", "properties": {}},
+                            }
+                        ],
+                    }
+                }
+            }
+        )
+    )
+    manager = MCPManager(
+        settings=_settings_with_token(token),
+        config_path=config,
+        init_timeout_seconds=5,
+    )
+    try:
+        await manager.start()
+        # No se ha abierto conexión todavía, pero la herramienta ya es visible para el modelo
+        assert manager.has_tool("ledger_consents")
+        assert "folio" not in manager._sessions
+        assert seen_auth == []
+
+        # Primera llamada: conecta bajo demanda y devuelve datos reales
+        data = await manager.call_json("ledger_consents")
+        assert data["consents"][0]["provider"] == "ing"
+        assert "folio" in manager._sessions
+        calls_after_first = len(seen_auth)
+        assert calls_after_first > 0
+
+        # Tras superar idle_timeout_seconds, la sesión se cierra pero la herramienta sigue registrada
+        for _ in range(30):
+            if "folio" not in manager._sessions:
+                break
+            await asyncio.sleep(0.05)
+        assert "folio" not in manager._sessions
+        assert manager.has_tool("ledger_consents")
+
+        # Segunda llamada tras cierre por inactividad: reconecta sin intervención
+        data2 = await manager.call_json("ledger_consents")
+        assert data2["consents"][0]["provider"] == "ing"
+        assert "folio" in manager._sessions
+        assert len(seen_auth) > calls_after_first
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_eager_servers_connect_in_parallel(tmp_path, monkeypatch):
+    """Los servidores activos arrancan en paralelo en lugar de bloquearse secuencialmente."""
+    config = tmp_path / "mcp_servers.json"
+    config.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "srv_a": {"command": "echo", "args": ["a"]},
+                    "srv_b": {"command": "echo", "args": ["b"]},
+                    "srv_c": {"command": "echo", "args": ["c"]},
+                }
+            }
+        )
+    )
+    settings = Settings(telegram_bot_token="fake:token", telegram_allowed_user_id=123)
+    manager = MCPManager(settings=settings, config_path=config)
+
+    in_flight = 0
+    max_in_flight = 0
+
+    async def fake_connect(s_name, _s_conf):
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        await asyncio.sleep(0.05)
+        in_flight -= 1
+        return True
+
+    monkeypatch.setattr(manager, "_connect", fake_connect)
+    await manager.start()
+
+    assert max_in_flight == 3

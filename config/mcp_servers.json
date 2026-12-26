@@ -29,7 +29,27 @@
       "args": [
         "markitdown-mcp"
       ],
-      "env": {}
+      "env": {},
+      "lazy": true,
+      "idle_timeout_seconds": 300,
+      "tools": [
+        {
+          "name": "convert_to_markdown",
+          "description": "Convert a resource described by an http:, https:, file: or data: URI to markdown",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "title": "Uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "uri"
+            ]
+          }
+        }
+      ]
     },
     "wiz-termo-pvpc": {
       "command": "${HOME}/reposPersonales/wiz-termo-pvpc/.venv/bin/wiz-termo-pvpc-mcp",
