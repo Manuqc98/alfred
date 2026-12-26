@@ -93,7 +93,7 @@ async def test_ask_errors(fake_agy, tmp_path, mode, message):
 
 async def test_ask_kills_agy_after_timeout(fake_agy, tmp_path):
     (tmp_path / "mode").write_text("slow")
-    client = _client(fake_agy, tmp_path, timeout_seconds=1, kill_grace_seconds=0.2)
+    client = _client(fake_agy, tmp_path, timeout_seconds=0.15, kill_grace_seconds=0.05)
     with pytest.raises(AntigravityError, match="sin respuesta"):
         await client.ask("hola")
 
