@@ -344,36 +344,61 @@ class GymPlanner:
     ) -> Tuple[List[str], Dict[str, Any]]:
         """Borra lo que el planificador creó para esa semana y su carpeta «Semana …» (ADR-022)."""
         problems: List[str] = []
+        event_items = list(data.previous.get("events", {}).items())
+        routine_items = list(enumerate(data.replace_routines))
+
+        # Eventos y rutinas son independientes: se borran en paralelo antes de eliminar carpetas
+        event_results, routine_results = await asyncio.gather(
+            asyncio.gather(
+                *(
+                    self._try_json("gcal_delete_event", {"event_id": str(event_id)})
+                    for _, event_id in event_items
+                )
+            ),
+            asyncio.gather(
+                *(
+                    self._try_json("hevy_delete_routine", {"routine_id": str(routine["id"])})
+                    for _, routine in routine_items
+                )
+            ),
+        )
+
         remaining_events: Dict[str, str] = {}
-        for key, event_id in data.previous.get("events", {}).items():
-            if not _status_ok(
-                await self._try_json("gcal_delete_event", {"event_id": str(event_id)})
-            ):
+        for (key, event_id), result in zip(event_items, event_results):
+            if not _status_ok(result):
                 remaining_events[
                     f"prev_{key}" if not str(key).startswith("prev_") else str(key)
                 ] = str(event_id)
 
         remaining_routines: Dict[str, str] = {}
         failed_folder_ids: set[Any] = set()
-        for idx, routine in enumerate(data.replace_routines):
+        for (idx, routine), result in zip(routine_items, routine_results):
             rid = str(routine["id"])
-            result = await self._try_json("hevy_delete_routine", {"routine_id": rid})
             if not _status_ok(result):
                 remaining_routines[f"prev_{idx}"] = rid
                 if routine.get("folder_id") is not None:
                     failed_folder_ids.add(routine.get("folder_id"))
 
         remaining_folder_id: Optional[Any] = None
+        deletable_folders: List[Any] = []
         for folder_id in data.replace_folder_ids:
             if folder_id is None:
                 continue
             if folder_id in failed_folder_ids:
                 remaining_folder_id = folder_id
-                continue
-            if not _status_ok(
-                await self._try_json("hevy_delete_folder", {"folder_id": int(folder_id)})
-            ):
-                remaining_folder_id = folder_id
+            else:
+                deletable_folders.append(folder_id)
+
+        if deletable_folders:
+            folder_results = await asyncio.gather(
+                *(
+                    self._try_json("hevy_delete_folder", {"folder_id": int(fid)})
+                    for fid in deletable_folders
+                )
+            )
+            for folder_id, result in zip(deletable_folders, folder_results):
+                if not _status_ok(result):
+                    remaining_folder_id = folder_id
 
         leftover: Dict[str, Any] = {
             "folder_id": remaining_folder_id,
@@ -433,8 +458,10 @@ class GymPlanner:
             )
         await save()
 
-        for index, session in enumerate(plan.sessions):
-            key = str(index)
+        # Una vez creada la carpeta, las rutinas de Hevy y los eventos de Calendar son independientes
+        async def _create_session(
+            session: Any,
+        ) -> Tuple[Any, Any]:
             arguments: Dict[str, Any] = {
                 "title": routine_title(session),
                 "exercises_json": json.dumps(routine_payload(session), ensure_ascii=False),
@@ -442,38 +469,49 @@ class GymPlanner:
             }
             if created["folder_id"] is not None:
                 arguments["folder_id"] = created["folder_id"]
-            routine = await self._try_json("hevy_create_routine", arguments)
-            routine_id = (
-                (routine.get("data") or {}).get("routineId") if _status_ok(routine) else None
-            )
-            if routine_id:
-                created["routines"][key] = str(routine_id)
-            else:
-                created["errors"].append(
-                    f"No he podido crear la rutina del {session_label(session)}."
-                )
-            await save()
-
             start = datetime.combine(session.date, session.start, tzinfo=self.tz)
             end = datetime.combine(session.date, session.end, tzinfo=self.tz)
-            event = await self._try_json(
-                "gcal_create_event",
-                {
-                    "summary": f"🏋️ Gimnasio - {session.title}",
-                    "start_time": start.isoformat(),
-                    "end_time": end.isoformat(),
-                    "description": f"Rutina de Hevy: {routine_title(session)}",
-                    "location": self.settings.gym_event_location,
-                    "color_id": GYM_COLOR_ID,
-                },
+            routine_res, event_res = await asyncio.gather(
+                self._try_json("hevy_create_routine", arguments),
+                self._try_json(
+                    "gcal_create_event",
+                    {
+                        "summary": f"🏋️ Gimnasio - {session.title}",
+                        "start_time": start.isoformat(),
+                        "end_time": end.isoformat(),
+                        "description": f"Rutina de Hevy: {routine_title(session)}",
+                        "location": self.settings.gym_event_location,
+                        "color_id": GYM_COLOR_ID,
+                    },
+                ),
             )
-            event_id = (event.get("event") or {}).get("id") if _status_ok(event) else None
-            if event_id:
-                created["events"][key] = str(event_id)
-            else:
-                created["errors"].append(
-                    f"No he podido crear el evento del {session_label(session)}."
+            return routine_res, event_res
+
+        if plan.sessions:
+            session_results = await asyncio.gather(
+                *(_create_session(session) for session in plan.sessions)
+            )
+            for index, (session, (routine, event)) in enumerate(
+                zip(plan.sessions, session_results)
+            ):
+                key = str(index)
+                routine_id = (
+                    (routine.get("data") or {}).get("routineId") if _status_ok(routine) else None
                 )
+                if routine_id:
+                    created["routines"][key] = str(routine_id)
+                else:
+                    created["errors"].append(
+                        f"No he podido crear la rutina del {session_label(session)}."
+                    )
+
+                event_id = (event.get("event") or {}).get("id") if _status_ok(event) else None
+                if event_id:
+                    created["events"][key] = str(event_id)
+                else:
+                    created["errors"].append(
+                        f"No he podido crear el evento del {session_label(session)}."
+                    )
             await save()
 
         if self.vault_writer and self.settings.gym_plan_dir.strip():
