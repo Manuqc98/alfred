@@ -159,10 +159,16 @@ class MCPManager:
         self.permission_gate = permission_gate
         self.init_timeout_seconds = init_timeout_seconds
         self.call_timeout_seconds = call_timeout_seconds
-        self._exit_stack: Optional[AsyncExitStack] = None
         self._sessions: Dict[str, ClientSession] = {}
         self._tools: Dict[str, ToolSpec] = {}
         self._tool_to_server: Dict[str, str] = {}
+        self._server_configs: Dict[str, Dict[str, Any]] = {}
+        self._lazy_tools: Dict[str, List[ToolSpec]] = {}
+        self._server_tasks: Dict[str, asyncio.Task[None]] = {}
+        self._server_stop_events: Dict[str, asyncio.Event] = {}
+        self._connect_locks: Dict[str, asyncio.Lock] = {}
+        self._inflight: Dict[str, int] = {}
+        self._idle_tasks: Dict[str, asyncio.Task[None]] = {}
 
     def _load_servers_config(self) -> Dict[str, Any]:
         if not self.config_path.exists():
@@ -196,10 +202,36 @@ class MCPManager:
     def _obsidian_running(self) -> bool:
         return is_obsidian_running(self.settings.obsidian_host, self.settings.obsidian_port)
 
+    def _register_lazy_server(self, s_name: str, s_conf: Dict[str, Any]) -> None:
+        """Registra las herramientas declaradas de un servidor bajo demanda sin arrancar su proceso."""
+        declared: List[ToolSpec] = []
+        for raw_tool in s_conf.get("tools") or []:
+            tool_name = str(raw_tool.get("name", "")).strip()
+            if not tool_name:
+                continue
+            spec = ToolSpec(
+                name=tool_name,
+                description=str(raw_tool.get("description") or ""),
+                parameters=dict(raw_tool.get("parameters") or {}),
+            )
+            declared.append(spec)
+            self._tools[spec.name] = spec
+            self._tool_to_server[spec.name] = s_name
+
+        self._lazy_tools[s_name] = declared
+        idle = s_conf.get("idle_timeout_seconds", 0)
+        logger.info(
+            "Servidor MCP '%s' en modo bajo demanda (%d herramientas declaradas; idle=%ss).",
+            s_name,
+            len(declared),
+            idle,
+        )
+
     async def start(self) -> None:
-        """Inicializa las conexiones a todos los servidores MCP configurados."""
+        """Inicializa en paralelo los servidores MCP activos y registra los diferidos."""
         servers = self._load_servers_config()
-        self._exit_stack = AsyncExitStack()
+        self._server_configs = dict(servers)
+        eager: List[tuple[str, Dict[str, Any]]] = []
 
         for s_name, s_conf in servers.items():
             if s_conf.get("disabled", False):
@@ -214,18 +246,26 @@ class MCPManager:
                 )
                 continue
 
-            await self._connect(s_name, s_conf)
+            if s_conf.get("lazy", False):
+                self._register_lazy_server(s_name, s_conf)
+                continue
+
+            eager.append((s_name, s_conf))
+
+        if eager:
+            await asyncio.gather(*(self._connect(s_name, s_conf) for s_name, s_conf in eager))
 
     async def connect_server(self, name: str) -> bool:
         """Conecta en caliente un servidor configurado (p. ej. mcp-obsidian tras abrir Obsidian)."""
-        if name in self._sessions:
-            return True
-        conf = self._load_servers_config().get(name)
-        if not conf or conf.get("disabled", False):
-            return False
-        if self._exit_stack is None:
-            self._exit_stack = AsyncExitStack()
-        return await self._connect(name, conf)
+        lock = self._connect_locks.setdefault(name, asyncio.Lock())
+        async with lock:
+            if name in self._sessions:
+                return True
+            conf = self._server_configs.get(name) or self._load_servers_config().get(name)
+            if not conf or conf.get("disabled", False):
+                return False
+            self._server_configs[name] = conf
+            return await self._connect(name, conf)
 
     @staticmethod
     def _stdio_params(s_conf: Dict[str, Any], env_map: Dict[str, str]) -> StdioServerParameters:
@@ -296,63 +336,162 @@ class MCPManager:
         )
 
     async def _connect(self, s_name: str, s_conf: Dict[str, Any]) -> bool:
-        assert self._exit_stack is not None
-        env_map = self._env_map()
-        server_stack = AsyncExitStack()
-        try:
-            logger.info("Conectando con servidor MCP '%s'...", s_name)
-            if s_conf.get("url"):
-                streams = await self._open_http(s_name, s_conf, env_map, server_stack)
-                if streams is None:
-                    return False
-                read_stream, write_stream = streams
-            else:
-                read_stream, write_stream = await server_stack.enter_async_context(
-                    stdio_client(self._stdio_params(s_conf, env_map))
-                )
-            session = await server_stack.enter_async_context(
-                ClientSession(read_stream, write_stream)
-            )
-            await asyncio.wait_for(session.initialize(), timeout=self.init_timeout_seconds)
-            tools_res = await asyncio.wait_for(
-                session.list_tools(), timeout=self.init_timeout_seconds
-            )
-            self._exit_stack.push_async_exit(server_stack.pop_all())
-            self._sessions[s_name] = session
-
-            for tool in tools_res.tools:
-                schema = getattr(tool, "input_schema", getattr(tool, "inputSchema", {})) or {}
-                spec = ToolSpec(
-                    name=tool.name,
-                    description=tool.description or "",
-                    parameters=schema,
-                )
-                self._tools[tool.name] = spec
-                self._tool_to_server[tool.name] = s_name
-
-            logger.info(
-                "Servidor MCP '%s' conectado con éxito (%d herramientas registradas).",
-                s_name,
-                len(tools_res.tools),
-            )
+        if s_name in self._sessions:
             return True
-        except (Exception, asyncio.CancelledError) as e:
-            # El transporte HTTP falla dentro de un grupo de tareas de anyio: su error llega aquí
-            # como cancelación y solo al cerrar la pila en esta misma tarea aflora el fallo real
-            error: BaseException = e
+
+        loop = asyncio.get_running_loop()
+        ready: asyncio.Future[bool] = loop.create_future()
+        stop_event = asyncio.Event()
+
+        async def _owner() -> None:
+            env_map = self._env_map()
+            server_stack = AsyncExitStack()
+            try:
+                logger.info("Conectando con servidor MCP '%s'...", s_name)
+                if s_conf.get("url"):
+                    streams = await self._open_http(s_name, s_conf, env_map, server_stack)
+                    if streams is None:
+                        if not ready.done():
+                            ready.set_result(False)
+                        return
+                    read_stream, write_stream = streams
+                else:
+                    read_stream, write_stream = await server_stack.enter_async_context(
+                        stdio_client(self._stdio_params(s_conf, env_map))
+                    )
+                session = await server_stack.enter_async_context(
+                    ClientSession(read_stream, write_stream)
+                )
+                await asyncio.wait_for(session.initialize(), timeout=self.init_timeout_seconds)
+                tools_res = await asyncio.wait_for(
+                    session.list_tools(), timeout=self.init_timeout_seconds
+                )
+                self._sessions[s_name] = session
+
+                for tool in tools_res.tools:
+                    schema = getattr(tool, "input_schema", getattr(tool, "inputSchema", {})) or {}
+                    spec = ToolSpec(
+                        name=tool.name,
+                        description=tool.description or "",
+                        parameters=schema,
+                    )
+                    self._tools[tool.name] = spec
+                    self._tool_to_server[tool.name] = s_name
+
+                logger.info(
+                    "Servidor MCP '%s' conectado con éxito (%d herramientas registradas).",
+                    s_name,
+                    len(tools_res.tools),
+                )
+                if not ready.done():
+                    ready.set_result(True)
+                await stop_event.wait()
+            except (Exception, asyncio.CancelledError) as e:
+                # El transporte HTTP falla dentro de un grupo de tareas de anyio: su error llega
+                # aquí como cancelación y solo al cerrar la pila en esta misma tarea aflora el fallo
+                error: BaseException = e
+                try:
+                    await server_stack.aclose()
+                except Exception as close_error:
+                    error = close_error
+                if isinstance(error, asyncio.CancelledError):
+                    if not ready.done():
+                        ready.set_result(False)
+                    raise
+                if s_conf.get("url"):
+                    # Transporte HTTP: solo el tipo; el mensaje podría incluir valores de cabecera
+                    detail = _error_type_name(error)
+                else:
+                    detail = _describe_error(error)
+                logger.error("Error al conectar con servidor MCP '%s': %s", s_name, detail)
+                if not ready.done():
+                    ready.set_result(False)
+                return
+
             try:
                 await server_stack.aclose()
             except Exception as close_error:
-                error = close_error
-            if isinstance(error, asyncio.CancelledError):
-                raise
-            if s_conf.get("url"):
-                # Transporte HTTP: solo el tipo; el mensaje podría incluir valores de cabecera
-                detail = _error_type_name(error)
-            else:
-                detail = _describe_error(error)
-            logger.error("Error al conectar con servidor MCP '%s': %s", s_name, detail)
+                logger.debug("Aviso al cerrar sesión MCP '%s': %s", s_name, close_error)
+
+        # Cada servidor vive en su propia tarea para permitir arranque paralelo y cierre individual
+        # respetando la afinidad de tarea que exige anyio para sus cancel scopes.
+        owner_task = asyncio.create_task(_owner(), name=f"mcp-owner-{s_name}")
+        try:
+            connected = await ready
+        except asyncio.CancelledError:
+            owner_task.cancel()
+            try:
+                await owner_task
+            except asyncio.CancelledError:
+                pass
+            raise
+
+        if not connected:
+            try:
+                await owner_task
+            except Exception:
+                pass
             return False
+
+        self._server_tasks[s_name] = owner_task
+        self._server_stop_events[s_name] = stop_event
+        return True
+
+    async def _disconnect_server(self, s_name: str, *, restore_lazy_tools: bool) -> None:
+        """Cierra la sesión y el subproceso de un servidor concreto."""
+        idle_task = self._idle_tasks.pop(s_name, None)
+        if idle_task is not None and idle_task is not asyncio.current_task():
+            idle_task.cancel()
+
+        self._sessions.pop(s_name, None)
+        stop_event = self._server_stop_events.pop(s_name, None)
+        owner_task = self._server_tasks.pop(s_name, None)
+
+        if stop_event is not None:
+            stop_event.set()
+        if owner_task is not None:
+            try:
+                await owner_task
+            except Exception as e:
+                logger.debug("Aviso al detener tarea MCP '%s': %s", s_name, e)
+
+        for tool_name in [t for t, srv in self._tool_to_server.items() if srv == s_name]:
+            self._tool_to_server.pop(tool_name, None)
+            self._tools.pop(tool_name, None)
+
+        if restore_lazy_tools and s_name in self._lazy_tools:
+            for spec in self._lazy_tools[s_name]:
+                self._tools[spec.name] = spec
+                self._tool_to_server[spec.name] = s_name
+
+    def _schedule_idle_disconnect(self, s_name: str) -> None:
+        """Programa el cierre automático de un servidor bajo demanda tras inactividad."""
+        conf = self._server_configs.get(s_name, {})
+        idle_timeout = float(conf.get("idle_timeout_seconds", 0) or 0)
+        if idle_timeout <= 0:
+            return
+
+        prev = self._idle_tasks.pop(s_name, None)
+        if prev is not None and not prev.done():
+            prev.cancel()
+
+        async def _idle_close() -> None:
+            try:
+                await asyncio.sleep(idle_timeout)
+            except asyncio.CancelledError:
+                return
+            lock = self._connect_locks.setdefault(s_name, asyncio.Lock())
+            async with lock:
+                if self._inflight.get(s_name, 0) > 0 or s_name not in self._sessions:
+                    return
+                logger.info(
+                    "Servidor MCP bajo demanda '%s' inactivo tras %.0fs; cerrando para liberar RAM.",
+                    s_name,
+                    idle_timeout,
+                )
+                await self._disconnect_server(s_name, restore_lazy_tools=True)
+
+        self._idle_tasks[s_name] = asyncio.create_task(_idle_close(), name=f"mcp-idle-{s_name}")
 
     def get_tools(self) -> List[ToolSpec]:
         """Devuelve la lista de herramientas descubiertas en todos los servidores activos."""
@@ -473,8 +612,21 @@ class MCPManager:
                 raise PermissionError(f"Herramienta '{name}' denegada por política de seguridad.")
 
         server_name = self._tool_to_server.get(name)
-        if not server_name or server_name not in self._sessions:
+        if not server_name:
             raise ValueError(f"Herramienta '{name}' no disponible o su servidor no está conectado.")
+
+        is_lazy = server_name in self._lazy_tools
+        if server_name not in self._sessions:
+            if not is_lazy or not await self.connect_server(server_name):
+                raise ValueError(
+                    f"Herramienta '{name}' no disponible o su servidor no está conectado."
+                )
+
+        if is_lazy:
+            prev_idle = self._idle_tasks.pop(server_name, None)
+            if prev_idle is not None and not prev_idle.done():
+                prev_idle.cancel()
+            self._inflight[server_name] = self._inflight.get(server_name, 0) + 1
 
         logger.info("Ejecutando herramienta MCP '%s' en servidor '%s'...", name, server_name)
         try:
@@ -500,16 +652,34 @@ class MCPManager:
                 if fallback is not None:
                     return fallback
             raise
+        finally:
+            if is_lazy:
+                remaining = max(0, self._inflight.get(server_name, 1) - 1)
+                self._inflight[server_name] = remaining
+                if remaining == 0 and server_name in self._sessions:
+                    self._schedule_idle_disconnect(server_name)
 
     async def close(self) -> None:
         """Cierra todas las sesiones MCP de forma limpia."""
-        if self._exit_stack:
-            try:
-                await self._exit_stack.aclose()
-            except Exception as e:
-                logger.debug("Aviso al cerrar AsyncExitStack de MCP: %s", e)
-            finally:
-                self._sessions.clear()
-                self._tools.clear()
-                self._tool_to_server.clear()
-                logger.info("Sesiones MCP cerradas limpiamente.")
+        had_state = bool(self._server_tasks or self._sessions or self._idle_tasks)
+        for idle_task in list(self._idle_tasks.values()):
+            if not idle_task.done():
+                idle_task.cancel()
+        self._idle_tasks.clear()
+
+        if self._server_tasks:
+            await asyncio.gather(
+                *(
+                    self._disconnect_server(s_name, restore_lazy_tools=False)
+                    for s_name in list(self._server_tasks)
+                )
+            )
+
+        self._sessions.clear()
+        self._tools.clear()
+        self._tool_to_server.clear()
+        self._lazy_tools.clear()
+        self._server_configs.clear()
+        self._inflight.clear()
+        if had_state:
+            logger.info("Sesiones MCP cerradas limpiamente.")
