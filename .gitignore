@@ -90,3 +90,6 @@ config/document_routes.yaml
 # Paquetes de la app Android (firmados con la clave local)
 *.apk
 *.aab
+
+# Agent eval results
+evals/results/

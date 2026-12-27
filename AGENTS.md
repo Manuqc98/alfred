@@ -7,6 +7,13 @@
 
 Léelo entero antes de actuar y después abre solo los documentos de [`docs/index.md`](docs/index.md) que pida tu tarea.
 
+> **Gotchas críticos (fallos reales del historial — léelo primero):**
+> - **Ruta del repo:** trabaja siempre en `reposPersonales/alfred` (nunca uses el nombre antiguo del proyecto ni lo menciones en código/docs).
+> - **Sin CLI `sqlite3` ni secretos en consola:** inspecciona SQLite con `uv run python -c "import sqlite3; ..."` y jamás imprimas `.env` ni `.get_secret_value()`.
+> - **Tipado `mypy`:** `MCPManager.call_json()`, `db.get_json()` y `context.bot_data` requieren *narrowing* (`isinstance(x, dict)`) antes de `.get()`; usa `rows = list(await cur.fetchall())` con `aiosqlite`.
+> - **Tests sin `from tests.*`:** `tests/` no es paquete importable; define fakes autocontenidos y nunca leas `.env` real.
+> - **Verificación rápida tras editar:** `python3 tools/verify.py --no-tests` (<1 s) y `python3 evals/check_invariants.py` (invariantes de imports, permisos y naming).
+
 ---
 
 ## 0. Equipo de subagentes, flujo multi-modelo y T3 Code (`t3.json`)
