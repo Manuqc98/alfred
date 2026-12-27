@@ -204,6 +204,7 @@ async def test_list_failed_units_builds_the_command_and_survives_failures(monkey
             self.returncode = returncode
             self.hang = hang
             self.killed = False
+            self.waited = False
 
         async def communicate(self):
             if self.hang:
@@ -212,6 +213,9 @@ async def test_list_failed_units_builds_the_command_and_survives_failures(monkey
 
         def kill(self):
             self.killed = True
+
+        async def wait(self):
+            self.waited = True
 
     processes = [Process(), Process(returncode=1), Process(hang=True)]
 
@@ -240,7 +244,43 @@ async def test_list_failed_units_builds_the_command_and_survives_failures(monkey
     assert "--user" not in commands[1]
     assert await pc_watch._list_failed_units("system") is None  # Se cuelga: se mata
     assert hung.killed
+    assert hung.waited
     assert await pc_watch._list_failed_units("system") is None  # systemctl no existe
+
+
+@pytest.mark.asyncio
+async def test_timer_problems_batches_same_scope_in_single_systemctl_call(monkeypatch):
+    commands = []
+    now = datetime(2026, 12, 27, 8, 0)
+    fresh = int(now.timestamp()) - 300
+    stale = int(now.timestamp()) - 48 * 3600
+
+    class BatchProcess:
+        returncode = 0
+
+        async def communicate(self):
+            body = (
+                f"Id=a.timer\nActiveState=active\nLastTriggerUSec=@{fresh}\n\n"
+                f"Id=b.timer\nActiveState=active\nLastTriggerUSec=@{stale}\n"
+            )
+            return body.encode(), b""
+
+    async def fake_exec(*command, **kwargs):
+        commands.append(command)
+        return BatchProcess()
+
+    monkeypatch.setattr(pc_watch.asyncio, "create_subprocess_exec", fake_exec)
+    problems, unknown = await pc_watch.timer_problems(
+        [
+            {"unit": "a.timer", "scope": "user", "max_age_hours": 24},
+            {"unit": "b.timer", "scope": "user", "max_age_hours": 24},
+        ],
+        now,
+    )
+    assert len(commands) == 1
+    assert commands[0][-2:] == ("a.timer", "b.timer")
+    assert unknown == []
+    assert [p.key for p in problems] == ["timer:user:b.timer"]
 
 
 def test_advance_state_alerts_on_the_second_check_and_reports_recovery():
