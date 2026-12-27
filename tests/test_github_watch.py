@@ -773,3 +773,33 @@ async def test_engine_sends_ci_alert_when_jobs_fail_and_skips_jobs_for_already_s
     # Siguiente revisión con el mismo fallo ya avisado: no vuelve a pedir /jobs
     assert await engine.run_watcher(GITHUB_WATCHER, now=_at(13)) == []
     assert len(job_requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_fetch_snapshots_runs_concurrently_and_preserves_order():
+    import asyncio
+
+    active = 0
+    max_active = 0
+    repos = [f"acme/repo-{i}" for i in range(5)]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        if request.url.path.endswith("/actions/runs"):
+            return httpx.Response(200, json={"workflow_runs": []})
+        return httpx.Response(200, json=[])
+
+    async with httpx.AsyncClient(
+        base_url=github_watch.API_ROOT, transport=httpx.MockTransport(handler)
+    ) as client:
+        result = await github_watch.fetch_snapshots(client, repos)
+
+    assert max_active >= 2
+    assert max_active <= github_watch.MAX_CONCURRENT_REQUESTS
+    assert [snap.repo for snap in result.snapshots] == repos
+    assert result.failures == 0
+    assert result.denied == 0
