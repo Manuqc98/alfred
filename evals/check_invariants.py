@@ -14,6 +14,7 @@ Uso:
 from __future__ import annotations
 
 import ast
+import os
 import re
 import subprocess
 import sys
@@ -39,11 +40,18 @@ def _python_bin(repo_root: Path) -> str:
 def check_isolated_imports(repo_root: Path = RAIZ) -> List[str]:
     """Importa cada módulo crítico en un subproceso limpio para atrapar ciclos de importación."""
     py = _python_bin(repo_root)
+    src_dir = str(repo_root / "src")
+    prev_py_path = os.environ.get("PYTHONPATH", "")
+    env = {
+        **os.environ,
+        "PYTHONPATH": f"{src_dir}{os.pathsep}{prev_py_path}" if prev_py_path else src_dir,
+    }
     errors: List[str] = []
     for mod in ISOLATED_MODULES:
         proc = subprocess.run(
             [py, "-c", f"import {mod}"],
             cwd=repo_root,
+            env=env,
             capture_output=True,
             text=True,
             check=False,

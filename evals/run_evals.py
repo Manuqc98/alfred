@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -29,6 +30,17 @@ import yaml
 RAIZ = Path(__file__).resolve().parents[1]
 CASES_FILE = RAIZ / "evals" / "cases.yaml"
 RESULTS_DIR = RAIZ / "evals" / "results"
+
+
+def _worktree_env(worktree: Path) -> Dict[str, str]:
+    """Entorno seguro para worktrees: bloquea `uv sync` sobre `.venv` compartido y prioriza `wt/src`."""
+    src_dir = str(worktree / "src")
+    prev = os.environ.get("PYTHONPATH", "")
+    return {
+        **os.environ,
+        "UV_NO_SYNC": "1",
+        "PYTHONPATH": f"{src_dir}{os.pathsep}{prev}" if prev else src_dir,
+    }
 
 
 def load_cases(path: Path = CASES_FILE, only: Sequence[str] = ()) -> List[Dict[str, Any]]:
@@ -92,6 +104,7 @@ def grade_check(
         proc = subprocess.run(
             cmd,
             cwd=worktree,
+            env=_worktree_env(worktree),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -146,6 +159,7 @@ def run_case(
                 proc = subprocess.run(
                     cmd,
                     cwd=wt,
+                    env=_worktree_env(wt),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
