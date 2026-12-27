@@ -55,8 +55,27 @@ def build_agent_command(agent: str, prompt: str) -> List[str]:
             "acceptEdits",
         ]
     if agent == "agy":
-        return ["agy", "-p", prompt, "--output-format", "json"]
+        return [
+            "agy",
+            "-p",
+            prompt,
+            "--output-format",
+            "json",
+            "--dangerously-skip-permissions",
+            "--disable-slash-commands",
+        ]
     raise ValueError(f"Agente no soportado: {agent!r} (usa 'claude' o 'agy')")
+
+
+def detect_agent_error(agent_rc: int, trace_text: str) -> str | None:
+    """Detecta fallos de ejecución o autenticación del agente para evitar falsos positivos."""
+    if agent_rc != 0:
+        return f"agent exited with code {agent_rc}"
+    if '"authentication_failed"' in trace_text or "Failed to authenticate" in trace_text:
+        return "agent authentication failed"
+    if '"is_error":true' in trace_text or '"is_error": true' in trace_text:
+        return "agent reported is_error=true"
+    return None
 
 
 def grade_check(
@@ -147,15 +166,46 @@ def run_case(
                 check=False,
             )
             diff_text = diff_proc.stdout or ""
+            status_proc = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=wt,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            has_changes = bool((status_proc.stdout or "").strip())
 
-            check_results = []
-            passed = 0
+            check_results: List[Dict[str, Any]] = []
+            agent_error = detect_agent_error(agent_rc, trace_text)
+            if agent_error is not None:
+                check_results.append({"ok": False, "detail": f"agent_health: {agent_error}"})
+                return {
+                    "id": case_id,
+                    "title": case.get("title", ""),
+                    "agent_rc": agent_rc,
+                    "passed_checks": 0,
+                    "total_checks": len(case.get("checks", [])) + 1,
+                    "score": 0.0,
+                    "passed": False,
+                    "duration_s": round(time.monotonic() - started, 2),
+                    "checks": check_results,
+                }
+
+            if case.get("require_changes", False):
+                check_results.append(
+                    {
+                        "ok": has_changes,
+                        "detail": "require_changes: ok"
+                        if has_changes
+                        else "require_changes: el agente no modificó ningún fichero",
+                    }
+                )
+
             for chk in case.get("checks", []):
                 ok, msg = grade_check(chk, worktree=wt, trace_text=trace_text, diff_text=diff_text)
-                if ok:
-                    passed += 1
                 check_results.append({"ok": ok, "detail": msg})
 
+            passed = sum(1 for r in check_results if r["ok"])
             total = max(len(check_results), 1)
             return {
                 "id": case_id,
