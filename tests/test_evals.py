@@ -61,3 +61,10 @@ def test_grade_check_catches_forbidden_trace_and_diff_patterns(tmp_path: Path) -
         diff_text="+from tests.test_agent import FakeProvider\n",
     )
     assert bad_diff is False
+
+
+def test_detect_agent_error_blocks_auth_and_error_false_positives() -> None:
+    assert runner.detect_agent_error(0, '{"status":"SUCCESS"}') is None
+    assert runner.detect_agent_error(1, "") is not None
+    assert runner.detect_agent_error(0, '{"error":"authentication_failed"}') is not None
+    assert runner.detect_agent_error(0, '{"is_error":true}') is not None
