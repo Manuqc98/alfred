@@ -675,7 +675,7 @@ class MCPManager:
                 prev_idle.cancel()
             self._inflight[server_name] = self._inflight.get(server_name, 0) + 1
 
-        logger.info("Ejecutando herramienta MCP '%s' en servidor '%s'...", name, server_name)
+        logger.debug("Ejecutando herramienta MCP '%s' en servidor '%s'...", name, server_name)
         try:
             combined = await self._execute_session_tool(server_name, name, arguments)
             # Solo en mcp-obsidian y solo si el propio servidor devolvió un error textual de conexión
@@ -683,7 +683,7 @@ class MCPManager:
                 fallback = await self._handle_obsidian_fallback(name, arguments)
                 if fallback is not None:
                     return fallback
-            logger.info(
+            logger.debug(
                 "Herramienta '%s' ejecutada exitosamente (retorno: %d caracteres).",
                 name,
                 len(combined),
