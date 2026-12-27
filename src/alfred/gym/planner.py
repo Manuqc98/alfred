@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -311,6 +311,11 @@ class GymPlanner:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             response = await self.provider.generate(messages=messages, options=options)
             await self.orchestrator.track_usage(response, PLANNER_TASK, self.provider)
+            used_model = response.provider_meta.get("model")
+            if isinstance(used_model, str) and used_model and options.preferred_model is None:
+                # Si el intento 1 conmutó a un modelo de respaldo, mantenerlo en el intento 2
+                # aprovecha la caché implícita del prompt (~27k tokens) y evita repetir un 504.
+                options = replace(options, preferred_model=used_model)
             raw = response.content or ""
             plan: Optional[WeekPlan] = None
             try:

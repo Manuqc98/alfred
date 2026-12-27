@@ -112,6 +112,8 @@ class GenerateOptions:
     thinking_level: Optional[str] = None
     # "application/json" pide al modelo una respuesta que sea solo JSON
     response_mime_type: Optional[str] = None
+    # Si coincide con algún modelo configurado, se intenta primero (ej. mantener caché tras fallback)
+    preferred_model: Optional[str] = None
 
 
 @dataclass

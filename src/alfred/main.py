@@ -43,11 +43,12 @@ def setup_logging(log_level: str = "INFO") -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
         level=numeric_level,
     )
-    # Reducir verbosidad de librerías de red y servidores
+    # Reducir verbosidad de librerías de red, servidores y polling periódico
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("telegram").setLevel(logging.INFO)
     logging.getLogger("mcp").setLevel(logging.WARNING)
+    logging.getLogger("apscheduler.executors.default").setLevel(logging.WARNING)
 
 
 def main() -> None:

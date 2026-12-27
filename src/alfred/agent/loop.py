@@ -10,7 +10,12 @@ from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Se
 from zoneinfo import ZoneInfo
 
 from alfred.agent.budget import BudgetMonitor
-from alfred.agent.prompt import CONSOLIDATION_PROMPT, build_system_prompt, current_time_note
+from alfred.agent.prompt import (
+    CONSOLIDATION_PROMPT,
+    build_background_system_prompt,
+    build_system_prompt,
+    current_time_note,
+)
 from alfred.config import Settings
 from alfred.llm.base import LLMProvider
 from alfred.llm.types import (
@@ -349,11 +354,20 @@ class AgentOrchestrator:
     def _resolve_tone(self, tone: Optional[str]) -> str:
         return str(tone or self.settings.alfred_tone or "jarvis")
 
-    def _system_prompt(self, tone: str, *, include_vault_map: bool = True) -> str:
+    def _system_prompt(
+        self, tone: str, *, include_vault_map: bool = True, compact: bool = False
+    ) -> str:
         profile = memory = vault_map_text = ""
         if self.long_term_memory:
             profile = self.redact(self.long_term_memory.read("user"))
             memory = self.redact(self.long_term_memory.read("memory"))
+        if compact:
+            return build_background_system_prompt(
+                timezone_str=self.settings.timezone,
+                tone=tone,
+                user_profile=profile,
+                long_term_memory=memory,
+            )
         if include_vault_map and self.vault_map:
             try:
                 vault_map_text = self.redact(self.vault_map.get())
@@ -1071,10 +1085,13 @@ class AgentOrchestrator:
             exclude=BACKGROUND_EXCLUDED_TOOLS if include_tools is None else frozenset(),
         )
         has_vault_tools = any(t.name in VAULT_CONTEXT_TOOLS for t in tools)
+        use_compact = include_tools is not None and not tools
         system = (
             system_prompt
             if system_prompt is not None
-            else self._system_prompt(active_tone, include_vault_map=has_vault_tools)
+            else self._system_prompt(
+                active_tone, include_vault_map=has_vault_tools, compact=use_compact
+            )
         )
         messages = [Message.system(system), Message.user(prompt, attachments=attachments)]
         llm = provider or (

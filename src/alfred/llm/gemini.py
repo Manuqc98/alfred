@@ -297,6 +297,11 @@ class GeminiProvider(LLMProvider):
             config_kwargs["tools"] = self._convert_tools(tools)
 
         candidates = self._get_candidate_models()
+        if opts.preferred_model and opts.preferred_model in candidates:
+            candidates = [
+                opts.preferred_model,
+                *(m for m in candidates if m != opts.preferred_model),
+            ]
         retries = max(4, len(candidates))
         delay = 1.0
         raw_response = None
