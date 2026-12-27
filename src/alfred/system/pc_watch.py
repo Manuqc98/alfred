@@ -300,6 +300,9 @@ async def _show_timer(unit: str, scope: str) -> Optional[str]:
     return None if batch is None else batch.get(unit)
 
 
+_DEFAULT_SHOW_TIMER = _show_timer
+
+
 def _parse_trigger_timestamp(value: str) -> Optional[float]:
     """Segundos Unix de `LastTriggerUSec`: `@<unix>`, `<unix>` o fecha UTC de systemd 255.
 
@@ -368,17 +371,24 @@ async def timer_problems(
     if not valid_rules:
         return [], []
 
-    scopes = list(by_scope)
-    batch_results = await asyncio.gather(
-        *(_show_timers_batch(by_scope[scope], scope) for scope in scopes)
-    )
-    outputs_by_scope = dict(zip(scopes, batch_results))
+    if _show_timer is _DEFAULT_SHOW_TIMER:
+        scopes = list(by_scope)
+        batch_results = await asyncio.gather(
+            *(_show_timers_batch(by_scope[scope], scope) for scope in scopes)
+        )
+        outputs_by_scope = dict(zip(scopes, batch_results))
+        raw_outputs: List[Optional[str]] = [
+            None if (sb := outputs_by_scope.get(scope)) is None else sb.get(unit)
+            for unit, scope, _ in valid_rules
+        ]
+    else:
+        raw_outputs = list(
+            await asyncio.gather(*(_show_timer(unit, scope) for unit, scope, _ in valid_rules))
+        )
 
     problems: List[Problem] = []
     unknown: List[str] = []
-    for unit, scope, max_age_hours in valid_rules:
-        scope_batch = outputs_by_scope.get(scope)
-        output = None if scope_batch is None else scope_batch.get(unit)
+    for (unit, scope, max_age_hours), output in zip(valid_rules, raw_outputs):
         problem, known = evaluate_timer(unit, scope, max_age_hours, output, now)
         if not known:
             unknown.append(f"timer:{scope}:{unit}")
