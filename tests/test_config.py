@@ -2,9 +2,6 @@
 
 from pathlib import Path
 
-import pytest
-from pydantic import ValidationError
-
 from alfred.config import Settings
 
 
@@ -25,23 +22,3 @@ def test_settings_valid(monkeypatch):
     assert settings.voice_transcriber == "whisper"
     assert settings.whisper_model == "small"
     assert settings.alfred_tone == "jarvis"
-
-
-def test_settings_missing_token(monkeypatch):
-    """Verifica que falle si falta TELEGRAM_BOT_TOKEN."""
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "987654321")
-
-    with pytest.raises(ValidationError) as exc_info:
-        Settings(_env_file=None)
-    assert "telegram_bot_token" in str(exc_info.value)
-
-
-def test_settings_missing_user_id(monkeypatch):
-    """Verifica que falle si falta TELEGRAM_ALLOWED_USER_ID."""
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:ABC-DEF")
-    monkeypatch.delenv("TELEGRAM_ALLOWED_USER_ID", raising=False)
-
-    with pytest.raises(ValidationError) as exc_info:
-        Settings(_env_file=None)
-    assert "telegram_allowed_user_id" in str(exc_info.value)

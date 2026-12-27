@@ -16,7 +16,7 @@ from alfred.config import Settings
 from alfred.mcp.client import MCPManager, _expand_env_vars, read_token_file
 
 
-def test_expand_env_vars():
+def test_expand_env_vars(monkeypatch):
     """Verifica la expansión de variables ${VAR} y $VAR."""
     env_source = {
         "API_KEY": "secret_123",
@@ -29,7 +29,7 @@ def test_expand_env_vars():
     assert expanded == "http://localhost:8080/v1?key=secret_123&other=secret_123"
 
     # Fallback to os.environ
-    os.environ["TEST_SYSTEM_VAR"] = "system_val"
+    monkeypatch.setenv("TEST_SYSTEM_VAR", "system_val")
     assert _expand_env_vars("${TEST_SYSTEM_VAR}/app", {}) == "system_val/app"
 
 

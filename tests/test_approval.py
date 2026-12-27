@@ -1,7 +1,5 @@
 """Tests para el registro de acciones y cola de aprobación."""
 
-import time
-
 from alfred.llm.types import ToolCall
 from alfred.security.approval import ActionRegistry
 from alfred.security.permissions import PermissionLevel
@@ -40,6 +38,5 @@ def test_action_registry_expiration():
         session_id="user_123",
     )
 
-    # Esperar expiración
-    time.sleep(0.15)
+    action.created_at -= 1.0
     assert registry.get(action.id) is None

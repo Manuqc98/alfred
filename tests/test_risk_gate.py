@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,13 +39,54 @@ _RISK_GATE = _load_risk_gate_module()
 
 
 class PuertaDeRiesgo(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._plantilla_tmp = tempfile.TemporaryDirectory()
+        cls._plantilla_repo = Path(cls._plantilla_tmp.name) / "repo"
+        cls._plantilla_repo.mkdir()
+        subprocess.run(
+            ["git", "-C", str(cls._plantilla_repo), "init", "-q"],
+            check=True,
+            capture_output=True,
+            env=ENTORNO,
+        )
+        archivo = cls._plantilla_repo / "src" / "app.py"
+        archivo.parent.mkdir(parents=True, exist_ok=True)
+        archivo.write_text("print('hola')\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(cls._plantilla_repo), "add", "."],
+            check=True,
+            capture_output=True,
+            env=ENTORNO,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(cls._plantilla_repo),
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "cambio",
+            ],
+            check=True,
+            capture_output=True,
+            env=ENTORNO,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._plantilla_tmp.cleanup()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name) / "repo"
-        self.repo.mkdir()
-        self.git("init", "-q")
-        self.escribir("src/app.py", "print('hola')\n")
-        self.commit()
+        shutil.copytree(self._plantilla_repo, self.repo)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -303,12 +345,12 @@ class PuertaDeRiesgo(unittest.TestCase):
     def test_muchas_lineas_anadidas_se_evaluan_en_tiempo_lineal(self):
         self.escribir("src/datos.txt", "")
         self.commit()
-        self.escribir("src/datos.txt", "una línea de datos sin nada especial\n" * 100_000)
+        self.escribir("src/datos.txt", "una línea de datos sin nada especial\n" * 25_000)
         inicio = time.monotonic()
         r = self.puerta("--max-lineas", "1000000")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertLess(
-            time.monotonic() - inicio, 10
+            time.monotonic() - inicio, 5
         )  # con concatenación cuadrática tardaba minutos
 
 

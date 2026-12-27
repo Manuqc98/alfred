@@ -35,6 +35,7 @@ def _vault(tmp_path: Path) -> Path:
     folder = vault / "99_Attachments" / "Cine"
     folder.mkdir(parents=True)
     db = sqlite3.connect(folder / "letterboxd.sqlite")
+    db.execute("PRAGMA synchronous = OFF")
     db.execute(
         "CREATE TABLE films (slug TEXT, tmdb_id TEXT, title TEXT, release_year TEXT, "
         "status TEXT, updated_at TEXT)"
@@ -140,7 +141,7 @@ async def test_refresh_cache_deadline_leaves_films_unchecked():
     async with httpx.AsyncClient(
         base_url=streaming.API_ROOT, transport=httpx.MockTransport(slow)
     ) as client:
-        pending = await refresh_cache(client, films, {}, "ES", NOW, deadline=0.1)
+        pending = await refresh_cache(client, films, {}, "ES", NOW, deadline=0.02)
     assert pending == 3
 
 
