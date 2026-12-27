@@ -16,6 +16,7 @@ bot): se muestran en Telegram escapados y recortados, pero nunca se guardan en e
 conversación ni llegan al LLM.
 """
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass
@@ -31,6 +32,7 @@ logger = logging.getLogger("alfred.proactivity.github_watch")
 API_ROOT = "https://api.github.com"
 WEB_ROOT = "https://github.com/"
 HTTP_TIMEOUT = httpx.Timeout(15.0)
+MAX_CONCURRENT_REQUESTS = 6
 STATE_KEY = "github_watch_state"
 AUTH_FAILED_KEY = "github_watch_auth_failed"
 # Revisiones seguidas en las que ningún repo se deja leer (403/404), o «alerted» tras avisar
@@ -441,25 +443,33 @@ async def fetch_failure_details(
     client: httpx.AsyncClient, failed_runs: Sequence[Tuple[str, int]]
 ) -> Dict[Tuple[str, int], str]:
     """Job y paso que fallaron, para como mucho `MAX_FAILURE_DETAILS` ejecuciones."""
-    details: Dict[Tuple[str, int], str] = {}
-    for repo, run_id in list(failed_runs)[:MAX_FAILURE_DETAILS]:
-        if not is_valid_repo(repo) or _positive_int(run_id) is None:
-            continue
-        try:
-            payload = await _get(
-                client,
-                f"/repos/{repo}/actions/runs/{run_id}/jobs",
-                {"filter": "latest", "per_page": JOBS_PER_RUN},
-            )
-        except GitHubAuthError:
-            raise
-        except (httpx.HTTPError, ValueError) as err:
-            logger.info("GitHub: sin detalle de un fallo de CI (%s).", type(err).__name__)
-            continue
-        detail = parse_failure_detail(payload)
-        if detail:
-            details[(repo, run_id)] = detail
-    return details
+    valid_targets = [
+        (repo, run_id)
+        for repo, run_id in list(failed_runs)[:MAX_FAILURE_DETAILS]
+        if is_valid_repo(repo) and _positive_int(run_id) is not None
+    ]
+    if not valid_targets:
+        return {}
+
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+
+    async def _fetch_one(repo: str, run_id: int) -> Tuple[Tuple[str, int], str]:
+        async with semaphore:
+            try:
+                payload = await _get(
+                    client,
+                    f"/repos/{repo}/actions/runs/{run_id}/jobs",
+                    {"filter": "latest", "per_page": JOBS_PER_RUN},
+                )
+            except GitHubAuthError:
+                raise
+            except (httpx.HTTPError, ValueError) as err:
+                logger.info("GitHub: sin detalle de un fallo de CI (%s).", type(err).__name__)
+                return (repo, run_id), ""
+        return (repo, run_id), parse_failure_detail(payload)
+
+    pairs = await asyncio.gather(*(_fetch_one(repo, run_id) for repo, run_id in valid_targets))
+    return {key: detail for key, detail in pairs if detail}
 
 
 async def list_active_repos(client: httpx.AsyncClient, now: datetime) -> List[str]:
@@ -484,36 +494,47 @@ async def list_active_repos(client: httpx.AsyncClient, now: datetime) -> List[st
 
 
 async def fetch_snapshots(client: httpx.AsyncClient, repos: Sequence[str]) -> FetchResult:
-    """Lee CI y PR de cada repo. Un repo que falla se salta (y se cuenta) sin parar el resto."""
-    snapshots: List[RepoSnapshot] = []
-    failures = denied = 0
-    for repo in repos:
-        if not is_valid_repo(repo):
-            continue
-        try:
-            runs = await _get(
-                client,
-                f"/repos/{repo}/actions/runs",
-                {"per_page": RUNS_PER_REPO, "status": "completed"},
-            )
-            pulls = await _get(
-                client,
-                f"/repos/{repo}/pulls",
-                {"state": "open", "per_page": PULLS_PER_REPO, "sort": "created"},
-            )
-        except GitHubAuthError:
-            raise
-        except (httpx.HTTPError, ValueError) as err:
-            failures += 1
-            response = getattr(err, "response", None)
-            if response is not None and response.status_code in (403, 404):
-                # Un 403 por límite de peticiones no dice nada de los permisos del token
-                limited = (
-                    response.headers.get("x-ratelimit-remaining") == "0"
-                    or "retry-after" in response.headers
+    """Lee CI y PR de cada repo en paralelo con concurrencia acotada.
+
+    Un repo que falla se salta (y se cuenta) sin parar el resto; un 401 propaga `GitHubAuthError`.
+    """
+    valid_repos = [repo for repo in repos if is_valid_repo(repo)]
+    if not valid_repos:
+        return FetchResult((), 0, 0)
+
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+
+    async def _fetch_repo(repo: str) -> Tuple[Optional[RepoSnapshot], int, int]:
+        async with semaphore:
+            try:
+                runs = await _get(
+                    client,
+                    f"/repos/{repo}/actions/runs",
+                    {"per_page": RUNS_PER_REPO, "status": "completed"},
                 )
-                denied += 0 if limited else 1
-            logger.warning("GitHub: no se pudo leer un repo (%s).", type(err).__name__)
-            continue
-        snapshots.append(RepoSnapshot(repo, parse_runs(runs, repo), parse_pulls(pulls)))
+                pulls = await _get(
+                    client,
+                    f"/repos/{repo}/pulls",
+                    {"state": "open", "per_page": PULLS_PER_REPO, "sort": "created"},
+                )
+            except GitHubAuthError:
+                raise
+            except (httpx.HTTPError, ValueError) as err:
+                denied = 0
+                response = getattr(err, "response", None)
+                if response is not None and response.status_code in (403, 404):
+                    # Un 403 por límite de peticiones no dice nada de los permisos del token
+                    limited = (
+                        response.headers.get("x-ratelimit-remaining") == "0"
+                        or "retry-after" in response.headers
+                    )
+                    denied = 0 if limited else 1
+                logger.warning("GitHub: no se pudo leer un repo (%s).", type(err).__name__)
+                return None, 1, denied
+        return RepoSnapshot(repo, parse_runs(runs, repo), parse_pulls(pulls)), 0, 0
+
+    outcomes = await asyncio.gather(*(_fetch_repo(repo) for repo in valid_repos))
+    snapshots = [snap for snap, _, _ in outcomes if snap is not None]
+    failures = sum(fail for _, fail, _ in outcomes)
+    denied = sum(den for _, _, den in outcomes)
     return FetchResult(tuple(snapshots), failures, denied)

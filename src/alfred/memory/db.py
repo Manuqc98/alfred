@@ -1,21 +1,40 @@
 """Gestión de memoria conversacional y auditoría en SQLite local con aiosqlite."""
 
+import asyncio
 import copy
 import json
 import re
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Mapping, Optional, Sequence, TypeVar
+from weakref import WeakKeyDictionary
 
 import aiosqlite
 
 from alfred.llm.types import Message, Role, ToolCall, ToolResult
 
 SQLITE_TIMEOUT_SECONDS = 15.0
+SQLITE_CACHE_SIZE_KB = -16000  # 16 MiB de page cache en RAM por conexión
 # Solo activado desde tests/conftest.py para evitar fsync por cada commit en BD temporales
 _TEST_SYNCHRONOUS_OFF = False
 _T = TypeVar("_T")
+
+
+@dataclass
+class _PooledConnection:
+    conn: aiosqlite.Connection
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+# Pool explícito por bucle de eventos (habilitado en on_post_init o `async with db_pool()`).
+# Evita abrir/cerrar hilos OS y lanzar checkpoints WAL en cada consulta de producción sin
+# dejar hilos `aiosqlite` huérfanos en scripts `asyncio.run(...)` o tests síncronos.
+_POOLED_LOOPS: WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[Path, _PooledConnection]] = (
+    WeakKeyDictionary()
+)
+_POOL_OPEN_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 
 _SCHEMA_DDL = """
 CREATE TABLE IF NOT EXISTS messages (
@@ -122,16 +141,93 @@ CREATE VIRTUAL TABLE IF NOT EXISTS vault_chunks_fts USING fts5(
 """
 
 
+async def _configure_connection(db: aiosqlite.Connection) -> None:
+    """Aplica los PRAGMA de conexión recomendados para WAL en cada apertura."""
+    await db.execute(f"PRAGMA busy_timeout = {int(SQLITE_TIMEOUT_SECONDS * 1000)};")
+    if _TEST_SYNCHRONOUS_OFF:
+        await db.execute("PRAGMA synchronous=OFF;")
+    else:
+        await db.execute("PRAGMA synchronous=NORMAL;")
+    await db.execute(f"PRAGMA cache_size = {SQLITE_CACHE_SIZE_KB};")
+    await db.execute("PRAGMA temp_store=MEMORY;")
+
+
+def enable_db_pool() -> None:
+    """Activa el pool de conexiones SQLite persistentes para el bucle de eventos actual."""
+    loop = asyncio.get_running_loop()
+    _POOLED_LOOPS.setdefault(loop, {})
+    _POOL_OPEN_LOCKS.setdefault(loop, asyncio.Lock())
+
+
+async def close_db_connections(db_path: Optional[Path] = None) -> None:
+    """Cierra y elimina conexiones persistentes del bucle actual (todas o solo `db_path`)."""
+    loop = asyncio.get_running_loop()
+    pool = _POOLED_LOOPS.get(loop)
+    if pool is None:
+        return
+    if db_path is not None:
+        key = db_path.resolve()
+        entry = pool.pop(key, None)
+        if entry is not None:
+            async with entry.lock:
+                await entry.conn.close()
+        return
+    entries = list(pool.values())
+    pool.clear()
+    _POOLED_LOOPS.pop(loop, None)
+    _POOL_OPEN_LOCKS.pop(loop, None)
+    for entry in entries:
+        async with entry.lock:
+            await entry.conn.close()
+
+
+@asynccontextmanager
+async def db_pool() -> AsyncIterator[None]:
+    """Context manager que habilita el pool persistente y lo cierra limpiamente al salir."""
+    enable_db_pool()
+    try:
+        yield
+    finally:
+        await close_db_connections()
+
+
 @asynccontextmanager
 async def connect_db(
     db_path: Path, *, row_factory: Any = None
 ) -> AsyncIterator[aiosqlite.Connection]:
-    """Abre una conexión SQLite tolerante a escrituras concurrentes (`timeout` + `busy_timeout`)."""
+    """Abre o reutiliza una conexión SQLite con PRAGMA de rendimiento y `busy_timeout`."""
+    loop = asyncio.get_running_loop()
+    pool = _POOLED_LOOPS.get(loop)
+    if pool is not None:
+        key = db_path.resolve()
+        entry = pool.get(key)
+        if entry is None:
+            open_lock = _POOL_OPEN_LOCKS.setdefault(loop, asyncio.Lock())
+            async with open_lock:
+                entry = pool.get(key)
+                if entry is None:
+                    conn = await aiosqlite.connect(db_path, timeout=SQLITE_TIMEOUT_SECONDS)
+                    try:
+                        await _configure_connection(conn)
+                    except Exception:
+                        await conn.close()
+                        raise
+                    entry = _PooledConnection(conn=conn)
+                    pool[key] = entry
+        async with entry.lock:
+            entry.conn.row_factory = row_factory
+            try:
+                yield entry.conn
+            except Exception:
+                if entry.conn.in_transaction:
+                    await entry.conn.rollback()
+                raise
+            finally:
+                entry.conn.row_factory = None
+        return
+
     async with aiosqlite.connect(db_path, timeout=SQLITE_TIMEOUT_SECONDS) as db:
-        await db.execute(f"PRAGMA busy_timeout = {int(SQLITE_TIMEOUT_SECONDS * 1000)};")
-        if _TEST_SYNCHRONOUS_OFF:
-            await db.execute("PRAGMA synchronous=OFF;")
-            await db.execute("PRAGMA temp_store=MEMORY;")
+        await _configure_connection(db)
         if row_factory is not None:
             db.row_factory = row_factory
         yield db
@@ -141,8 +237,6 @@ async def init_db(db_path: Path) -> None:
     """Inicializa el esquema de la base de datos si no existe y activa WAL."""
     async with connect_db(db_path) as db:
         await db.execute("PRAGMA journal_mode=WAL;")
-        if not _TEST_SYNCHRONOUS_OFF:
-            await db.execute("PRAGMA synchronous=NORMAL;")
         cursor = await db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts';"
         )

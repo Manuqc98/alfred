@@ -245,6 +245,7 @@ class MemoriaDeProyecto(unittest.TestCase):
         db = self.repo / ".agents" / "memory.sqlite3"
         db.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(db)
+        conn.execute("PRAGMA synchronous = OFF")
         conn.executescript(
             """
             CREATE TABLE tasks (

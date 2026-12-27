@@ -73,6 +73,7 @@ async def _list_failed_units(scope: str) -> Optional[str]:
     except asyncio.TimeoutError:
         with contextlib.suppress(ProcessLookupError):
             process.kill()
+        await process.wait()
         return None
     if process.returncode != 0:
         return None
@@ -253,10 +254,12 @@ def memory_problems(
     return problems, unknown
 
 
-async def _show_timer(unit: str, scope: str) -> Optional[str]:
-    """`systemctl show` del timer con ActiveState y LastTriggerUSec en segundos Unix."""
-    command = ["systemctl", "show", "-p", "ActiveState", "-p", "LastTriggerUSec"]
-    command += ["--timestamp=unix", "--", unit]
+async def _show_timers_batch(units: Sequence[str], scope: str) -> Optional[Dict[str, str]]:
+    """Consulta varios timers de un mismo scope en una sola invocación de `systemctl show`."""
+    if not units:
+        return {}
+    command = ["systemctl", "show", "-p", "Id", "-p", "ActiveState", "-p", "LastTriggerUSec"]
+    command += ["--timestamp=unix", "--", *units]
     if scope == "user":
         command.insert(1, "--user")
     # UTC y locale C: si systemd ignora --timestamp=unix (255), la fecha llega en formato fijo
@@ -276,7 +279,28 @@ async def _show_timer(unit: str, scope: str) -> Optional[str]:
         return None
     if process.returncode != 0:
         return None
-    return stdout.decode("utf-8", errors="replace")
+    text = stdout.decode("utf-8", errors="replace").strip()
+    if not text:
+        return {}
+    blocks = [block for block in text.split("\n\n") if block.strip()]
+    outputs: Dict[str, str] = {}
+    for idx, block in enumerate(blocks):
+        fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        unit_id = fields.get("Id", "").strip()
+        if unit_id:
+            outputs[unit_id] = block
+        elif idx < len(units):
+            outputs[units[idx]] = block
+    return outputs
+
+
+async def _show_timer(unit: str, scope: str) -> Optional[str]:
+    """`systemctl show` del timer con ActiveState y LastTriggerUSec en segundos Unix."""
+    batch = await _show_timers_batch([unit], scope)
+    return None if batch is None else batch.get(unit)
+
+
+_DEFAULT_SHOW_TIMER = _show_timer
 
 
 def _parse_trigger_timestamp(value: str) -> Optional[float]:
@@ -329,8 +353,8 @@ async def timer_problems(
     rules: Sequence[Mapping[str, Any]], now: datetime
 ) -> Tuple[List[Problem], List[str]]:
     """Regla `timers`: cada timer debe estar activo y haberse disparado hace poco."""
-    problems: List[Problem] = []
-    unknown: List[str] = []
+    valid_rules: List[Tuple[str, str, float]] = []
+    by_scope: Dict[str, List[str]] = {}
     for rule in rules:
         if not isinstance(rule, Mapping):
             continue
@@ -339,9 +363,33 @@ async def timer_problems(
         max_age_hours = float(rule.get("max_age_hours") or 0)
         if not TIMER_PATTERN.fullmatch(unit) or scope not in _SCOPE_LABELS or max_age_hours <= 0:
             continue
-        problem, known = evaluate_timer(
-            unit, scope, max_age_hours, await _show_timer(unit, scope), now
+        valid_rules.append((unit, scope, max_age_hours))
+        scope_units = by_scope.setdefault(scope, [])
+        if unit not in scope_units:
+            scope_units.append(unit)
+
+    if not valid_rules:
+        return [], []
+
+    if _show_timer is _DEFAULT_SHOW_TIMER:
+        scopes = list(by_scope)
+        batch_results = await asyncio.gather(
+            *(_show_timers_batch(by_scope[scope], scope) for scope in scopes)
         )
+        outputs_by_scope = dict(zip(scopes, batch_results))
+        raw_outputs: List[Optional[str]] = [
+            None if (sb := outputs_by_scope.get(scope)) is None else sb.get(unit)
+            for unit, scope, _ in valid_rules
+        ]
+    else:
+        raw_outputs = list(
+            await asyncio.gather(*(_show_timer(unit, scope) for unit, scope, _ in valid_rules))
+        )
+
+    problems: List[Problem] = []
+    unknown: List[str] = []
+    for (unit, scope, max_age_hours), output in zip(valid_rules, raw_outputs):
+        problem, known = evaluate_timer(unit, scope, max_age_hours, output, now)
         if not known:
             unknown.append(f"timer:{scope}:{unit}")
         elif problem:
@@ -352,7 +400,7 @@ async def timer_problems(
 async def collect_problems(
     config: Mapping[str, Any], now: datetime
 ) -> Tuple[Dict[str, Problem], Tuple[str, ...]]:
-    """Ejecuta las comprobaciones configuradas.
+    """Ejecuta las comprobaciones configuradas en paralelo.
 
     Devuelve las incidencias actuales por clave y los prefijos de clave de las comprobaciones
     que no se han podido evaluar.
@@ -360,26 +408,36 @@ async def collect_problems(
     problems: List[Problem] = []
     unknown: List[str] = []
 
-    systemd = config.get("systemd") or {}
-    for scope in ("user", "system"):
-        if not systemd.get(scope):
-            continue
+    async def _check_systemd(scope: str, ignore: Iterable[str]) -> Tuple[List[Problem], List[str]]:
         output = await _list_failed_units(scope)
         if output is None:
-            unknown.append(f"unit:{scope}:")
-        else:
-            problems += parse_failed_units(output, scope, systemd.get("ignore") or ())
+            return [], [f"unit:{scope}:"]
+        return parse_failed_units(output, scope, ignore), []
+
+    async def _check_files(rules: Any) -> Tuple[List[Problem], List[str]]:
+        return await asyncio.to_thread(stale_files, rules, now), []
+
+    async def _check_disks(rules: Any) -> Tuple[List[Problem], List[str]]:
+        return await asyncio.to_thread(low_disks, rules), []
+
+    tasks = []
+    systemd = config.get("systemd") or {}
+    for scope in ("user", "system"):
+        if systemd.get(scope):
+            tasks.append(_check_systemd(scope, systemd.get("ignore") or ()))
 
     # Ficheros y discos pueden tardar (patrones recursivos, discos lentos): fuera del bucle
     if config.get("fresh_files"):
-        problems += await asyncio.to_thread(stale_files, config["fresh_files"], now)
+        tasks.append(_check_files(config["fresh_files"]))
     if config.get("disks"):
-        problems += await asyncio.to_thread(low_disks, config["disks"])
-
+        tasks.append(_check_disks(config["disks"]))
     if config.get("timers"):
-        found, not_evaluated = await timer_problems(config["timers"], now)
-        problems += found
-        unknown += not_evaluated
+        tasks.append(timer_problems(config["timers"], now))
+
+    if tasks:
+        for found, not_evaluated in await asyncio.gather(*tasks):
+            problems += found
+            unknown += not_evaluated
 
     if isinstance(config.get("memory"), Mapping):
         found, not_evaluated = memory_problems(config["memory"])

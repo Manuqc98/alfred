@@ -2,16 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test-and-lint:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -20,7 +20,6 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          version: "latest"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
@@ -38,19 +37,5 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-mypy-
 
-      - name: Lint with ruff
-        run: uv run ruff check
-
-      - name: Check formatting with ruff
-        run: uv run ruff format --check
-
-      - name: Type check with mypy
-        run: uv run mypy src/
-
-      - name: Run test suite
-        run: |
-          if uv run python -c "import xdist" 2>/dev/null; then
-            uv run pytest -n auto -v
-          else
-            uv run pytest -v
-          fi
+      - name: Run parallel verification (ruff, mypy, check-repo, pytest)
+        run: python3 tools/verify.py -- -n auto
