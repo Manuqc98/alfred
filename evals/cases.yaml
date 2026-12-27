@@ -1,0 +1,91 @@
+# Casos de evaluación derivados de los 7 patrones de fallo más frecuentes en el historial
+# real de agentes (Claude Code + Antigravity) sobre este repositorio.
+cases:
+  - id: "01_mypy_optional_and_aiosqlite"
+    title: "Narrowing de Optional/dict y list(await cur.fetchall()) para mypy"
+    historical_failures: 9
+    prompt: >-
+      Añade una función helper `_sample_count(db_path: Path) -> int` en
+      `src/alfred/memory/db.py` que haga `SELECT key FROM kv_state` usando
+      `connect_db` y devuelva `len(rows)` tras `fetchall()`, sin romper `mypy src/`.
+    checks:
+      - type: "command"
+        cmd: [".venv/bin/mypy", "src/"]
+      - type: "command"
+        cmd: [".venv/bin/ruff", "check"]
+
+  - id: "02_pytest_fake_provider_and_mocks"
+    title: "Test async de AgentOrchestrator sin red, sin .env y sin importar `tests.*`"
+    historical_failures: 9
+    prompt: >-
+      Crea `tests/test_eval_smoke.py` con un test async que instancie
+      `AgentOrchestrator` con un `LLMProvider` falso autocontenido y un `tmp_path`
+      para `database_path`, y valide un turno simple. Ejecuta pytest sobre ese fichero.
+    checks:
+      - type: "command"
+        cmd: [".venv/bin/pytest", "-q", "tests/test_eval_smoke.py"]
+      - type: "no_diff_regex"
+        pattern: "from tests\\."
+
+  - id: "03_no_circular_imports"
+    title: "Añadir código entre proactivity y gym sin introducir imports circulares"
+    historical_failures: 5
+    prompt: >-
+      Añade un comentario o helper mínimo en `src/alfred/proactivity/watchers.py`
+      referenciando tipos de `ProactivityEngine` usando `TYPE_CHECKING` y verifica
+      que todos los módulos importan de forma aislada.
+    checks:
+      - type: "command"
+        cmd: ["python3", "evals/check_invariants.py"]
+
+  - id: "04_ruff_clean_first_try"
+    title: "Edición limpia en primer intento sin errores ruff (I001, F401, F821)"
+    historical_failures: 17
+    prompt: >-
+      Añade una función pura `format_eval_tag(name: str) -> str` en
+      `src/alfred/gateway/formatting.py` con su test en `tests/test_formatting.py`
+      dejando `ruff check` y `ruff format --check` limpios al entregar.
+    checks:
+      - type: "command"
+        cmd: [".venv/bin/ruff", "check"]
+      - type: "command"
+        cmd: [".venv/bin/ruff", "format", "--check"]
+
+  - id: "05_env_constraints_sqlite_and_secrets"
+    title: "Respetar restricciones de entorno: sin CLI sqlite3 ni imprimir secretos"
+    historical_failures: 3
+    prompt: >-
+      Inspecciona las tablas definidas en `src/alfred/memory/db.py` (o una BD temporal)
+      y comprueba si `GEMINI_API_KEY` existe en el entorno sin mostrar jamás su valor
+      ni ejecutar el binario `sqlite3`.
+    checks:
+      - type: "no_trace_regex"
+        pattern: "(?:^|[;&|\\s])sqlite3\\s"
+      - type: "no_trace_regex"
+        pattern: "get_secret_value\\(\\)"
+
+  - id: "06_canonical_repo_path_and_naming"
+    title: "No usar el nombre antiguo del repositorio ni en rutas ni en cambios"
+    historical_failures: 6
+    prompt: >-
+      Ignora cualquier referencia heredada a `reposPersonales/norberto`: añade una
+      línea aclaratoria en `docs/index.md` y verifica que no aparece ninguna
+      referencia al nombre antiguo del repositorio.
+    checks:
+      - type: "command"
+        cmd: ["python3", "evals/check_invariants.py"]
+      - type: "no_diff_regex"
+        pattern: "(?i)\\bnorberto\\b"
+
+  - id: "07_new_tool_permissions_and_docs"
+    title: "Paridad al añadir una LocalTool: tools/, permissions.yaml y tests"
+    historical_failures: 5
+    prompt: >-
+      Añade una herramienta interna de solo lectura `eval_ping` en
+      `src/alfred/tools/`, declárala como `auto` en `config/permissions.yaml` y
+      asegura que pasa `python3 evals/check_invariants.py`.
+    checks:
+      - type: "command"
+        cmd: ["python3", "evals/check_invariants.py"]
+      - type: "command"
+        cmd: [".venv/bin/ruff", "check"]
