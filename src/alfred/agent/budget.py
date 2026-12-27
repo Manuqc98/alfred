@@ -68,6 +68,9 @@ class BudgetMonitor:
         self.tz = tz
         self.monthly_budget_usd = monthly_budget_usd
         self.notifier = notifier
+        self._cached_month: Optional[str] = None
+        self._cached_cost: float = 0.0
+        self._cached_alerted: int = 0
 
     async def track(self, model: str, task: str, usage: Usage) -> float:
         """Registra una petición y comprueba el presupuesto. Devuelve su coste estimado."""
@@ -91,30 +94,40 @@ class BudgetMonitor:
             usage.thoughts_tokens,
             cost,
         )
-        await self._check_thresholds()
+        await self._check_thresholds(cost)
         return cost
 
     async def month_summary(self, now: Optional[datetime] = None) -> UsageSummary:
         current = now or datetime.now(self.tz)
         return await get_usage_summary(self.db_path, month_bounds(current)[0])
 
-    async def _check_thresholds(self) -> None:
+    async def _check_thresholds(self, added_cost: float = 0.0) -> None:
         if self.monthly_budget_usd <= 0 or not self.notifier:
             return
         now = datetime.now(self.tz)
-        summary = await self.month_summary(now)
-        percent = summary.cost_usd / self.monthly_budget_usd * 100
-        crossed = max((t for t in BUDGET_THRESHOLDS if percent >= t), default=0)
-
         month_key = f"{now:%Y-%m}"
-        state: Dict[str, Any] = await get_json_state(self.db_path, BUDGET_STATE_KEY, {})
-        alerted = state.get("level", 0) if state.get("month") == month_key else 0
-        if crossed <= alerted:
+        summary: Optional[UsageSummary] = None
+        if self._cached_month != month_key:
+            summary = await self.month_summary(now)
+            state: Dict[str, Any] = await get_json_state(self.db_path, BUDGET_STATE_KEY, {})
+            self._cached_month = month_key
+            self._cached_cost = summary.cost_usd
+            self._cached_alerted = state.get("level", 0) if state.get("month") == month_key else 0
+        else:
+            self._cached_cost += added_cost
+
+        percent = self._cached_cost / self.monthly_budget_usd * 100
+        crossed = max((t for t in BUDGET_THRESHOLDS if percent >= t), default=0)
+        if crossed <= self._cached_alerted:
             return
+        if summary is None:
+            summary = await self.month_summary(now)
+            self._cached_cost = summary.cost_usd
         await self.notifier(self.alert_text(summary, crossed, now))
         await set_state(
             self.db_path, BUDGET_STATE_KEY, json.dumps({"month": month_key, "level": crossed})
         )
+        self._cached_alerted = crossed
 
     def alert_text(self, summary: UsageSummary, threshold: int, now: datetime) -> str:
         projection = project_month_cost(summary.cost_usd, now, summary.first_at)

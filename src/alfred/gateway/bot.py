@@ -52,7 +52,7 @@ from alfred.gateway.handlers import (
 from alfred.gym.planner import GymPlanner
 from alfred.health.receiver import HealthReceiver
 from alfred.mcp.client import MCPManager
-from alfred.memory.db import get_state, init_db
+from alfred.memory.db import close_db_connections, enable_db_pool, get_state, init_db
 from alfred.memory.longterm import LongTermMemory
 from alfred.proactivity.engine import ProactivityEngine
 from alfred.vault.capture import ExtractStore, VaultWriter
@@ -105,6 +105,7 @@ def create_bot_application(
     async def on_post_init(app: Application) -> None:
         """Inicialización asíncrona dentro del bucle de eventos activo."""
         logger.info("Ejecutando post_init: inicializando base de datos SQLite...")
+        enable_db_pool()
         await init_db(settings.database_path)
 
         saved_tone = await get_state(settings.database_path, "tone")
@@ -172,6 +173,8 @@ def create_bot_application(
 
         if transcriber:
             transcriber.unload_model()
+
+        await close_db_connections()
 
     application = (
         Application.builder()
