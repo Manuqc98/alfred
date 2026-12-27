@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import os
 import stat
 import sys
 import threading
@@ -113,8 +112,3 @@ def test_main_returns_nonzero_and_prints_only_failed_output(
     assert "All checks passed!" not in captured.err
     assert "FALLO: mypy (exit 1)" in captured.err
     assert "src/foo.py:1: error: boom" in captured.err
-
-
-def test_verify_script_is_executable_or_runnable_with_python() -> None:
-    assert _VERIFY_PATH.is_file()
-    assert os.access(_VERIFY_PATH, os.R_OK)

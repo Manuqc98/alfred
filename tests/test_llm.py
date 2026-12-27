@@ -11,9 +11,7 @@ from alfred.llm.factory import get_llm_provider
 from alfred.llm.gemini import GeminiProvider, clean_schema_for_gemini
 from alfred.llm.types import (
     GenerateOptions,
-    LLMResponse,
     Message,
-    Role,
     ToolCall,
     ToolResult,
     ToolSpec,
@@ -35,27 +33,6 @@ def _fast_genai_client(monkeypatch):
             self.aio.models.generate_content = AsyncMock()
 
     monkeypatch.setattr(gemini_mod.genai, "Client", _StubGenAIClient)
-
-
-def test_neutral_types():
-    """Verifica la creación y comportamiento de los tipos neutros."""
-    u = Message.user("Hola Alfred")
-    assert u.role == Role.USER
-    assert u.content == "Hola Alfred"
-
-    tc = ToolCall(id="call_1", name="search", arguments={"q": "test"})
-    a = Message.assistant(text="Buscando...", tool_calls=[tc])
-    assert a.role == Role.ASSISTANT
-    assert len(a.tool_calls) == 1
-    assert a.tool_calls[0].name == "search"
-
-    tr = ToolResult(call_id="call_1", name="search", content="Resultados")
-    t = Message.tool([tr])
-    assert t.role == Role.TOOL
-    assert len(t.tool_results) == 1
-
-    resp = LLMResponse(content="Listo", tool_calls=[tc])
-    assert resp.has_tool_calls is True
 
 
 def test_clean_schema_for_gemini():

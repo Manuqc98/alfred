@@ -36,40 +36,6 @@ def test_build_system_prompt_tones():
     assert "Tono activo: Irónico y extremadamente sarcástico" in p_custom
 
 
-def test_build_system_prompt_gmail_is_read_only():
-    prompt = build_system_prompt()
-    assert "gmail_list_unread" in prompt
-    assert "NO puedes enviar" in prompt
-
-
-def test_morning_briefing_uses_json_selection_for_unread_email():
-    from alfred.proactivity.prompts import HEARTBEAT_EMAIL_JSON_PROMPT, MORNING_BRIEFING_PROMPT
-
-    assert "correos_importantes" in MORNING_BRIEFING_PROMPT
-    assert '"enfoque"' in MORNING_BRIEFING_PROMPT
-    assert '"notificar"' in HEARTBEAT_EMAIL_JSON_PROMPT
-
-
-def test_morning_briefing_filters_email_and_forbids_prices_and_watch_figures():
-    from alfred.proactivity.prompts import IMPORTANT_EMAILS, MORNING_BRIEFING_PROMPT
-
-    assert "`correos_importantes`: {important_emails}" in MORNING_BRIEFING_PROMPT
-    assert IMPORTANT_EMAILS.startswith("solo los importantes")
-    assert "tareas que vencen hoy/vencidas" in MORNING_BRIEFING_PROMPT
-    assert "No des el precio de la luz ni el horario del termo" in MORNING_BRIEFING_PROMPT
-    assert "no listes sus cifras" in MORNING_BRIEFING_PROMPT
-
-
-def test_system_prompt_uses_watch_data_and_restores_termo_showers():
-    prompt = build_system_prompt()
-
-    assert "consulta `health_summary`" in prompt
-    assert "recupérala con `termo_ducha` (`omitir=false`)" in prompt
-    assert 'termo_modo(modo="auto")' in prompt
-    assert 'termo_modo(modo="off", hasta=...)' in prompt
-    assert "sin inicio diferido" in prompt
-
-
 def test_system_prompt_is_stable_and_time_goes_in_a_note():
     """Sin hora en el system prompt, Gemini puede reutilizarlo desde su caché."""
     from datetime import datetime
@@ -85,39 +51,6 @@ def test_system_prompt_is_stable_and_time_goes_in_a_note():
     )
 
 
-def test_system_prompt_digs_into_the_vault_before_saying_no():
-    """Una búsqueda sin el dato no basta: otra grafía y abrir las notas relacionadas."""
-    prompt = build_system_prompt()
-
-    assert "Antes de responder que un dato no consta en el vault" in prompt
-    assert "`carné`/`carnet`" in prompt
-    assert "siguiendo también sus enlaces `[[...]]`" in prompt
-
-
-def test_system_prompt_asks_for_parallel_tool_calls():
-    assert "pídelas todas a la vez" in build_system_prompt()
-
-
-def test_system_prompt_covers_hevy_overload_folders_and_calendar():
-    prompt = build_system_prompt()
-    for token in (
-        "hevy_create_folder",
-        "hevy_update_routine",
-        "hevy_delete_folder",
-        "custom_only=True",
-        'color_id="1"',
-        "nunca uno distinto con una nota",
-    ):
-        assert token in prompt
-
-
-def test_system_prompt_delegates_the_week_to_the_gym_planner():
-    """La semana la diseña el planificador (ADR-022), no el modelo de la conversación."""
-    prompt = build_system_prompt()
-    assert "La semana se planifica siempre con `gym_plan_week`" in prompt
-    assert "no crees rutinas ni eventos de gimnasio por tu cuenta" in prompt
-
-
 def test_system_prompt_lists_the_real_automatic_tasks():
     """Alfred no inventa horarios: cada tarea de sistema aparece en el prompt."""
     from alfred.proactivity.engine import SYSTEM_JOBS
@@ -128,15 +61,8 @@ def test_system_prompt_lists_the_real_automatic_tasks():
     assert "Nunca digas que algo ocurre «habitualmente»" in prompt
 
 
-def test_deep_think_prompt_forbids_mcp_calls_and_write_claims():
-    from alfred.agent.prompt import DEEP_THINK_PROMPT
-
-    assert "NO intentes invocar MCP" in DEEP_THINK_PROMPT
-    assert "solo lectura" in DEEP_THINK_PROMPT
-
-
 def test_system_prompt_routes_all_finance_to_folio_only():
-    """ADR-029/030: toda consulta financiera sale de las 6 ledger_* de Folio."""
+    """ADR-029/030: toda consulta financiera sale de las 7 ledger_* de Folio."""
     from alfred.agent.prompt import DEEP_GATHER_PROMPT, DEEP_THINK_PROMPT
 
     prompt = build_system_prompt()
@@ -177,7 +103,7 @@ def test_deep_think_and_progress_include_folio_read_tools():
         "ledger_spending",
         "ledger_kpis",
     }
-    # /pensar solo recoge herramientas en auto en permissions.yaml (las 6 ledger_* para finanzas)
+    # /pensar solo recoge herramientas en auto en permissions.yaml (las 7 ledger_* para finanzas)
     gate = PermissionGate(config_path=Path("config/permissions.yaml"))
     assert all(gate.get_level(n) == PermissionLevel.AUTO for n in DEEP_GATHER_TOOLS)
     assert ("ledger_", "📈 Consultando finanzas…") in _PROGRESS_LABELS

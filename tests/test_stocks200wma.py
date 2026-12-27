@@ -37,6 +37,7 @@ CREATE TABLE meta (clave TEXT PRIMARY KEY, valor TEXT);
 def _db(tmp_path: Path, version: int = 2) -> Path:
     path = tmp_path / "estado.sqlite3"
     db = sqlite3.connect(path)
+    db.execute("PRAGMA synchronous = OFF")
     db.executescript(SCHEMA)
     db.execute(f"PRAGMA user_version = {version}")
     rows = [

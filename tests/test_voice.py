@@ -89,13 +89,11 @@ def test_create_transcriber_factory():
 @pytest.mark.asyncio
 async def test_whisper_auto_unloads_after_idle_timeout():
     """El modelo de Whisper se descarga automáticamente de memoria al vencer el tiempo de inactividad."""
-    import asyncio
-
     transcriber = WhisperTranscriber(
         model_name="base",
         device="cpu",
         compute_type="int8",
-        idle_unload_seconds=0.05,
+        idle_unload_seconds=0.01,
     )
     mock_segment = MagicMock(text="hola")
     mock_info = MagicMock(language="es", language_probability=0.99)
@@ -105,11 +103,8 @@ async def test_whisper_auto_unloads_after_idle_timeout():
 
     assert await transcriber.transcribe("a.oga") == "hola"
     assert transcriber._model is not None
-
-    for _ in range(20):
-        if transcriber._model is None:
-            break
-        await asyncio.sleep(0.02)
+    assert transcriber._idle_task is not None
+    await transcriber._idle_task
     assert transcriber._model is None
 
 
@@ -118,12 +113,12 @@ async def test_whisper_idle_timer_resets_on_new_transcription_and_can_be_disable
     """Una segunda transcripción reinicia el temporizador; idle_unload_seconds=0 lo desactiva."""
     import asyncio
 
-    # 1. Reinicio del temporizador
+    # 1. Reinicio del temporizador (comprobación determinista sobre la tarea programada)
     transcriber = WhisperTranscriber(
         model_name="base",
         device="cpu",
         compute_type="int8",
-        idle_unload_seconds=0.08,
+        idle_unload_seconds=0.02,
     )
     mock_segment = MagicMock(text="prueba")
     mock_info = MagicMock(language="es", language_probability=0.99)
@@ -132,17 +127,19 @@ async def test_whisper_idle_timer_resets_on_new_transcription_and_can_be_disable
     transcriber._model = mock_model
 
     await transcriber.transcribe("1.oga")
-    await asyncio.sleep(0.04)
+    first_task = transcriber._idle_task
+    assert first_task is not None
     assert transcriber._model is not None
-    # Segunda transcripción antes de expirar el primer temporizador
-    await transcriber.transcribe("2.oga")
-    await asyncio.sleep(0.05)
-    assert transcriber._model is not None  # Aún no han pasado 0.08s desde la segunda
 
-    for _ in range(20):
-        if transcriber._model is None:
-            break
-        await asyncio.sleep(0.02)
+    # Segunda transcripción cancela el primer temporizador y crea uno nuevo
+    await transcriber.transcribe("2.oga")
+    second_task = transcriber._idle_task
+    assert second_task is not None and second_task is not first_task
+    await asyncio.sleep(0)
+    assert first_task.cancelled()
+    assert transcriber._model is not None
+
+    await second_task
     assert transcriber._model is None
 
     # 2. Desactivado con idle_unload_seconds=0
@@ -154,6 +151,5 @@ async def test_whisper_idle_timer_resets_on_new_transcription_and_can_be_disable
     )
     persistent._model = mock_model
     await persistent.transcribe("3.oga")
-    await asyncio.sleep(0.05)
     assert persistent._model is mock_model
     assert persistent._idle_task is None
