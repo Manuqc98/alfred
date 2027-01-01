@@ -27,7 +27,6 @@ ISOLATED_MODULES = (
     "alfred.gateway.formatting",
     "alfred.llm.types",
     "alfred.proactivity.engine",
-    "alfred.gym.planner",
     "alfred.agent.loop",
 )
 

@@ -37,7 +37,6 @@ from alfred.gateway.formatting import (
     split_long_message,
     strip_html_tags,
 )
-from alfred.gym.plan import next_monday
 from alfred.health.summary import night_summary, week_summary
 from alfred.llm.errors import describe_llm_error, is_billing_error
 from alfred.memory.db import get_json_state, get_state, get_states, set_state, set_states
@@ -60,29 +59,19 @@ from alfred.proactivity.briefing_data import (
     format_range_events,
     format_today_tasks,
     format_tradeando_line,
+    format_week_workouts,
     format_weekly_tasks,
     parse_calendar_events,
     parse_llm_json,
+    parse_sql_rows,
     parse_tasks,
     parse_unread_emails,
     serialize_emails_for_llm,
     validate_email_picks,
-)
-from alfred.proactivity.due_dates import DONE, key_token
-from alfred.proactivity.hevy_week import (
-    exercises_sql,
-    format_hevy_weekly_report,
-    format_new_records,
-    format_plan_vs_actual,
-    format_week_workouts,
-    parse_sql_rows,
-    sets_sql,
-    week_folders,
-    week_routines,
     workouts_sql,
 )
+from alfred.proactivity.due_dates import DONE, key_token
 from alfred.proactivity.prompts import (
-    HEVY_WEEKLY_PROMPT,
     IMPORTANT_EMAILS,
     MORNING_BRIEFING_PROMPT,
     WEEKLY_REVIEW_HEALTH,
@@ -114,18 +103,12 @@ IBKR_WEEKLY_DESCRIPTION = (
     "Trade Republic, sin LLM."
 )
 
-HEVY_WEEKLY_DESCRIPTION = (
-    "Importa los entrenos de Hevy, construye sesiones y récords en código con análisis breve de "
-    "IA, borra las rutinas de las carpetas «Semana …» y planifica la semana siguiente (ADR-022)."
-)
-
 # Tareas de sistema sembradas como filas editables/cancelables la primera vez que arranca Alfred.
 # Quitar una de aquí la desactiva en el siguiente arranque (ver _seed_system_jobs)
 SYSTEM_JOBS: List[Tuple[str, str, str, str]] = [
     ("morning_briefing", "Morning Briefing", "0 8 * * *", MORNING_BRIEFING_PROMPT),
     ("weekly_review", "Revisión Semanal", "0 19 * * sun", WEEKLY_REVIEW_PROMPT),
     ("ibkr_weekly", "Informe semanal de IBKR", "0 15 * * fri", IBKR_WEEKLY_DESCRIPTION),
-    ("hevy_weekly", "Revisión semanal de Hevy", "0 10 * * fri", HEVY_WEEKLY_DESCRIPTION),
 ]
 
 # El briefing precarga sus datos en código y solo pide al LLM JSON de correos + enfoque (ADR-024)
@@ -355,10 +338,6 @@ class ProactivityEngine:
             if job.message:
                 await self.send_reminder(job)
                 text = job.message
-            elif job.system_key == "hevy_weekly":
-                text = await self.run_hevy_weekly()
-                await self._deliver(user_id, job.title, text, fmt="markdown", raise_on_failure=True)
-                await self.plan_next_gym_week(user_id)
             elif job.system_key == "ibkr_weekly":
                 text = await self.run_ibkr_report()
                 await self._deliver(user_id, job.title, text, fmt="html", raise_on_failure=True)
@@ -986,212 +965,3 @@ class ProactivityEngine:
         state: Dict[str, Any] = await get_json_state(self.db_path, PC_WATCH_STATE_KEY, {})
         active = state.get("active")
         return sorted(active.values()) if isinstance(active, dict) else []
-
-    async def run_hevy_weekly(self, *, now: Optional[datetime] = None) -> str:
-        """Repaso semanal de Hevy con IA y borrado de rutinas y carpetas «Semana …».
-
-        El borrado lo hace este código, no el LLM, por decisión del usuario (ADR-017): deja
-        sitio para planificar la semana siguiente. Se hace aunque falle el repaso.
-        """
-        orchestrator, _, tone = self._context()
-        mcp_manager = self.app.bot_data.get("mcp_manager")
-        if not mcp_manager or not orchestrator:
-            return "🏋️ No he podido hacer la revisión de Hevy: herramientas no disponibles."
-        today = (now or datetime.now(self.tz)).date()
-        monday = today - timedelta(days=today.weekday())
-
-        try:
-            await mcp_manager.call_tool("hevy_sync_incremental", {})
-        except Exception as err:
-            logger.warning(
-                "Revisión de Hevy: no se pudieron importar entrenos nuevos (%s).",
-                type(err).__name__,
-            )
-        vault_notes = await self._regenerate_gym_notes(mcp_manager)
-
-        async def _load_plan() -> Tuple[
-            Optional[List[Dict[str, Any]]], Optional[List[Dict[str, Any]]]
-        ]:
-            try:
-                raw_folders_s, raw_routines_s = await asyncio.gather(
-                    mcp_manager.call_tool("hevy_get_folders", {}),
-                    mcp_manager.call_tool("hevy_list_routines", {}),
-                )
-                raw_folders = json.loads(raw_folders_s)
-                raw_routines = json.loads(raw_routines_s)
-                return week_folders(raw_folders), week_routines(raw_folders, raw_routines)
-            except Exception as err:
-                logger.warning("Revisión de Hevy: rutinas no disponibles (%s).", type(err).__name__)
-                return None, None
-
-        async def _load_sql() -> Tuple[
-            Optional[List[Dict[str, Any]]],
-            Optional[List[Dict[str, Any]]],
-            Optional[List[Dict[str, Any]]],
-        ]:
-            w_rows: Optional[List[Dict[str, Any]]] = None
-            e_rows: Optional[List[Dict[str, Any]]] = None
-            s_rows: Optional[List[Dict[str, Any]]] = None
-            try:
-                sql_results = await orchestrator.collect_tool_results(
-                    [
-                        ("hevy_query_sql", {"sql_query": workouts_sql(monday)}),
-                        ("hevy_query_sql", {"sql_query": exercises_sql(monday)}),
-                        ("hevy_query_sql", {"sql_query": sets_sql(monday)}),
-                    ]
-                )
-                if len(sql_results) > 0 and not getattr(sql_results[0], "is_error", False):
-                    w_rows = parse_sql_rows(str(sql_results[0].content))
-                if len(sql_results) > 1 and not getattr(sql_results[1], "is_error", False):
-                    e_rows = parse_sql_rows(str(sql_results[1].content))
-                if len(sql_results) > 2 and not getattr(sql_results[2], "is_error", False):
-                    s_rows = parse_sql_rows(str(sql_results[2].content))
-            except Exception as err:
-                logger.warning("Revisión de Hevy: consultas SQL fallidas (%s).", type(err).__name__)
-            return w_rows, e_rows, s_rows
-
-        (folders, planned), (workouts_rows, exercises_rows, sets_rows) = await asyncio.gather(
-            _load_plan(), _load_sql()
-        )
-
-        workouts_md = format_week_workouts(workouts_rows)
-        records_md = format_new_records(exercises_rows)
-        plan_vs_actual = format_plan_vs_actual(
-            planned, workouts_rows, sets_rows, monday, today=today
-        )
-        plan_prompt_text = (
-            "(no disponibles)"
-            if plan_vs_actual is None
-            else (plan_vs_actual or "(sin rutinas planificadas en carpetas «Semana …»)")
-        )
-        analysis: Optional[str] = None
-        try:
-            analysis = await orchestrator.run_background_task(
-                HEVY_WEEKLY_PROMPT.format(
-                    monday=f"{monday:%d/%m/%Y}",
-                    workouts=orchestrator.external_block("hevy_entrenos", workouts_md),
-                    records=orchestrator.external_block("hevy_records", records_md),
-                    plan_comparison=orchestrator.external_block("hevy_plan", plan_prompt_text),
-                    health=await self._health_block(week_summary, today) or "(sin datos del reloj)",
-                ),
-                tone=tone,
-                title="Revisión semanal de Hevy",
-                include_tools=frozenset(),
-            )
-        except Exception as err:
-            logger.warning("Revisión de Hevy: repaso con IA fallido (%s).", type(err).__name__)
-            await self._notify_billing_error(err)
-            analysis = (
-                f"⚠️ No he podido preparar el repaso: {describe_llm_error(err, self.tz) or err}"
-            )
-
-        cleanup = await self._delete_week_routines(mcp_manager, planned, folders)
-        return format_hevy_weekly_report(
-            workouts_rows,
-            exercises_rows,
-            analysis,
-            cleanup,
-            vault_notes,
-            plan_vs_actual=plan_vs_actual,
-        )
-
-    async def _regenerate_gym_notes(self, mcp_manager: Any) -> str:
-        """Regenera las notas de entrenos del vault (historial, marcas y Gym.md).
-
-        `hevy_sync_incremental` solo lo hace cada 10 entrenos importados: así el vault tiene
-        cada viernes los entrenos de la semana.
-        """
-        try:
-            data = await mcp_manager.call_json("hevy_regenerate_dashboards")
-            ok = str(data.get("status", "")).lower() == "success"
-        except Exception:
-            ok = False
-        if not ok:
-            logger.warning("Revisión de Hevy: no se pudieron regenerar las notas del vault.")
-            return "⚠️ No he podido actualizar las notas de entrenos del vault."
-        return "📒 Notas de entrenos del vault actualizadas (historial, marcas y Gym)."
-
-    async def plan_next_gym_week(self, user_id: int) -> None:
-        """Tras la revisión del viernes, el planificador prepara la semana siguiente (ADR-022).
-
-        Nunca lanza: un fallo no debe repetir la revisión ni el borrado.
-        """
-        planner = self.app.bot_data.get("gym_planner")
-        if not planner:
-            return
-        try:
-            today = datetime.now(self.tz).date()
-            await planner.run_and_deliver(self.app.bot, user_id, next_monday(today), skip_sync=True)
-        except Exception as err:
-            logger.warning(
-                "Planificador de gimnasio fallido tras la revisión (%s).", type(err).__name__
-            )
-
-    async def _delete_week_routines(
-        self,
-        mcp_manager: Any,
-        planned: Optional[List[Dict[str, Any]]],
-        folders: Optional[List[Dict[str, Any]]] = None,
-    ) -> str:
-        if planned is None:
-            return "⚠️ No he podido leer las rutinas de Hevy, así que no he borrado ninguna."
-        target_folders = folders or []
-        if not planned and not target_folders:
-            return "🗂️ No había rutinas ni carpetas «Semana …» que borrar."
-
-        async def _delete_one_routine(routine: Dict[str, Any]) -> bool:
-            try:
-                data = await mcp_manager.call_json(
-                    "hevy_delete_routine", {"routine_id": str(routine["id"])}
-                )
-                return str(data.get("status", "")).lower() in ("success", "ok")
-            except Exception:
-                return False
-
-        deleted: List[str] = []
-        failed: List[str] = []
-        failed_folder_ids: set[Any] = set()
-        if planned:
-            routine_outcomes = await asyncio.gather(*(_delete_one_routine(r) for r in planned))
-            for routine, ok in zip(planned, routine_outcomes):
-                if ok:
-                    deleted.append(str(routine.get("title")))
-                else:
-                    failed.append(str(routine.get("title")))
-                    if routine.get("folder_id") is not None:
-                        failed_folder_ids.add(routine.get("folder_id"))
-
-        deleted_folders: List[str] = []
-        failed_folders: List[str] = []
-        for folder in target_folders:
-            fid = folder.get("id")
-            title = str(folder.get("title"))
-            if fid is None or fid in failed_folder_ids:
-                failed_folders.append(title)
-                continue
-            try:
-                data = await mcp_manager.call_json("hevy_delete_folder", {"folder_id": int(fid)})
-                ok = str(data.get("status", "")).lower() in ("success", "ok")
-            except Exception:
-                ok = False
-            (deleted_folders if ok else failed_folders).append(title)
-
-        logger.info(
-            "Revisión de Hevy: %d rutinas borradas (%d fallidas), %d carpetas borradas (%d fallidas).",
-            len(deleted),
-            len(failed),
-            len(deleted_folders),
-            len(failed_folders),
-        )
-        lines = []
-        if deleted:
-            lines.append("🗑️ **Rutinas borradas para planificar la semana que viene:**")
-            lines += [f"• {title}" for title in deleted]
-        if deleted_folders:
-            lines.append("🗂️ **Carpetas «Semana …» borradas:**")
-            lines += [f"• {title}" for title in deleted_folders]
-        if failed:
-            lines.append("⚠️ **No he podido borrar rutinas:** " + ", ".join(failed))
-        if failed_folders:
-            lines.append("⚠️ **No he podido borrar carpetas:** " + ", ".join(failed_folders))
-        return "\n".join(lines)

@@ -44,7 +44,6 @@ from alfred.memory.db import clear_history, get_state, set_state
 from alfred.security.actions import describe_supervised_action, format_approved_result
 from alfred.system.obsidian import is_obsidian_running
 from alfred.system.services import restartable_units
-from alfred.tools.gym import start_planning
 
 logger = logging.getLogger("alfred.gateway.handlers.commands")
 
@@ -86,7 +85,6 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "<b>Comandos:</b>\n"
         "• /briefing — Morning Briefing bajo demanda\n"
         "• /pensar — Pensarlo a fondo con Gemini 4 Argon (tarda un par de minutos)\n"
-        "• /rutinas — Planificar la semana de gimnasio en Hevy y Calendar\n"
         "• /termo — Estado y control directo del termo (sin IA)\n"
         "• /consumo — Gasto estimado de Gemini este mes\n"
         "• /patrimonio · /gastos — Patrimonio y gastos del mes en Folio (sin IA)\n"
@@ -324,17 +322,6 @@ async def _deep_think_reply(
         else f"⚠️ Antigravity no disponible: respondido con la API ({result.model})"
     )
     await send_safe_reply(update, f"{result.text}\n\n_{footer}_")
-
-
-async def routines_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Comando /rutinas [actual] [indicaciones]: planifica la semana de gimnasio (ADR-022)."""
-    msg = update.effective_message
-    if not msg:
-        return
-    args = list(context.args or [])
-    semana = args.pop(0) if args and args[0].lower() in ("actual", "esta") else ""
-    started = start_planning(context.application, semana, " ".join(args))
-    await msg.reply_text(f"🏋️ {escape_html(started)}", parse_mode=ParseMode.HTML)
 
 
 async def _fetch_termo_card(

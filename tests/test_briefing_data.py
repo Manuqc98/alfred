@@ -238,72 +238,8 @@ def test_heartbeat_seen_ids_refreshes_active_and_caps_size():
     assert updated == ["old2", "keep_active", "new1"]
 
 
-def test_hevy_week_deterministic_workouts_and_strict_prs():
-    from alfred.proactivity.hevy_week import (
-        find_new_records,
-        format_new_records,
-        format_week_workouts,
-    )
-
-    workouts = [
-        {
-            "workout_date": "2026-11-16",
-            "title": "Pierna y Core",
-            "duration_minutes": 64.6,
-            "total_sets": 18,
-            "total_volume_kg": 8420.4,
-        }
-    ]
-    assert format_week_workouts(workouts) == (
-        "- **lun 16/11 — Pierna y Core**: 65 min · 18 series · 8.420 kg"
-    )
-
-    exercises = [
-        {
-            "exercise_title": "Bench Press (Barbell)",
-            "peso_max_semana": 80.0,
-            "mejor_1rm_semana": 93.34,
-            "mejor_1rm_antes": 90.0,
-        },
-        {
-            "exercise_title": "Nuevo ejercicio",
-            "peso_max_semana": 50.0,
-            "mejor_1rm_semana": 60.0,
-            "mejor_1rm_antes": None,
-        },
-        {
-            "exercise_title": "Peso corporal",
-            "peso_max_semana": 0.0,
-            "mejor_1rm_semana": 10.0,
-            "mejor_1rm_antes": 0.0,
-        },
-        {
-            "exercise_title": "Empate redondeado",
-            "peso_max_semana": 100.0,
-            "mejor_1rm_semana": 110.04,
-            "mejor_1rm_antes": 110.0,
-        },
-        {
-            "exercise_title": "Por debajo",
-            "peso_max_semana": 70.0,
-            "mejor_1rm_semana": 85.0,
-            "mejor_1rm_antes": 92.5,
-        },
-    ]
-    records = find_new_records(exercises)
-    assert len(records) == 1
-    assert records[0]["exercise"] == "Bench Press (Barbell)"
-    assert records[0]["delta"] == 3.3
-    assert (
-        format_new_records(exercises)
-        == "- **Bench Press (Barbell)**: 1RM est. 93,3 kg (+3,3 kg sobre 90,0 kg; máx. 80 kg)"
-    )
-    assert format_new_records([]) == "- Sin nuevos récords esta semana."
-
-
 def test_weekly_review_deduplicates_day_prefix_agenda_error_and_focuses_heading():
-    from alfred.proactivity.briefing_data import assemble_weekly_review
-    from alfred.proactivity.hevy_week import format_week_workouts
+    from alfred.proactivity.briefing_data import assemble_weekly_review, format_week_workouts
 
     workouts = [
         {

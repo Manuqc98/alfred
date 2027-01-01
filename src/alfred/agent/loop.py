@@ -58,9 +58,7 @@ VAULT_CONTEXT_TOOLS: FrozenSet[str] = frozenset(
 )
 # Borrados que el usuario permite sin confirmar en la conversación, pero no a una tarea de
 # fondo: el heartbeat lee correo no confiable y nadie revisaría lo que borra.
-AUTO_DELETE_TOOLS: FrozenSet[str] = frozenset(
-    {"gcal_delete_event", "hevy_delete_routine", "hevy_delete_folder"}
-)
+AUTO_DELETE_TOOLS: FrozenSet[str] = frozenset({"gcal_delete_event"})
 # Herramientas que una tarea de fondo no debe usar por su cuenta (evita tareas que se
 # reprograman a sí mismas, que reescriben la memoria o que borran sin que el usuario esté presente).
 BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = (
@@ -69,9 +67,6 @@ BACKGROUND_EXCLUDED_TOOLS: FrozenSet[str] = (
     | {
         "schedule_create",
         "schedule_cancel",
-        # El planificador de gimnasio crea y borra rutinas y eventos: solo a petición del usuario
-        # o desde la revisión del viernes, en código (ADR-022)
-        "gym_plan_week",
         # Drive solo se consulta cuando el usuario lo pide (drive_upload ya exige confirmación)
         "drive_search",
         # Hace hasta cientos de peticiones a TMDB: solo cuando el usuario lo pregunta (ADR-040)

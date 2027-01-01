@@ -49,7 +49,6 @@ from alfred.gateway.turn import (
     keep_typing,
     send_safe_reply,
 )
-from alfred.gym.planner import REDO_PREFIX
 from alfred.llm.types import ToolCall
 from alfred.mcp.client import OBSIDIAN_SERVER
 from alfred.memory.longterm import MEMORY_FILES
@@ -59,32 +58,6 @@ from alfred.system.obsidian import start_obsidian
 from alfred.vault.archive import ARCHIVE_CALLBACK_PREFIX
 
 logger = logging.getLogger("alfred.gateway.handlers.callbacks")
-
-
-async def _handle_gym_redo(query, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
-    """Botón «Rehacer» del plan de gimnasio: vuelve a planificar esa misma semana."""
-    planner = context.bot_data.get("gym_planner")
-    chat_id = context.bot_data.get("allowed_user_id")
-    try:
-        monday = date.fromisoformat(data.split(":", 1)[1])
-    except ValueError:
-        return
-    original = query.message.text_html if query.message and query.message.text else ""
-    # La consulta ya está respondida (callback_query_handler): el aviso va en el propio mensaje
-    if not planner or not chat_id or planner.busy:
-        note = (
-            "⏳ <i>Ya estoy planificando una semana: llegará en un mensaje aparte.</i>"
-            if planner and planner.busy
-            else "⚠️ <i>El planificador de gimnasio no está activo.</i>"
-        )
-        with suppress(Exception):
-            await query.edit_message_text(f"{original}\n\n{note}", parse_mode=ParseMode.HTML)
-        return
-    with suppress(Exception):
-        await query.edit_message_text(
-            f"{original}\n\n🔁 <i>Rehaciendo la semana…</i>", parse_mode=ParseMode.HTML
-        )
-    context.application.create_task(planner.run_and_deliver(context.bot, int(chat_id), monday))
 
 
 async def _handle_termo_callback(query: Any, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
@@ -561,11 +534,6 @@ async def callback_query_handler(
         return
     if data.startswith(GMAIL_ATTACHMENT_PREFIX):
         await handle_gmail_attachment_callback(query, context, data)
-        return
-
-    # 3a. Rehacer la semana de gimnasio
-    if data.startswith(REDO_PREFIX):
-        await _handle_gym_redo(query, context, data)
         return
 
     # 3b. Recordatorios y tareas programadas

@@ -669,3 +669,93 @@ def assemble_weekly_review(
         clean_focuses = _strip_leading_heading(focuses_text)
         sections.append(f"🎯 **Focos para la próxima semana**\n{clean_focuses}")
     return "\n\n".join(sections)
+
+
+_DAY_PREFIX_RE = re.compile(
+    r"^(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo"
+    r"|lun|mar|mi[eé]|jue|vie|s[aá]b|dom)"
+    r"(?:\s+\d{1,2}/\d{1,2})?\s*[—–\-:]\s*",
+    re.IGNORECASE,
+)
+_DUPLICATE_DAY_PREFIX_RE = re.compile(
+    r"^((?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\s+\d{1,2}/\d{1,2}\s*[—–\-:]\s*)\1+",
+    re.IGNORECASE,
+)
+
+
+def workouts_sql(monday: date) -> str:
+    """Consulta SQL de solo lectura con los entrenos registrados desde `monday`."""
+    return (
+        "SELECT workout_date, title, duration_minutes, total_sets, total_volume_kg "
+        f"FROM workouts WHERE workout_date >= '{monday.isoformat()}' ORDER BY start_time"
+    )
+
+
+def parse_sql_rows(raw: Optional[str]) -> Optional[List[Dict[str, Any]]]:
+    """Extrae las filas JSON de `hevy_query_sql`, o None si la consulta falló."""
+    if not raw:
+        return None
+    body = unwrap_external_content(raw)
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("rows"), list):
+        return [row for row in data["rows"] if isinstance(row, dict)]
+    if isinstance(data, list):
+        return [row for row in data if isinstance(row, dict)]
+    return None
+
+
+def _as_float(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _strip_day_prefixes(text: Any) -> str:
+    cleaned = _DUPLICATE_DAY_PREFIX_RE.sub(r"\1", " ".join(str(text or "").split()))
+    while True:
+        stripped = _DAY_PREFIX_RE.sub("", cleaned, count=1).strip()
+        if stripped == cleaned or not stripped:
+            break
+        cleaned = stripped
+    return cleaned
+
+
+def format_week_workouts(
+    rows: Optional[List[Dict[str, Any]]],
+    *,
+    empty_text: str = "Sin entrenamientos registrados esta semana.",
+) -> str:
+    """Lista determinista de sesiones registradas en Hevy para la Revisión Semanal."""
+    if rows is None:
+        return "- ⚠️ No he podido consultar los entrenamientos de Hevy."
+    if not rows:
+        return f"- {empty_text}"
+
+    lines: List[str] = []
+    for row in rows:
+        raw_date = str(row.get("workout_date") or "").strip()
+        try:
+            day = date.fromisoformat(raw_date[:10])
+            day_label = f"{WEEKDAYS_SHORT[day.weekday()]} {day:%d/%m}"
+        except ValueError:
+            day_label = raw_date or "Fecha desconocida"
+        title = _strip_day_prefixes(row.get("title") or "Entreno")
+        stats: List[str] = []
+        duration = _as_float(row.get("duration_minutes"))
+        if duration is not None and duration > 0:
+            stats.append(f"{int(round(duration))} min")
+        sets = _as_float(row.get("total_sets"))
+        if sets is not None and sets > 0:
+            stats.append(f"{int(round(sets))} series")
+        volume = _as_float(row.get("total_volume_kg"))
+        if volume is not None and volume > 0:
+            stats.append(f"{spanish_number(volume)} kg")
+        suffix = f": {' · '.join(stats)}" if stats else ""
+        lines.append(f"- **{day_label} — {title}**{suffix}")
+    return "\n".join(lines)

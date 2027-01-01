@@ -66,13 +66,13 @@ def test_default_permissions_file():
         assert gate.get_level("gcal_update_event") == PermissionLevel.AUTO
         assert gate.get_level("hevy_sync_incremental") == PermissionLevel.AUTO
         assert gate.get_level("hevy_regenerate_dashboards") == PermissionLevel.AUTO
-        assert gate.get_level("hevy_create_folder") == PermissionLevel.AUTO
-        assert gate.get_level("hevy_create_routine") == PermissionLevel.AUTO
-        assert gate.get_level("hevy_update_routine") == PermissionLevel.AUTO
+        assert gate.get_level("hevy_create_folder") == PermissionLevel.DENY
+        assert gate.get_level("hevy_create_routine") == PermissionLevel.DENY
+        assert gate.get_level("hevy_update_routine") == PermissionLevel.DENY
         assert gate.get_level("vault_write_note") == PermissionLevel.CONFIRM
-        # Borrados: eventos, rutinas y carpetas Hevy sin confirmar (decisión del usuario); tareas, doble confirmación
-        assert gate.get_level("hevy_delete_routine") == PermissionLevel.AUTO
-        assert gate.get_level("hevy_delete_folder") == PermissionLevel.AUTO
+        # Rutinas y carpetas Hevy bloqueadas (solo lectura en Alfred); eventos de calendario sin confirmar; tareas doble confirmación
+        assert gate.get_level("hevy_delete_routine") == PermissionLevel.DENY
+        assert gate.get_level("hevy_delete_folder") == PermissionLevel.DENY
         assert gate.get_level("gcal_delete_event") == PermissionLevel.AUTO
         assert gate.get_level("gtasks_delete_task") == PermissionLevel.CONFIRM_DESTRUCTIVE
         # Herramientas internas append-only / reversibles

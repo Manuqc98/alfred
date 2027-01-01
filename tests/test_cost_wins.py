@@ -14,8 +14,6 @@ import pytest
 from alfred.agent.loop import AgentOrchestrator
 from alfred.agent.prompt import build_background_system_prompt, build_system_prompt
 from alfred.config import Settings
-from alfred.gym.plan import PlanningContext
-from alfred.gym.planner import GymPlanner
 from alfred.llm.base import LLMProvider
 from alfred.llm.gemini import GeminiProvider
 from alfred.llm.types import GenerateOptions, LLMResponse, Message, ToolSpec, Usage
@@ -76,55 +74,6 @@ async def test_toolless_background_task_uses_compact_system_prompt(tmp_path: Pat
     assert "vault_search" not in sys_prompt
     assert sys_prompt == build_background_system_prompt(
         timezone_str=settings.timezone, tone=settings.alfred_tone
-    )
-
-
-@pytest.mark.asyncio
-async def test_gym_planner_pins_fallback_model_on_correction_attempt(tmp_path: Path) -> None:
-    # Intento 1: responde un modelo de fallback con JSON inválido; intento 2 debe fijar ese modelo
-    provider = _CapturingProvider(
-        [
-            LLMResponse(
-                content="not-json",
-                provider_meta={"model": "gemini-3.1-pro-preview"},
-                usage=Usage(),
-            ),
-            LLMResponse(
-                content="still-not-json",
-                provider_meta={"model": "gemini-3.1-pro-preview"},
-                usage=Usage(),
-            ),
-        ]
-    )
-    settings = Settings(
-        telegram_bot_token="123:abc",
-        telegram_allowed_user_id=1,
-        database_path=tmp_path / "alfred.db",
-    )
-    orchestrator = SimpleNamespace(track_usage=AsyncMock())
-    planner = GymPlanner(
-        provider=provider,
-        mcp_manager=SimpleNamespace(),  # type: ignore[arg-type]
-        orchestrator=orchestrator,  # type: ignore[arg-type]
-        settings=settings,
-    )
-    from zoneinfo import ZoneInfo
-
-    ctx = PlanningContext(
-        monday=date(2026, 12, 28),
-        catalog={},
-        history=[],
-        events=[],
-        tz=ZoneInfo("Europe/Madrid"),
-    )
-
-    plan, errors = await planner._design("diseña la semana", ctx)
-    assert plan is None and errors
-    assert len(provider.calls) == 2
-    assert provider.calls[0][1] is not None and provider.calls[0][1].preferred_model is None
-    assert (
-        provider.calls[1][1] is not None
-        and provider.calls[1][1].preferred_model == "gemini-3.1-pro-preview"
     )
 
 

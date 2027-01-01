@@ -34,7 +34,6 @@ from alfred.gateway.handlers import (
     photo_message_handler,
     ping_command,
     reminders_command,
-    routines_command,
     shutdown_command,
     sleep_command,
     spending_command,
@@ -49,7 +48,6 @@ from alfred.gateway.handlers import (
     wake_command,
     wealth_command,
 )
-from alfred.gym.planner import GymPlanner
 from alfred.health.receiver import HealthReceiver
 from alfred.mcp.client import MCPManager
 from alfred.memory.db import close_db_connections, enable_db_pool, get_state, init_db
@@ -69,7 +67,6 @@ DEFAULT_COMMANDS = [
     BotCommand("status", "Diagnóstico del daemon, memoria y Obsidian"),
     BotCommand("briefing", "Generar el Morning Briefing bajo demanda"),
     BotCommand("pensar", "Pensarlo a fondo con Gemini 4 Argon"),
-    BotCommand("rutinas", "Planificar la semana de gimnasio"),
     BotCommand("termo", "Estado y control directo del termo"),
     BotCommand("consumo", "Gasto estimado de Gemini este mes"),
     BotCommand("patrimonio", "Patrimonio neto y KPIs de Folio (sin IA)"),
@@ -97,7 +94,6 @@ def create_bot_application(
     vault_writer: Optional[VaultWriter] = None,
     vault_index: Optional[HybridVaultIndex] = None,
     deep_thinker: Optional[DeepThinker] = None,
-    gym_planner: Optional[GymPlanner] = None,
 ) -> Application:
     """Construye y configura la instancia de Application de python-telegram-bot."""
     token = settings.telegram_bot_token.get_secret_value()
@@ -216,7 +212,6 @@ def create_bot_application(
         timezone=settings.timezone,
     )
     application.bot_data["deep_thinker"] = deep_thinker
-    application.bot_data["gym_planner"] = gym_planner
     application.bot_data["proactivity_engine"] = ProactivityEngine(
         application, settings, long_term_memory=long_term_memory
     )
@@ -238,7 +233,6 @@ def create_bot_application(
     application.add_handler(CommandHandler("status", status_command))
     application.add_handler(CommandHandler("briefing", briefing_command))
     application.add_handler(CommandHandler("pensar", think_command))
-    application.add_handler(CommandHandler("rutinas", routines_command))
     application.add_handler(CommandHandler("termo", termo_command))
     application.add_handler(CommandHandler("consumo", usage_command))
     application.add_handler(CommandHandler("patrimonio", wealth_command))

@@ -101,8 +101,6 @@ tools:
   schedule_list: auto
   # Datos del reloj ya resumidos en código, sin texto libre (ADR-019)
   health_summary: auto
-  # Planificador de gimnasio (ADR-022): lanza el plan, que crea el código tras validarlo
-  gym_plan_week: auto
 
   # ----------------------------------------
   # 🟢 Escrituras reversibles o append-only (auto)
@@ -120,15 +118,12 @@ tools:
   schedule_cancel: auto
 
   # ----------------------------------------
-  # 🟢 Sincronizaciones de Datos y Hevy (auto)
+  # 🟢 Sincronizaciones de Datos (auto)
   # ----------------------------------------
   hevy_sync: auto
   hevy_sync_csv: auto
   hevy_sync_incremental: auto
   hevy_regenerate_dashboards: auto
-  hevy_create_folder: auto
-  hevy_create_routine: auto
-  hevy_update_routine: auto
 
   books_sync: auto
   letterboxd_sync: auto
@@ -137,8 +132,6 @@ tools:
   # 🟢 Borrados sin confirmación (auto, decisión del usuario; vetados en segundo plano)
   # ----------------------------------------
   gcal_delete_event: auto
-  hevy_delete_routine: auto
-  hevy_delete_folder: auto
 
   # ----------------------------------------
   # 🟡 Mutaciones y Edición (confirm)
@@ -172,3 +165,9 @@ tools:
   obsidian_delete_file: deny
   obsidian_execute_command: deny
   hevy_delete_account: deny
+  # Alfred es solo lectura para rutinas de Hevy (la planificación semanal la hace Antigravity)
+  hevy_create_folder: deny
+  hevy_create_routine: deny
+  hevy_update_routine: deny
+  hevy_delete_routine: deny
+  hevy_delete_folder: deny

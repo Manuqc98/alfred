@@ -13,7 +13,6 @@ from alfred.agent.loop import AgentOrchestrator
 from alfred.config import get_settings
 from alfred.gateway.bot import create_bot_application
 from alfred.gateway.handlers import shutdown_exit_code
-from alfred.gym.planner import GymPlanner
 from alfred.llm.antigravity import AntigravityClient, find_agy
 from alfred.llm.factory import get_light_llm_provider, get_llm_provider
 from alfred.mcp.client import MCPManager
@@ -22,7 +21,6 @@ from alfred.security.permissions import PermissionGate
 from alfred.security.redaction import parse_allowlist, redact_sensitive_data
 from alfred.tools import LocalToolRegistry
 from alfred.tools.capture import build_capture_tools
-from alfred.tools.gym import build_gym_tools
 from alfred.tools.health import build_health_tools
 from alfred.tools.markets import build_market_tools
 from alfred.tools.memory import build_memory_tools, build_search_tools
@@ -87,7 +85,6 @@ def main() -> None:
         inbox_template=settings.capture_note_template,
         timezone=settings.timezone,
         extra_notes=[settings.read_later_note],
-        plan_dir=settings.gym_plan_dir,
         archive_index_note=settings.archive_index_note,
     )
     local_tools = LocalToolRegistry()
@@ -196,29 +193,6 @@ def main() -> None:
             dt_fallback_provider.model_name if dt_fallback_provider else provider.model_name,
         )
 
-    # 3c. Planificador semanal de gimnasio (ADR-022): un modelo capaz por la API, nunca Flash-Lite
-    gym_planner = None
-    if orchestrator and settings.gym_planner_enabled:
-        try:
-            fallbacks = [
-                m.strip() for m in settings.gym_planner_fallback_models.split(",") if m.strip()
-            ]
-            gym_planner = GymPlanner(
-                settings,
-                orchestrator,
-                mcp_manager,
-                get_llm_provider(
-                    settings,
-                    settings.gym_planner_model,
-                    fallback_chain=fallbacks,
-                    timeout_ms=180_000,
-                ),
-                vault_writer,
-            )
-            logger.info("Planificador de gimnasio listo: %s", settings.gym_planner_model)
-        except Exception as e:
-            logger.warning("No se pudo crear el planificador de gimnasio (%s).", type(e).__name__)
-
     # 4. Inicializar Transcriptor de Voz (Whisper local o Gemini multimodal)
     transcriber = create_transcriber(settings)
 
@@ -232,12 +206,9 @@ def main() -> None:
         vault_writer=vault_writer,
         vault_index=vault_index,
         deep_thinker=deep_thinker,
-        gym_planner=gym_planner,
     )
     # Las herramientas de recordatorios dependen del motor proactivo creado con la aplicación
     local_tools.register_many(build_schedule_tools(application.bot_data["proactivity_engine"]))
-    if gym_planner:
-        local_tools.register_many(build_gym_tools(application))
 
     logger.info("Bot en escucha activa por Long Polling. Esperando mensajes...")
     # B5: Procesar actualizaciones pendientes recientes (los mensajes viejos >10m se descartan en auth_guard)
