@@ -1,7 +1,7 @@
 """Tests para los handlers de comandos básicos."""
 
 import asyncio
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 

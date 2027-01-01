@@ -1,7 +1,6 @@
 """Motor de Proactividad y Tareas Autónomas en segundo plano con APScheduler."""
 
 import asyncio
-import json
 import logging
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
